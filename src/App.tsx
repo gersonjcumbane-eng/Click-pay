@@ -27,7 +27,10 @@ import {
   Percent,
   ChevronDown,
   ChevronRight,
-  Layers
+  Layers,
+  QrCode,
+  MessageCircle,
+  ShieldCheck
 } from 'lucide-react';
 
 import { Employee, CompanyData, ConfigFiscal, PayrollSummary, PaymentLog } from './types';
@@ -44,6 +47,7 @@ import {
   auth,
   consumeGoogleRedirectResult,
   provisionOrLookupGoogleClientInCloud,
+  purgeUnauthorizedAndNamedEntitiesFromFirestore,
   signOutGoogleSession
 } from './lib/firebase';
 import Dashboard from './components/Dashboard';
@@ -159,9 +163,9 @@ function PaymentsLockedOverlay({ onGoToInvoicing }: { onGoToInvoicing: () => voi
         <Lock size={22} />
       </div>
       <div className="space-y-2">
-        <span className="inline-block px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-800 text-[10px] font-bold uppercase tracking-wider">
+        <p className="text-[11px] font-semibold text-rose-700 uppercase tracking-wider">
           Pagamentos Bloqueados
-        </span>
+        </p>
         <h3 className="text-lg font-bold text-slate-950">
           Módulo de Pagamentos &amp; Carteiras Móveis Desativado
         </h3>
@@ -603,6 +607,11 @@ export default function App() {
       loadData();
       if (isFounderUser()) {
         loadCompanies();
+        purgeUnauthorizedAndNamedEntitiesFromFirestore().catch(() => {});
+        fetch('/api/admin/purge-unauthorized', {
+          method: 'POST',
+          headers: getAuthHeaders()
+        }).catch(() => {});
       } else {
         setAvailableCompanies([]);
       }
@@ -675,6 +684,15 @@ export default function App() {
             email: redirectRes.email,
             displayName: redirectRes.displayName
           });
+          const isAutoProvisionedId =
+            client.id.startsWith('cli_google_') ||
+            client.id.startsWith('cli_fb_') ||
+            client.id.startsWith('cli_pending_');
+          if (client.unauthorized || isAutoProvisionedId || client.status !== 'ativo') {
+            await signOutGoogleSession().catch(() => {});
+            showError('Acesso não autorizado: esta conta Google aguarda aprovação do Fundador.');
+            return;
+          }
           persistRedirect(`token_google_${client.id}`, {
             email: client.email,
             funcao: 'CLIENTE_EMPRESA',
@@ -683,6 +701,10 @@ export default function App() {
             subscription_status: client.status,
             subscription_plan: client.plan
           });
+        } else if (!res.ok) {
+          await signOutGoogleSession().catch(() => {});
+          const errJson = isJson ? await res.json().catch(() => ({})) : {};
+          showError(errJson?.erro || 'Conta Gmail não autorizada neste portal.');
         }
       } catch {
         // Fallback silencioso caso o utilizador esteja offline
@@ -1191,7 +1213,96 @@ export default function App() {
         />
 
         {/* Dynamic Panel Content Container */}
-        <main className="flex-1 min-w-0 w-full">
+        <main className="flex-1 min-w-0 w-full space-y-5">
+          {/* Desktop Executive Workspace Top Bar */}
+          <div className="hidden lg:flex items-center justify-between gap-4 bg-white border border-slate-200 rounded-xl px-5 py-3">
+            <div className="flex items-center gap-2 text-xs min-w-0">
+              <span className="font-semibold text-slate-400 whitespace-nowrap">ClickPay ERP</span>
+              <ChevronRight size={13} className="text-slate-300 shrink-0" />
+              <span className="font-semibold text-slate-950 truncate">
+                {activeTab === 'dashboard'
+                  ? 'Visão Geral Executiva'
+                  : activeTab === 'crm'
+                  ? 'CRM & Pipeline de Vendas'
+                  : activeTab === 'employees'
+                  ? 'Colaboradores & Folha Salarial'
+                  : activeTab === 'sissmo'
+                  ? 'SISSMO & Guias INSS'
+                  : activeTab === 'simulator'
+                  ? 'Simulador IRPS & INSS'
+                  : activeTab === 'fintech'
+                  ? 'Vales & Carteira Móvel'
+                  : activeTab === 'contracts'
+                  ? 'Contratos Laborais'
+                  : activeTab === 'financial'
+                  ? financialSubTab === 'vendas'
+                    ? 'Facturação & Vendas'
+                    : financialSubTab === 'compras'
+                    ? 'Compras & Stocks'
+                    : financialSubTab === 'caixa'
+                    ? 'Livro de Caixa & Bancos'
+                    : financialSubTab === 'iva'
+                    ? 'Apuramento IVA (M/01)'
+                    : financialSubTab === 'relatorios'
+                    ? 'Relatórios ERP & DRE'
+                    : financialSubTab === 'plano_contas'
+                    ? 'Plano de Contas (PGC)'
+                    : 'Guia & Conformidade AT'
+                  : activeTab === 'alerts'
+                  ? 'Alertas Fiscais & Legislação'
+                  : activeTab === 'settings'
+                  ? 'Configurações Corporativas'
+                  : activeTab === 'clients'
+                  ? 'Gestor de Clientes (Outsourcing)'
+                  : activeTab === 'credentials'
+                  ? 'Acesso, OTP & Credenciais'
+                  : 'ClickPay IA'}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-3 shrink-0">
+              <div className="flex items-center gap-3 text-[11px] text-slate-500 border-r border-slate-200 pr-3">
+                <span className="font-medium text-slate-800 max-w-[200px] truncate" title={company?.nome}>
+                  {company?.nome || 'ClickPay Moçambique'}
+                </span>
+                <span className="font-mono tabular-nums text-slate-500 whitespace-nowrap">
+                  NUIT {company?.nuit || '402302399'}
+                </span>
+                <span className="font-mono tabular-nums text-slate-500 whitespace-nowrap">
+                  {selectedPeriod}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setQrModalOpen(true)}
+                  className="px-2.5 py-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-lg text-[11px] font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <QrCode size={13} className="text-blue-900" />
+                  <span>Código QR</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSupportModalOpen(true)}
+                  className="px-2.5 py-1.5 bg-slate-900 hover:bg-slate-950 text-white rounded-lg text-[11px] font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <MessageCircle size={13} />
+                  <span>Suporte</span>
+                </button>
+                {isFounderUser(userRole) && (
+                  <span
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-900 pl-1 whitespace-nowrap"
+                    title="Sessão autenticada como Fundador"
+                  >
+                    <ShieldCheck size={14} />
+                    Fundador
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+
           {loading ? (
             <div className="bg-white rounded-xl border border-slate-200 p-12 text-center flex flex-col items-center justify-center space-y-3">
               <div className="w-7 h-7 border-2 border-blue-900 border-t-transparent rounded-full animate-spin"></div>

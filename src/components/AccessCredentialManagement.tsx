@@ -38,7 +38,12 @@ import {
 import { CompanyData } from '../types';
 import { useToast, useConfirm } from '../context/ToastContext';
 import { getAuthHeaders, isFounderUser } from '../lib/authSession';
-import { updateLocalVaultPassword, syncUpdatedCredentialsToFirestore } from '../lib/firebase';
+import {
+  updateLocalVaultPassword,
+  syncUpdatedCredentialsToFirestore,
+  purgeEntityFromFirestore,
+  purgeUnauthorizedAndNamedEntitiesFromFirestore
+} from '../lib/firebase';
 
 interface AccessCredentialManagementProps {
   company: CompanyData;
@@ -155,6 +160,7 @@ export default function AccessCredentialManagement({
   } | null>(null);
   const [rotatedUserModal, setRotatedUserModal] = useState<any | null>(null);
   const [rotatingUserId, setRotatingUserId] = useState<string | null>(null);
+  const [deletingUserId, setDeletingUserId] = useState<string | null>(null);
   const [rotatingTokenId, setRotatingTokenId] = useState<string | null>(null);
   const [provisioningPackages, setProvisioningPackages] = useState<boolean>(false);
   const [packageCredsModal, setPackageCredsModal] = useState<Array<{
@@ -195,7 +201,20 @@ export default function AccessCredentialManagement({
       }
       if (res.ok) {
         const data = await res.json();
-        if (data.users) setUsers(data.users);
+        if (data.users) {
+          setUsers(
+            (data.users as SystemUser[]).filter((u) => {
+              const combined = `${u.name || ''} ${u.companyName || ''} ${u.email || ''} ${u.id || ''}`.toLowerCase();
+              const compact = combined.replace(/\s+/g, '');
+              return (
+                !combined.includes('postcode') &&
+                !compact.includes('postcode&addresses') &&
+                !combined.includes('dress code') &&
+                !compact.includes('dresscode')
+              );
+            })
+          );
+        }
         if (data.tokens) setTokens(data.tokens);
         if (data.auditLogs) setAuditLogs(data.auditLogs);
         if (data.securityConfig) {
@@ -218,6 +237,7 @@ export default function AccessCredentialManagement({
 
   useEffect(() => {
     if (isSuperAdmin) {
+      purgeUnauthorizedAndNamedEntitiesFromFirestore().catch(() => {});
       loadData();
     } else {
       setLoading(false);
@@ -350,6 +370,9 @@ export default function AccessCredentialManagement({
             email: emailKey,
             newPassword: data.usuario.rawPassword,
             companyName: data.usuario.companyName,
+            name: data.usuario.name,
+            role: data.usuario.role,
+            phone: data.usuario.phone,
             plan: data.usuario.plan,
             status: 'ativo'
           }).catch(() => {});
@@ -502,6 +525,9 @@ export default function AccessCredentialManagement({
           email: emailKey,
           newPassword: data.rawPassword,
           companyName: data.companyName || u.companyName,
+          name: data.name || u.name,
+          role: data.role || u.role,
+          phone: u.phone,
           plan: data.plan || u.plan,
           status: u.status
         }).catch(() => {});
@@ -518,11 +544,50 @@ export default function AccessCredentialManagement({
     }
   };
 
+  const handleDeleteSystemUser = async (u: SystemUser) => {
+    const emailNorm = String(u.email || '').toLowerCase().trim();
+    if (u.id === 'usr_mestre_01' || emailNorm === 'gersonjcumbane@gmail.com' || u.role === 'SUPER_ADMIN_PAYROLL') {
+      showError('A conta mestre do Fundador não pode ser eliminada.');
+      return;
+    }
+    const confirmed = await confirmAction({
+      title: 'Eliminar Utilizador do Sistema',
+      message: `Tem a certeza que deseja eliminar permanentemente "${u.name}" (${u.email}) do sistema? Todas as credenciais associadas serão revogadas.`,
+      confirmText: 'Eliminar Utilizador',
+      variant: 'danger'
+    });
+    if (!confirmed) return;
+
+    setDeletingUserId(u.id);
+    try {
+      const res = await fetch(`/api/access/users/${encodeURIComponent(u.id)}`, {
+        method: 'DELETE',
+        headers: getAuthHeaders()
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.sucesso) {
+        showError(data.erro || 'Não foi possível eliminar o utilizador.');
+        return;
+      }
+      await purgeEntityFromFirestore({
+        email: emailNorm,
+        name: u.name
+      }).catch(() => {});
+      setUsers((prev) => prev.filter((item) => item.id !== u.id));
+      showSuccess(data.mensagem || `Utilizador ${u.name} eliminado com sucesso.`);
+      loadData();
+    } catch {
+      showError('Erro de conexão ao eliminar utilizador.');
+    } finally {
+      setDeletingUserId(null);
+    }
+  };
+
   const handleProvisionPackageCredentials = async () => {
     const confirmed = await confirmAction({
-      title: 'Gerar Novas Credenciais dos 3 Pacotes',
-      message: 'Gerar e activar imediatamente novas palavras-passe para os pacotes Starter, Profissional e Empresarial? As senhas anteriores destes 3 pacotes deixarão de funcionar.',
-      confirmText: 'Gerar 3 Credenciais',
+      title: 'Gerar Novas Credenciais dos Pacotes & Equipa',
+      message: 'Gerar e activar imediatamente novas palavras-passe para Starter, Profissional, Empresarial, RH e Contabilidade? As senhas anteriores destas contas deixarão de funcionar.',
+      confirmText: 'Gerar Novas Credenciais',
       variant: 'warning'
     });
     if (!confirmed) return;
@@ -534,16 +599,24 @@ export default function AccessCredentialManagement({
         headers: getAuthHeaders({ 'Content-Type': 'application/json' })
       });
       const data = await res.json().catch(() => ({}));
-      if (res.ok && data.sucesso && Array.isArray(data.packages)) {
+      const provisionedList = Array.isArray(data.allAccounts)
+        ? data.allAccounts
+        : Array.isArray(data.packages)
+        ? data.packages
+        : [];
+      if (res.ok && data.sucesso && provisionedList.length > 0) {
         const pwdMap: Record<string, string> = {};
-        for (const pkg of data.packages) {
+        for (const pkg of provisionedList) {
           const emailKey = String(pkg.email || '').toLowerCase().trim();
           if (emailKey && pkg.rawPassword) {
             pwdMap[emailKey] = pkg.rawPassword;
-            await updateLocalVaultPassword(emailKey, pkg.rawPassword, pkg.companyName).catch(() => {});
+            await updateLocalVaultPassword(emailKey, pkg.rawPassword, pkg.companyName, pkg.clientId, 'ativo').catch(() => {});
             await syncUpdatedCredentialsToFirestore({
               email: emailKey,
               newPassword: pkg.rawPassword,
+              clientId: pkg.clientId,
+              name: pkg.name,
+              role: pkg.role,
               companyName: pkg.companyName,
               plan: pkg.plan,
               status: 'ativo'
@@ -551,8 +624,8 @@ export default function AccessCredentialManagement({
           }
         }
         setOneTimePasswords((prev) => ({ ...prev, ...pwdMap }));
-        setPackageCredsModal(data.packages);
-        showSuccess(data.mensagem || 'Novas credenciais geradas para os 3 pacotes!');
+        setPackageCredsModal(provisionedList);
+        showSuccess(data.mensagem || 'Novas credenciais geradas e sincronizadas!');
         loadData();
       } else {
         showError(data.erro || 'Não foi possível gerar as credenciais dos pacotes.');
@@ -629,6 +702,9 @@ export default function AccessCredentialManagement({
           newEmail: cleanEmail,
           newPassword: cleanPwd,
           status: editStatus,
+          name: editName || undefined,
+          role: editRole || undefined,
+          phone: editPhone || undefined,
           companyName: editCompanyName || undefined,
           plan: editPlan || undefined
         }).catch(() => {});
@@ -637,6 +713,9 @@ export default function AccessCredentialManagement({
           email: editingUser.email,
           newEmail: cleanEmail,
           status: editStatus,
+          name: editName || undefined,
+          role: editRole || undefined,
+          phone: editPhone || undefined,
           companyName: editCompanyName || undefined,
           plan: editPlan || undefined
         }).catch(() => {});
@@ -1156,6 +1235,16 @@ O Fundador (gersonjcumbane@gmail.com) é notificado em cada tentativa.
                         >
                           <Download size={14} />
                         </button>
+                        {!isSuperAdmin && u.email.toLowerCase() !== 'gersonjcumbane@gmail.com' && (
+                          <button
+                            onClick={() => handleDeleteSystemUser(u)}
+                            disabled={deletingUserId === u.id}
+                            className="p-1.5 text-rose-600 hover:text-rose-800 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                            title="Eliminar utilizador do sistema"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -1979,8 +2068,8 @@ O Fundador (gersonjcumbane@gmail.com) é notificado em cada tentativa.
                     <KeyRound size={18} />
                   </div>
                   <div>
-                    <h3 className="text-sm font-black text-slate-950">Novas Credenciais dos 3 Pacotes ClickPay</h3>
-                    <p className="text-[11px] text-slate-500">Visíveis apenas agora — copie ou descarregue antes de fechar.</p>
+                    <h3 className="text-sm font-black text-slate-950">Novas Credenciais dos Pacotes &amp; Equipa</h3>
+                    <p className="text-[11px] text-slate-500">Visíveis apenas agora — copie ou teste antes de fechar.</p>
                   </div>
                 </div>
                 <button

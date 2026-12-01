@@ -591,6 +591,73 @@ export default function Dashboard({
         </div>
       </div>
 
+      {/* 1.5 Resumo Operacional & Ações Rápidas */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <button
+          type="button"
+          onClick={() => onNavigateTab && onNavigateTab('employees')}
+          className="bg-white hover:bg-slate-50 border border-slate-200 rounded-xl p-4 text-left transition-colors cursor-pointer flex items-center justify-between gap-3"
+        >
+          <div className="min-w-0 space-y-0.5">
+            <p className="text-[11px] font-medium text-slate-500">Colaboradores Ativos</p>
+            <p className="text-lg font-semibold text-slate-950 font-mono tabular-nums">
+              {employees.length}
+            </p>
+            <p className="text-[11px] text-blue-900 font-medium">Gerir folha salarial</p>
+          </div>
+          <ArrowRight size={15} className="text-slate-400 shrink-0" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigateTab && onNavigateTab('financial', 'vendas')}
+          className="bg-white hover:bg-slate-50 border border-slate-200 rounded-xl p-4 text-left transition-colors cursor-pointer flex items-center justify-between gap-3"
+        >
+          <div className="min-w-0 space-y-0.5">
+            <p className="text-[11px] font-medium text-slate-500">Documentos Faturados</p>
+            <p className="text-lg font-semibold text-slate-950 font-mono tabular-nums">
+              {vendasFiltradas.length}
+            </p>
+            <p className="text-[11px] text-blue-900 font-medium">Abrir Facturação</p>
+          </div>
+          <ArrowRight size={15} className="text-slate-400 shrink-0" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigateTab && onNavigateTab('contracts')}
+          className="bg-white hover:bg-slate-50 border border-slate-200 rounded-xl p-4 text-left transition-colors cursor-pointer flex items-center justify-between gap-3"
+        >
+          <div className="min-w-0 space-y-0.5">
+            <p className="text-[11px] font-medium text-slate-500">Contratos Laborais</p>
+            <p className="text-lg font-semibold text-slate-950 font-mono tabular-nums">
+              {contratos.length}
+            </p>
+            <p className="text-[11px] text-blue-900 font-medium">
+              {contratosCriticos.length > 0
+                ? `${contratosCriticos.length} críticos`
+                : 'Conformidade Lei nº 13/2023'}
+            </p>
+          </div>
+          <ArrowRight size={15} className="text-slate-400 shrink-0" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigateTab && onNavigateTab('sissmo')}
+          className="bg-white hover:bg-slate-50 border border-slate-200 rounded-xl p-4 text-left transition-colors cursor-pointer flex items-center justify-between gap-3"
+        >
+          <div className="min-w-0 space-y-0.5">
+            <p className="text-[11px] font-medium text-slate-500">Retenção Estado (INSS/IRPS)</p>
+            <p className="text-lg font-semibold text-slate-950 font-mono tabular-nums">
+              {formatMzn(summary.kpis?.retencaoEstadoTotal || 0)}
+            </p>
+            <p className="text-[11px] text-blue-900 font-medium">Guias SISSMO &amp; AT</p>
+          </div>
+          <ArrowRight size={15} className="text-slate-400 shrink-0" />
+        </button>
+      </div>
+
       {/* 2. Demonstração de Resultados & Tesouraria */}
       <section className="bg-white rounded-xl border border-slate-200 p-5 sm:p-6 space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-slate-100 pb-4 gap-2">

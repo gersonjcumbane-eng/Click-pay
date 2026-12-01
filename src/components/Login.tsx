@@ -12,6 +12,7 @@ import {
   signInWithGoogleAccount,
   consumeGoogleRedirectResult,
   provisionOrLookupGoogleClientInCloud,
+  signOutGoogleSession,
   updateLocalVaultPassword,
   syncUpdatedCredentialsToFirestore,
   GoogleAuthResult
@@ -137,12 +138,13 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
     }
     if (fbAuth.ok && fbAuth.client) {
       const founderMatch = isFounderEmail(cleanEmail);
+      const resolvedRole = founderMatch ? 'SUPER_ADMIN_PAYROLL' : (fbAuth.client.role || 'CLIENTE_EMPRESA');
       return {
         token: `token_cloud_${fbAuth.client.id}`,
         usuario: {
           email: fbAuth.client.email,
-          funcao: founderMatch ? 'SUPER_ADMIN_PAYROLL' : 'CLIENTE_EMPRESA',
-          empresa_id: founderMatch ? 'cli_founders' : fbAuth.client.id,
+          funcao: resolvedRole,
+          empresa_id: founderMatch || resolvedRole === 'GESTOR_RH' || resolvedRole === 'CONTABILISTA' ? 'cli_founders' : fbAuth.client.id,
           nome_empresa: founderMatch ? 'ClickPay Moçambique Lda' : fbAuth.client.companyName,
           subscription_status: founderMatch ? 'ativo' : fbAuth.client.status === 'suspenso' ? 'suspenso' : 'ativo',
           subscription_plan: founderMatch ? 'Platinum' : fbAuth.client.plan,
@@ -243,6 +245,9 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
             email: cleanEmail
           });
           setActivationEmail(cleanEmail);
+        } else if (response.status === 401) {
+          const okCloud = await triggerFallbackAuth();
+          if (okCloud) return;
         }
         setError(errData.erro || 'Dados de início de sessão incorretos. Verifique o e-mail e a palavra-passe.');
       }
@@ -424,15 +429,26 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
         email: gRes.email!,
         displayName: gRes.displayName
       });
-      if (client.status === 'pendente') {
-        setPendingPaymentNotice({
-          message:
-            'A sua conta aguarda confirmação do pagamento por transferência pela Administração ClickPay.',
-          plano: client.plan,
-          email: client.email
-        });
-        setActivationEmail(client.email);
-        setError('Conta pendente de confirmação de pagamento.');
+      const isAutoProvisionedId =
+        client.id.startsWith('cli_google_') ||
+        client.id.startsWith('cli_fb_') ||
+        client.id.startsWith('cli_pending_');
+      if (client.unauthorized || isAutoProvisionedId || client.status !== 'ativo') {
+        await signOutGoogleSession().catch(() => {});
+        if (client.status === 'pendente' && !client.unauthorized) {
+          setPendingPaymentNotice({
+            message:
+              'A sua conta aguarda confirmação do pagamento por transferência pela Administração ClickPay.',
+            plano: client.plan,
+            email: client.email
+          });
+          setActivationEmail(client.email);
+          setError('Conta pendente de confirmação de pagamento.');
+        } else {
+          setError(
+            'Acesso não autorizado: esta conta Google não tem permissão ativa no ERP. Solicite aprovação ao Fundador.'
+          );
+        }
         return false;
       }
       ensureIsolatedTenantSnapshot(client);
@@ -475,6 +491,7 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
         onLoginSuccess();
         return;
       }
+      await signOutGoogleSession().catch(() => {});
       if (res.status === 403 && data?.code === 'PAYMENT_APPROVAL_PENDING') {
         setPendingPaymentNotice({
           message: data.erro,

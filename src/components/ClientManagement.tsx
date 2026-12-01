@@ -36,7 +36,17 @@ import {
   X
 } from 'lucide-react';
 import { useToast, useConfirm } from '../context/ToastContext';
-import { db, doc, setDoc, collection, onSnapshot, syncPaymentApprovalToFirestore } from '../lib/firebase';
+import {
+  auth,
+  db,
+  doc,
+  setDoc,
+  collection,
+  onSnapshot,
+  syncPaymentApprovalToFirestore,
+  purgeEntityFromFirestore,
+  purgeUnauthorizedAndNamedEntitiesFromFirestore
+} from '../lib/firebase';
 import { getDefaultNextBillingDate, baseDadosClientes } from '../db_tax';
 import { hashPassword, scanFileForMalware } from '../lib/security';
 import { getAuthHeaders, isFounderUser } from '../lib/authSession';
@@ -261,6 +271,8 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
   const [issuedCredModal, setIssuedCredModal] = useState<IssuedCredModalState | null>(null);
   const [previewProofModal, setPreviewProofModal] = useState<PreviewProofModalState | null>(null);
   const [loadingProofFileId, setLoadingProofFileId] = useState<string | null>(null);
+  const [purgingUnauthorized, setPurgingUnauthorized] = useState(false);
+  const [deletingRequestId, setDeletingRequestId] = useState<string | null>(null);
 
   // Estados para Gestão Dinâmica de Logins Firebase
   const [fbUsers, setFbUsers] = useState<any[]>([]);
@@ -320,14 +332,17 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
       const res = await fetch('/api/clients', { headers: getAuthHeaders() });
       const isJson = res.ok && (res.headers.get('content-type') || '').includes('application/json');
       const data = isJson ? await res.json() : [];
-      setClients(Array.isArray(data) ? data : []);
+      const cleanClients = (Array.isArray(data) ? data : []).filter(
+        (c: ClientCompany) => !isExcludedUnauthorizedOrNamed(c.id, c.nome, c.email)
+      );
+      setClients(cleanClients);
       setError(null);
       
-      const active = (Array.isArray(data) ? data : []).find((c: ClientCompany) => c.isActive);
+      const active = cleanClients.find((c: ClientCompany) => c.isActive);
       if (active && !selectedInvoiceClient) {
         selectInvoiceClientAndSync(active);
       } else if (selectedInvoiceClient) {
-        const updatedSelected = (Array.isArray(data) ? data : []).find((c: ClientCompany) => c.id === selectedInvoiceClient.id);
+        const updatedSelected = cleanClients.find((c: ClientCompany) => c.id === selectedInvoiceClient.id);
         if (updatedSelected) {
           selectInvoiceClientAndSync(updatedSelected);
         }
@@ -348,9 +363,16 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
         const data = await res.json();
         if (Array.isArray(data)) {
           setCredentialRequests(prev => {
-            const combined = [...prev];
+            const combined = [...prev].filter(
+              (c) => !isExcludedUnauthorizedOrNamed(c.id, c.empresa, c.responsavel, c.email)
+            );
             data.forEach(item => {
-              if (!combined.some(c => c.id === item.id)) combined.unshift(item);
+              if (
+                !isExcludedUnauthorizedOrNamed(item.id, item.empresa, item.responsavel, item.email) &&
+                !combined.some(c => c.id === item.id)
+              ) {
+                combined.unshift(item);
+              }
             });
             return combined;
           });
@@ -369,7 +391,9 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
       if (res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
         const data = await res.json();
         if (Array.isArray(data)) {
-          setPaymentProofs(data);
+          setPaymentProofs(
+            data.filter((p: PaymentProofItem) => !isExcludedUnauthorizedOrNamed(p.id, p.empresa, p.responsavel, p.email))
+          );
         }
       }
     } catch (e) {
@@ -379,11 +403,35 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
     }
   };
 
+  const isExcludedUnauthorizedOrNamed = (...fields: any[]) =>
+    fields.some((f) => {
+      const s = String(f || '').toLowerCase().replace(/\s+/g, ' ').trim();
+      const compact = s.replace(/\s+/g, '');
+      return (
+        s.includes('postcode') ||
+        compact.includes('postcode&addresses') ||
+        s.includes('dress code') ||
+        compact.includes('dresscode') ||
+        s.startsWith('cli_google_') ||
+        s.startsWith('cli_fb_')
+      );
+    });
+
   useEffect(() => {
     if (!isSuperAdmin) {
       setLoading(false);
       return;
     }
+    purgeUnauthorizedAndNamedEntitiesFromFirestore().catch(() => {});
+    fetch('/api/admin/purge-unauthorized', {
+      method: 'POST',
+      headers: getAuthHeaders()
+    }).catch(() => {});
+    const unsubAuth = auth.onIdTokenChanged((user) => {
+      if (user) {
+        purgeUnauthorizedAndNamedEntitiesFromFirestore().catch(() => {});
+      }
+    });
     fetchClients();
     fetchFbUsers();
     fetchCredentialRequests();
@@ -393,14 +441,23 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
     try {
       unsubReq = onSnapshot(collection(db, 'credential_requests'), (snap) => {
         const list: any[] = [];
-        snap.forEach((d) => list.push({ id: d.id, ...d.data() }));
+        snap.forEach((d) => {
+          const data: any = d.data() || {};
+          const st = String(data.status || '').toUpperCase();
+          if (
+            st !== 'REJEITADO' &&
+            !isExcludedUnauthorizedOrNamed(d.id, data.empresa, data.responsavel, data.email)
+          ) {
+            list.push({ id: d.id, ...data });
+          }
+        });
         if (list.length > 0) {
           setCredentialRequests(prev => {
             const combined = [...prev];
             list.forEach(item => {
               if (!combined.some(c => c.id === item.id)) {
                 combined.unshift(item);
-                showSuccess(`🔑 Nova solicitação de credenciais recebida: ${item.empresa || item.email}`);
+                showSuccess(`Nova solicitação de credenciais recebida: ${item.empresa || item.email}`);
               }
             });
             return combined;
@@ -419,6 +476,9 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
         const fsProofs: PaymentProofItem[] = [];
         snap.forEach((d) => {
           const item: any = d.data() || {};
+          if (isExcludedUnauthorizedOrNamed(d.id, item.id, item.nomeEmpresa, item.nomeResponsavel, item.email)) {
+            return;
+          }
           if (item.metodoTransferencia || item.referenciaTransferencia || item.status === 'PENDENTE_PAGAMENTO') {
             fsProofs.push({
               id: String(item.id || d.id),
@@ -472,6 +532,13 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
         const fbClients: ClientCompany[] = [];
         snap.forEach((d) => {
           const data = d.data() || {};
+          if (isExcludedUnauthorizedOrNamed(d.id, data.id, data.companyName, data.tradeName, data.nome, data.email)) {
+            return;
+          }
+          const rawSt = String(data.status || 'pendente').toLowerCase();
+          if (rawSt !== 'ativo') {
+            return;
+          }
           const rawPlan = String(data.plan || 'Starter').toLowerCase();
           const normalizedPlan: 'Bronze' | 'Silver' | 'Gold' | 'Platinum' =
             rawPlan.includes('platinum') ? 'Platinum' :
@@ -491,12 +558,7 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
             email: String(data.email || ''),
             telefone: String(data.phone || data.telefone || '+258 84 000 0000'),
             logo: String(data.logo || ''),
-            subscription_status: (() => {
-              const rawSt = String(data.status || 'ativo').toLowerCase();
-              if (rawSt.includes('suspens')) return 'suspenso';
-              if (rawSt.includes('pendent')) return 'pendente';
-              return 'ativo';
-            })(),
+            subscription_status: 'ativo',
             subscription_plan: normalizedPlan,
             fee_base: Number(data.monthlyFee) || fallbackFee,
             fee_por_slip: getPlanExtraSlipFeeMzn(normalizedPlan),
@@ -527,6 +589,7 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
     }
 
     return () => {
+      if (unsubAuth) unsubAuth();
       if (unsubReq) unsubReq();
       if (unsubProofs) unsubProofs();
       if (unsubClients) unsubClients();
@@ -539,13 +602,14 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
       showError('Por favor, defina o e-mail e a palavra-passe do utilizador.');
       return;
     }
+    const emailNorm = newFbEmail.toLowerCase().trim();
     const targetCompanyId = newFbCompanyId || (clients[0]?.id || 'cli_bronze');
     try {
       const res = await fetch('/api/firebase-auth/users', {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
-          email: newFbEmail,
+          email: emailNorm,
           password: newFbPassword,
           role: newFbRole,
           companyId: targetCompanyId
@@ -556,7 +620,7 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
       try {
         const hashedPass = await hashPassword(newFbPassword);
         await setDoc(doc(db, 'saas_clients', targetCompanyId), {
-          email: newFbEmail,
+          email: emailNorm,
           adminPassword: hashedPass,
           role: newFbRole,
           updatedAt: new Date().toISOString()
@@ -580,23 +644,24 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
       showError('Defina a nova palavra-passe de acesso.');
       return;
     }
+    const emailNorm = String(email || '').toLowerCase().trim();
     try {
       const res = await fetch('/api/firebase-auth/users', {
         method: 'PUT',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
-          email,
+          email: emailNorm,
           password: editingUserPassword
         })
       });
       if (!res.ok) throw new Error('Erro ao atualizar palavra-passe.');
 
       try {
-        const comp = clients.find(c => c.email === email);
+        const comp = clients.find(c => String(c.email || '').toLowerCase().trim() === emailNorm);
         if (comp) {
           const hashedPass = await hashPassword(editingUserPassword);
           await setDoc(doc(db, 'saas_clients', comp.id), {
-            email,
+            email: emailNorm,
             adminPassword: hashedPass,
             updatedAt: new Date().toISOString()
           }, { merge: true });
@@ -605,7 +670,7 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
         console.warn('Aviso ao atualizar senha no Firestore:', fbErr);
       }
 
-      showSuccess(`Palavra-passe de ${email} atualizada com sucesso no Firebase!`);
+      showSuccess(`Palavra-passe de ${emailNorm} atualizada com sucesso no Firebase!`);
       setEditingUserEmail(null);
       setEditingUserPassword('');
       fetchFbUsers();
@@ -616,30 +681,33 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
   };
 
   const handleDeleteFbUser = async (email: string) => {
-    if (email === 'admin@payrolltech.co.mz') {
+    const emailNorm = String(email || '').toLowerCase().trim();
+    if (emailNorm === 'admin@payrolltech.co.mz' || emailNorm === 'gersonjcumbane@gmail.com') {
       showError('Não é permitido desativar a conta mestre dos Founders.');
       return;
     }
     const confirmed = await confirmAction({
-      title: 'Desassociar Utilizador Firebase Auth',
-      message: `Tem a certeza que deseja desassociar a conta ${email} do Firebase Auth?`,
-      confirmText: 'Desassociar',
+      title: 'Eliminar Utilizador do Sistema & Firebase',
+      message: `Tem a certeza que deseja eliminar permanentemente a conta ${emailNorm} do sistema e do Firebase?`,
+      confirmText: 'Eliminar Conta',
       variant: 'danger'
     });
     if (!confirmed) {
       return;
     }
     try {
-      const res = await fetch(`/api/firebase-auth/users/${encodeURIComponent(email)}`, {
+      const res = await fetch(`/api/firebase-auth/users/${encodeURIComponent(emailNorm)}`, {
         method: 'DELETE',
         headers: getAuthHeaders()
       });
       if (!res.ok) throw new Error('Erro ao apagar registo.');
-      showSuccess(`Utilizador ${email} removido do Firebase Auth com sucesso!`);
+      await purgeEntityFromFirestore({ email: emailNorm }).catch(() => {});
+      setFbUsers((prev) => prev.filter((u) => String(u.email || '').toLowerCase().trim() !== emailNorm));
+      showSuccess(`Utilizador ${emailNorm} eliminado do sistema e do Firebase com sucesso!`);
       fetchFbUsers();
       fetchClients();
     } catch (err: any) {
-      showError(err.message || 'Erro ao desassociar conta.');
+      showError(err.message || 'Erro ao eliminar conta.');
     }
   };
 
@@ -673,22 +741,99 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
     if (!confirmed) {
       return;
     }
+    const targetClient = clients.find(c => c.id === id);
     try {
       const res = await fetch(`/api/clients/${id}`, {
         method: 'DELETE',
         headers: getAuthHeaders()
       });
       if (!res.ok) throw new Error('Não foi possível eliminar o cliente.');
-      const data = await res.json();
-      
+      await purgeEntityFromFirestore({
+        clientId: id,
+        email: targetClient?.email ? String(targetClient.email).toLowerCase().trim() : undefined,
+        name
+      }).catch(() => {});
+
+      setClients((prev) => prev.filter((c) => c.id !== id));
       if (selectedInvoiceClient?.id === id) {
         setSelectedInvoiceClient(null);
       }
-      
+
+      showSuccess(`Cliente "${name}" eliminado permanentemente.`);
       onCompanySwitched();
       await fetchClients();
+      await fetchFbUsers();
     } catch (err: any) {
       showError(err.message || 'Erro ao eliminar o cliente.');
+    }
+  };
+
+  const handleDeleteCredentialRequest = async (reqItem: any) => {
+    const label = reqItem.empresa || reqItem.email || reqItem.id;
+    const confirmed = await confirmAction({
+      title: 'Eliminar Solicitação de Acesso',
+      message: `Remover o pedido de "${label}" e eliminar qualquer registo pendente associado no Firestore?`,
+      confirmText: 'Eliminar Pedido',
+      variant: 'danger'
+    });
+    if (!confirmed) return;
+
+    try {
+      setDeletingRequestId(reqItem.id);
+      await fetch(`/api/admin/credential-requests/${encodeURIComponent(reqItem.id)}`, {
+        method: 'DELETE',
+        headers: getAuthHeaders()
+      }).catch(() => null);
+      await purgeEntityFromFirestore({
+        requestId: reqItem.id,
+        email: reqItem.email ? String(reqItem.email).toLowerCase().trim() : undefined,
+        name: reqItem.empresa || undefined
+      }).catch(() => {});
+      setCredentialRequests((prev) => prev.filter((item) => item.id !== reqItem.id));
+      showSuccess(`Pedido de "${label}" eliminado com sucesso.`);
+    } catch {
+      showError('Não foi possível eliminar a solicitação.');
+    } finally {
+      setDeletingRequestId(null);
+    }
+  };
+
+  const handlePurgeUnauthorized = async () => {
+    const confirmed = await confirmAction({
+      title: 'Limpar Contas Não Autorizadas',
+      message:
+        'Remover utilizadores não autorizados (incluindo pedidos de credenciais sem aprovação do Fundador e contas auto-registadas) do servidor e do Firestore?',
+      confirmText: 'Limpar Agora',
+      variant: 'danger'
+    });
+    if (!confirmed) return;
+
+    try {
+      setPurgingUnauthorized(true);
+      const [apiRes, fsRes] = await Promise.all([
+        fetch('/api/admin/purge-unauthorized', {
+          method: 'POST',
+          headers: getAuthHeaders()
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+        purgeUnauthorizedAndNamedEntitiesFromFirestore().catch(() => ({ deletedDocs: 0, purgedEmails: [] }))
+      ]);
+      const removedTotal =
+        Number(apiRes?.removedUsers || 0) +
+        Number(apiRes?.removedClients || 0) +
+        Number(apiRes?.removedRequests || 0) +
+        Number(fsRes?.deletedDocs || 0);
+      showSuccess(
+        removedTotal > 0
+          ? `Limpeza concluída: ${removedTotal} registos não autorizados removidos.`
+          : 'Base de dados limpa — nenhum utilizador não autorizado encontrado.'
+      );
+      await Promise.all([fetchClients(), fetchFbUsers(), fetchCredentialRequests(), fetchPaymentProofs()]);
+    } catch {
+      showError('Erro ao limpar utilizadores não autorizados.');
+    } finally {
+      setPurgingUnauthorized(false);
     }
   };
 
@@ -728,13 +873,14 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
       const createdId = resData.cliente?.id || `cli_${Date.now()}`;
 
       try {
+        const emailNorm = email.toLowerCase().trim();
         const hashedNewPass = newPassword ? await hashPassword(newPassword) : '';
         await setDoc(doc(db, 'saas_clients', createdId), {
           id: createdId,
           companyName: nome,
           tradeName: nome,
           nuit,
-          email,
+          email: emailNorm,
           phone: telefone,
           address: `${endereco}, ${distrito}, ${provincia}`,
           plan: subPlan,
@@ -1077,27 +1223,33 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
       {/* Page Title Header (Hidden during print) */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 print:hidden">
         <div className="space-y-1">
-          <span className="px-3 py-1 bg-blue-100 text-blue-900 rounded-full text-[10px] font-black tracking-wider uppercase">
-            Módulo Multi-Cliente & Outsourcing
+          <span className="text-[11px] font-semibold text-blue-900 uppercase tracking-wider block">
+            Módulo Multi-Cliente &amp; Outsourcing
           </span>
-          <h2 className="text-xl font-black text-slate-950 tracking-tight">
+          <h2 className="text-xl font-bold text-slate-950 tracking-tight">
             Painel do Gestor de Contas de Salários
           </h2>
           <p className="text-xs text-slate-500 leading-relaxed max-w-2xl">
-            Gerencie múltiplos clientes de processamento de salários de forma centralizada. Alterne o contexto do ERP em tempo real para gerir colaboradores, gerar o SISSMO, emitir facturação e liquidar pagamentos individualmente.
+            Gerencie múltiplos clientes de processamento de salários de forma centralizada. Apenas contas com aprovação explícita do Fundador acedem ao ERP.
           </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          <span className="inline-flex items-center gap-1.5 px-3 py-2 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-xl text-[11px] font-extrabold">
-            <Cloud size={14} className="text-emerald-600" />
-            Firebase Realtime Sync Ativo
-          </span>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handlePurgeUnauthorized}
+            disabled={purgingUnauthorized}
+            className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
+            title="Remover contas que solicitaram credenciais ou entraram sem aprovação"
+          >
+            <Trash2 size={14} />
+            {purgingUnauthorized ? 'A limpar...' : 'Limpar Não Autorizados'}
+          </button>
           <button
             onClick={() => setShowAddForm(!showAddForm)}
-            className="inline-flex items-center gap-2 px-4 py-2.5 bg-blue-900 hover:bg-blue-850 text-white rounded-xl text-xs font-bold transition-all shadow-md hover:shadow-lg active:scale-95 cursor-pointer shrink-0"
+            className="inline-flex items-center gap-2 px-4 py-2 bg-blue-900 hover:bg-blue-950 text-white rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
-            <Plus size={16} />
+            <Plus size={15} />
             {showAddForm ? 'Fechar Formulário' : 'Novo Cliente Outsourcing'}
           </button>
         </div>
@@ -1366,22 +1518,33 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
                   <p className="text-[11px] text-blue-900 font-mono font-bold">{req.email}</p>
                   <p className="text-[11px] text-emerald-700 font-bold">Tel: {req.telefone}</p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowAddForm(true);
-                    setNome(req.empresa || '');
-                    setNuit(req.nuit && req.nuit !== 'Não informado' ? req.nuit : '');
-                    setEmail(req.email || '');
-                    setTelefone(req.telefone || '');
-                    setSubPlan(req.plano === 'Business' || req.plano === 'Gold' ? 'Gold' : req.plano === 'Growth' || req.plano === 'Silver' ? 'Silver' : 'Bronze');
-                    setFeeBase(String(getPlanFeeMzn(req.plano)));
-                    setFeePorSlip(String(getPlanExtraSlipFeeMzn(req.plano)));
-                  }}
-                  className="w-full py-1.5 bg-blue-900 hover:bg-blue-950 text-white rounded-lg text-[10px] font-extrabold uppercase tracking-wider cursor-pointer transition-colors"
-                >
-                  Provisionar Credenciais no Firebase
-                </button>
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAddForm(true);
+                      setNome(req.empresa || '');
+                      setNuit(req.nuit && req.nuit !== 'Não informado' ? req.nuit : '');
+                      setEmail(req.email || '');
+                      setTelefone(req.telefone || '');
+                      setSubPlan(req.plano === 'Business' || req.plano === 'Gold' ? 'Gold' : req.plano === 'Growth' || req.plano === 'Silver' ? 'Silver' : 'Bronze');
+                      setFeeBase(String(getPlanFeeMzn(req.plano)));
+                      setFeePorSlip(String(getPlanExtraSlipFeeMzn(req.plano)));
+                    }}
+                    className="flex-1 py-1.5 bg-blue-900 hover:bg-blue-950 text-white rounded-lg text-[10px] font-bold uppercase tracking-wider cursor-pointer transition-colors"
+                  >
+                    Provisionar Credenciais
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteCredentialRequest(req)}
+                    disabled={deletingRequestId === req.id}
+                    className="px-2.5 py-1.5 bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 rounded-lg text-[10px] font-bold uppercase cursor-pointer transition-colors shrink-0 disabled:opacity-50"
+                    title="Eliminar solicitação e bloquear acesso"
+                  >
+                    {deletingRequestId === req.id ? '...' : 'Eliminar'}
+                  </button>
+                </div>
               </div>
             ))}
           </div>

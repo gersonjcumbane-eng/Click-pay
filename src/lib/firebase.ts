@@ -324,6 +324,49 @@ export async function updateLocalVaultPassword(
   }
 }
 
+export function removeAccountFromLocalVault(email?: string, clientId?: string): boolean {
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') return false;
+  const emailNorm = String(email || '').toLowerCase().trim();
+  const cidNorm = String(clientId || '').trim();
+  if (!emailNorm && !cidNorm) return false;
+  try {
+    const raw = localStorage.getItem(LOCAL_ACCOUNTS_KEY);
+    if (!raw) return false;
+    const list: LocalVaultAccount[] = JSON.parse(raw);
+    if (!Array.isArray(list)) return false;
+    const next = list.filter((a) => {
+      const aEmail = String(a?.email || '').toLowerCase().trim();
+      const aId = String(a?.id || '').trim();
+      if (emailNorm && aEmail === emailNorm) return false;
+      if (cidNorm && aId === cidNorm) return false;
+      return true;
+    });
+    if (next.length !== list.length) {
+      localStorage.setItem(LOCAL_ACCOUNTS_KEY, JSON.stringify(next));
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function getKnownTargetDocId(emailNorm: string, explicitId?: string): string {
+  if (explicitId && String(explicitId).trim()) {
+    return String(explicitId).replace(/[^a-zA-Z0-9_-]/g, '_').substring(0, 128);
+  }
+  if (emailNorm === 'construcao@payrolltech.co.mz') return 'cli_bronze';
+  if (emailNorm === 'educacao@payrolltech.co.mz') return 'cli_silver';
+  if (emailNorm === 'servicos@payrolltech.co.mz') return 'cli_gold';
+  if (emailNorm === 'gersonjcumbane@gmail.com') return 'cli_founders';
+  const slug = emailNorm.replace(/[^a-z0-9]/g, '_').slice(0, 24);
+  let hash = 0;
+  for (let i = 0; i < emailNorm.length; i++) {
+    hash = (hash * 31 + emailNorm.charCodeAt(i)) >>> 0;
+  }
+  return `usr_${slug}_${hash.toString(16)}`;
+}
+
 export async function syncUpdatedCredentialsToFirestore(params: {
   email: string;
   newEmail?: string;
@@ -331,6 +374,12 @@ export async function syncUpdatedCredentialsToFirestore(params: {
   status?: 'ativo' | 'inativo' | 'suspenso';
   companyName?: string;
   plan?: string;
+  clientId?: string;
+  name?: string;
+  role?: string;
+  phone?: string;
+  nuit?: string;
+  feeBase?: number;
 }): Promise<{ ok: boolean; updatedDocs: number }> {
   const emailNorm = String(params.email || '').toLowerCase().trim();
   const nextEmail = params.newEmail ? String(params.newEmail).toLowerCase().trim() : emailNorm;
@@ -345,37 +394,84 @@ export async function syncUpdatedCredentialsToFirestore(params: {
   try {
     const qSaas = query(collection(db, 'saas_clients'), where('email', '==', emailNorm));
     const snapSaas = await getDocs(qSaas);
-    for (const d of snapSaas.docs) {
-      const payload: Record<string, any> = {
+    if (!snapSaas.empty) {
+      for (const d of snapSaas.docs) {
+        const payload: Record<string, any> = {
+          email: nextEmail,
+          updatedAt: now
+        };
+        if (hashedPass) payload.adminPassword = hashedPass.substring(0, 256);
+        if (params.status) {
+          payload.status = params.status === 'ativo' ? 'Ativo' : 'Suspenso';
+        }
+        if (params.companyName) payload.companyName = String(params.companyName).substring(0, 256);
+        if (params.name) payload.adminName = String(params.name).substring(0, 256);
+        if (params.plan) payload.plan = String(params.plan).substring(0, 64);
+        if (params.role) payload.role = String(params.role).substring(0, 64);
+        if (params.phone) payload.phone = String(params.phone).substring(0, 64);
+        if (params.feeBase !== undefined) payload.monthlyFee = Number(params.feeBase);
+
+        await setDoc(doc(db, 'saas_clients', d.id), payload, { merge: true });
+        updatedDocs += 1;
+      }
+    } else {
+      const targetId = getKnownTargetDocId(nextEmail, params.clientId);
+      const safePlan = String(params.plan || 'Bronze').substring(0, 64);
+      const upsertSaas: Record<string, any> = {
+        id: targetId,
         email: nextEmail,
+        companyName: String(params.companyName || params.name || 'Empresa ClickPay').substring(0, 256),
+        tradeName: String(params.companyName || params.name || 'Empresa ClickPay').substring(0, 256),
+        nuit: String(params.nuit || '400000000').substring(0, 32),
+        phone: String(params.phone || '+258 84 000 0000').substring(0, 64),
+        plan: safePlan,
+        monthlyFee: Number(params.feeBase ?? getPlanFeeMzn(safePlan)),
+        status: params.status === 'inativo' || params.status === 'suspenso' ? 'Suspenso' : 'Ativo',
+        adminName: String(params.name || params.companyName || nextEmail).substring(0, 256),
+        ...(params.role ? { role: String(params.role).substring(0, 64) } : {}),
+        ...(hashedPass ? { adminPassword: hashedPass.substring(0, 256) } : {}),
+        createdAt: now,
         updatedAt: now
       };
-      if (hashedPass) payload.adminPassword = hashedPass.substring(0, 256);
-      if (params.status) {
-        payload.status = params.status === 'ativo' ? 'Ativo' : 'Suspenso';
-      }
-      if (params.companyName) payload.companyName = String(params.companyName).substring(0, 256);
-      if (params.plan) payload.plan = String(params.plan).substring(0, 64);
-
-      await setDoc(doc(db, 'saas_clients', d.id), payload, { merge: true });
+      await setDoc(doc(db, 'saas_clients', targetId), upsertSaas, { merge: true });
       updatedDocs += 1;
     }
 
     const qErp = query(collection(db, 'erp_clients'), where('email', '==', emailNorm));
     const snapErp = await getDocs(qErp);
-    for (const d of snapErp.docs) {
-      const payload: Record<string, any> = {
+    if (!snapErp.empty) {
+      for (const d of snapErp.docs) {
+        const payload: Record<string, any> = {
+          email: nextEmail,
+          updatedAt: now
+        };
+        if (hashedPass) payload.passwordHash = hashedPass.substring(0, 256);
+        if (params.status) {
+          payload.subscription_status = params.status === 'ativo' ? 'ativo' : 'suspenso';
+        }
+        if (params.companyName) payload.nome = String(params.companyName).substring(0, 256);
+        if (params.plan) payload.subscription_plan = String(params.plan).substring(0, 64);
+        if (params.phone) payload.telefone = String(params.phone).substring(0, 64);
+
+        await setDoc(doc(db, 'erp_clients', d.id), payload, { merge: true });
+        updatedDocs += 1;
+      }
+    } else if (!params.role || params.role === 'CLIENTE_EMPRESA' || params.clientId) {
+      const targetId = getKnownTargetDocId(nextEmail, params.clientId);
+      const safePlan = normalizeFirebasePlan(params.plan);
+      const upsertErp: Record<string, any> = {
+        id: targetId,
+        nome: String(params.companyName || params.name || 'Empresa ClickPay').substring(0, 256),
+        nuit: String(params.nuit || '400000000').substring(0, 32),
         email: nextEmail,
+        telefone: String(params.phone || '+258 84 000 0000').substring(0, 64),
+        ...(hashedPass ? { passwordHash: hashedPass.substring(0, 256) } : {}),
+        subscription_plan: safePlan,
+        subscription_status: params.status === 'inativo' || params.status === 'suspenso' ? 'suspenso' : 'ativo',
+        fee_base: Number(params.feeBase ?? getPlanFeeMzn(safePlan)),
         updatedAt: now
       };
-      if (hashedPass) payload.passwordHash = hashedPass.substring(0, 256);
-      if (params.status) {
-        payload.subscription_status = params.status === 'ativo' ? 'ativo' : 'suspenso';
-      }
-      if (params.companyName) payload.nome = String(params.companyName).substring(0, 256);
-      if (params.plan) payload.subscription_plan = String(params.plan).substring(0, 64);
-
-      await setDoc(doc(db, 'erp_clients', d.id), payload, { merge: true });
+      await setDoc(doc(db, 'erp_clients', targetId), upsertErp, { merge: true }).catch(() => {});
       updatedDocs += 1;
     }
 
@@ -653,6 +749,7 @@ export async function authenticateClientInFirebase(
     plan: 'Bronze' | 'Silver' | 'Gold' | 'Platinum';
     status: 'ativo' | 'suspenso' | 'pendente';
     nuit?: string;
+    role?: string;
   };
 }> {
   const emailNorm = String(email || '').toLowerCase().trim();
@@ -684,6 +781,11 @@ export async function authenticateClientInFirebase(
     const snap = await getDocs(q);
     for (const d of snap.docs) {
       const data: any = d.data();
+      const docIdStr = String(data.id || d.id || '');
+      const isAutoProvisionedDoc =
+        docIdStr.startsWith('cli_google_') ||
+        docIdStr.startsWith('cli_fb_') ||
+        docIdStr.startsWith('cli_pending_');
       const storedPass = String(data.adminPassword || '');
       const passMatches =
         firebaseAuthOk ||
@@ -697,10 +799,10 @@ export async function authenticateClientInFirebase(
             )
             .catch(() => {});
         }
-        const rawSt = String(data.status || 'ativo').toLowerCase();
+        const rawSt = String(data.status || 'pendente').toLowerCase();
         const normSt: 'ativo' | 'suspenso' | 'pendente' =
-          rawSt === 'pendente' ? 'pendente' : rawSt === 'suspenso' ? 'suspenso' : 'ativo';
-        if (normSt === 'pendente') {
+          rawSt === 'ativo' ? 'ativo' : rawSt === 'suspenso' ? 'suspenso' : 'pendente';
+        if (normSt !== 'ativo' || isAutoProvisionedDoc) {
           return { ok: false, pendingApproval: true };
         }
         return {
@@ -711,7 +813,8 @@ export async function authenticateClientInFirebase(
             companyName: data.companyName || data.tradeName || 'Empresa ClickPay',
             plan: mapPlan(data.plan),
             status: normSt,
-            nuit: data.nuit || ''
+            nuit: data.nuit || '',
+            role: data.role || undefined
           }
         };
       }
@@ -721,26 +824,22 @@ export async function authenticateClientInFirebase(
   }
 
   if (firebaseAuthOk) {
-    return {
-      ok: true,
-      client: {
-        id: `cli_fb_${Date.now()}`,
-        email: emailNorm,
-        companyName: emailNorm.split('@')[0],
-        plan: 'Bronze',
-        status: 'ativo'
-      }
-    };
+    // Nunca conceder acesso ativo apenas por existência no Firebase Auth sem conta aprovada
+    return { ok: false, pendingApproval: true };
   }
 
-  // Verificar também no cofre local
+  // Verificar no cofre local apenas se a conta estiver explicitamente ativa e não auto-provisionada
   const localVaultAcc = getAccountFromLocalVault(emailNorm);
   if (localVaultAcc) {
+    const isAutoLocal =
+      localVaultAcc.id.startsWith('cli_google_') ||
+      localVaultAcc.id.startsWith('cli_fb_') ||
+      localVaultAcc.id.startsWith('cli_pending_');
     const matchesLocal =
       (await verifyPassword(passTrim, localVaultAcc.passwordHash)) ||
       (await verifyPassword(passRaw, localVaultAcc.passwordHash));
     if (matchesLocal) {
-      if (localVaultAcc.status === 'pendente') {
+      if (localVaultAcc.status !== 'ativo' || isAutoLocal) {
         return { ok: false, pendingApproval: true };
       }
       return {
@@ -888,10 +987,10 @@ export async function lookupClientByEmailInCloud(email: string): Promise<{
     return 'Bronze';
   };
   const mapStatus = (s?: string): 'ativo' | 'suspenso' | 'pendente' => {
-    const raw = String(s || 'ativo').toLowerCase();
-    if (raw === 'pendente') return 'pendente';
-    if (raw === 'suspenso') return 'suspenso';
-    return 'ativo';
+    const raw = String(s || 'pendente').toLowerCase().trim();
+    if (raw === 'ativo') return 'ativo';
+    if (raw.includes('suspens')) return 'suspenso';
+    return 'pendente';
   };
 
   try {
@@ -981,51 +1080,377 @@ export async function provisionOrLookupGoogleClientInCloud(params: {
   companyName: string;
   plan: 'Bronze' | 'Silver' | 'Gold' | 'Platinum';
   status: 'ativo' | 'suspenso' | 'pendente';
+  unauthorized?: boolean;
 }> {
   const emailNorm = String(params.email || '').toLowerCase().trim();
   const existing = await lookupClientByEmailInCloud(emailNorm);
   if (existing.found && existing.client) {
+    const isAutoProvisioned =
+      existing.client.id.startsWith('cli_google_') ||
+      existing.client.id.startsWith('cli_fb_') ||
+      existing.client.id.startsWith('cli_pending_');
+    if (isAutoProvisioned || existing.client.status !== 'ativo') {
+      return {
+        ...existing.client,
+        status: existing.client.status === 'suspenso' ? 'suspenso' : 'pendente',
+        unauthorized: true
+      };
+    }
     return existing.client;
   }
 
+  // Nunca auto-provisionar contas Gmail desconhecidas ou não autorizadas pelo Fundador
   const companyName = params.displayName
     ? `${params.displayName} (ClickPay ERP)`
     : `Empresa ${emailNorm.split('@')[0].toUpperCase()}`;
-  const clientId = deterministicGoogleTenantId(emailNorm);
-  const randomSeedPass = Array.from(crypto.getRandomValues(new Uint8Array(12)))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
-
-  await saveAccountToLocalVault({
-    id: clientId,
+  return {
+    id: deterministicGoogleTenantId(emailNorm),
     email: emailNorm,
     companyName,
-    nuit: '400000000',
-    password: randomSeedPass,
     plan: 'Bronze',
-    status: 'pendente'
-  });
+    status: 'pendente',
+    unauthorized: true
+  };
+}
 
-  if (auth.currentUser) {
-    await syncRegisteredAccountToFirestore({
-      clientId,
-      nomeEmpresa: companyName,
-      email: emailNorm,
-      nuit: '400000000',
-      password: randomSeedPass,
-      plano: 'Starter',
-      feeBase: getPlanFeeMzn('Starter'),
-      subscriptionStatus: 'pendente',
-      isUpdate: false
-    }).catch(() => {});
+export async function purgeEntityFromFirestore(params: {
+  email?: string;
+  clientId?: string;
+  requestId?: string;
+  name?: string;
+}): Promise<{ deletedDocs: number }> {
+  const emailNorm = String(params.email || '').toLowerCase().trim();
+  const clientId = String(params.clientId || '').trim();
+  const requestId = String(params.requestId || '').trim();
+  const nameNorm = String(params.name || '').toLowerCase().trim();
+
+  removeAccountFromLocalVault(emailNorm || undefined, clientId || undefined);
+
+  if (!auth.currentUser) {
+    return { deletedDocs: 0 };
+  }
+
+  let deletedDocs = 0;
+  const collectionsToScan = [
+    'saas_clients',
+    'erp_clients',
+    'companies',
+    'users',
+    'credential_requests',
+    'erp_credential_requests'
+  ];
+
+  for (const colName of collectionsToScan) {
+    try {
+      const snap = await getDocs(collection(db, colName));
+      for (const d of snap.docs) {
+        const data: any = d.data() || {};
+        const dEmail = String(data.email || '').toLowerCase().trim();
+        const dId = String(data.id || d.id || '').trim();
+        const dCompanyId = String(data.companyId || '').trim();
+        const dNames = [
+          data.nome,
+          data.companyName,
+          data.tradeName,
+          data.empresa,
+          data.nomeEmpresa,
+          data.responsavel,
+          data.adminName
+        ]
+          .filter(Boolean)
+          .map((v) => String(v).toLowerCase().trim());
+
+        const matchId =
+          (clientId && (d.id === clientId || dId === clientId || dCompanyId === clientId)) ||
+          (requestId && (d.id === requestId || dId === requestId));
+        const matchEmail = Boolean(emailNorm && dEmail === emailNorm);
+        const matchName = Boolean(nameNorm && dNames.some((n) => n === nameNorm));
+
+        if (matchId || matchEmail || matchName) {
+          await deleteDoc(doc(db, colName, d.id)).catch(() => {});
+          deletedDocs += 1;
+        }
+      }
+    } catch {
+      // ignore unauthorized or empty collection scan
+    }
+  }
+
+  return { deletedDocs };
+}
+
+export async function purgeMatchingEntitiesFromFirestore(terms: string[]): Promise<{ deletedDocs: number }> {
+  const normalizedTerms = terms
+    .map((t) => String(t || '').toLowerCase().trim())
+    .filter(Boolean);
+  if (normalizedTerms.length === 0) return { deletedDocs: 0 };
+
+  const matchesTerm = (val: unknown): boolean => {
+    const raw = String(val || '').toLowerCase().replace(/\s+/g, ' ').trim();
+    if (!raw) return false;
+    const compact = raw.replace(/\s+/g, '');
+    return normalizedTerms.some((term) => {
+      const termCompact = term.replace(/\s+/g, '');
+      return raw.includes(term) || (termCompact.length > 0 && compact.includes(termCompact));
+    });
+  };
+
+  if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
+    try {
+      const raw = localStorage.getItem(LOCAL_ACCOUNTS_KEY);
+      if (raw) {
+        const list = JSON.parse(raw);
+        if (Array.isArray(list)) {
+          const filtered = list.filter(
+            (a: any) => !matchesTerm(a?.email) && !matchesTerm(a?.companyName) && !matchesTerm(a?.id)
+          );
+          if (filtered.length !== list.length) {
+            localStorage.setItem(LOCAL_ACCOUNTS_KEY, JSON.stringify(filtered));
+          }
+        }
+      }
+    } catch {
+      // ignore local vault cleanup error
+    }
+  }
+
+  if (!auth.currentUser) {
+    return { deletedDocs: 0 };
+  }
+
+  let deletedDocs = 0;
+  const collectionsToScan = [
+    'saas_clients',
+    'erp_clients',
+    'companies',
+    'users',
+    'credential_requests',
+    'erp_credential_requests'
+  ];
+
+  for (const colName of collectionsToScan) {
+    try {
+      const snap = await getDocs(collection(db, colName));
+      for (const d of snap.docs) {
+        const data: any = d.data() || {};
+        const candidateFields = [
+          d.id,
+          data.id,
+          data.email,
+          data.nome,
+          data.companyName,
+          data.tradeName,
+          data.empresa,
+          data.nomeEmpresa,
+          data.responsavel,
+          data.adminName
+        ];
+        if (candidateFields.some(matchesTerm)) {
+          if (data.email) removeAccountFromLocalVault(String(data.email), String(data.id || d.id));
+          await deleteDoc(doc(db, colName, d.id)).catch(() => {});
+          deletedDocs += 1;
+        }
+      }
+    } catch {
+      // ignore collection scan error
+    }
+  }
+
+  return { deletedDocs };
+}
+
+const PROTECTED_CORE_EMAILS = new Set([
+  'gersonjcumbane@gmail.com',
+  'admin@clickpay.co.mz',
+  'admin@payrolltech.co.mz',
+  'click@payrolltech.co.mz',
+  'construcao@payrolltech.co.mz',
+  'educacao@payrolltech.co.mz',
+  'servicos@payrolltech.co.mz',
+  'rh@clickpay.co.mz',
+  'contabilidade@clickpay.co.mz'
+]);
+
+const PROTECTED_CORE_IDS = new Set([
+  'cli_founders',
+  'cli_bronze',
+  'cli_silver',
+  'cli_gold',
+  'usr_mestre_01',
+  'usr_rh_02',
+  'usr_contab_03',
+  'usr_cli_bronze_04',
+  'usr_cli_silver_05',
+  'usr_cli_gold_06'
+]);
+
+export async function purgeUnauthorizedAndNamedEntitiesFromFirestore(extraTerms: string[] = []): Promise<{
+  deletedDocs: number;
+  purgedEmails: string[];
+}> {
+  const blockedTerms = [
+    'postcode',
+    'postcode & addresses',
+    'dress code',
+    'dresscode',
+    'verify.gen',
+    'verify.onb',
+    'novo_fact_',
+    'empresa verify',
+    ...extraTerms.map((t) => String(t || '').toLowerCase().trim()).filter(Boolean)
+  ];
+
+  const matchesBlockedTerm = (val: unknown): boolean => {
+    const raw = String(val || '').toLowerCase().replace(/\s+/g, ' ').trim();
+    if (!raw) return false;
+    const compact = raw.replace(/\s+/g, '');
+    return blockedTerms.some((term) => {
+      const termCompact = term.replace(/\s+/g, '');
+      return raw.includes(term) || (termCompact.length > 0 && compact.includes(termCompact));
+    });
+  };
+
+  const isAutoOrSelfProvisionedId = (idVal: string): boolean => {
+    const s = String(idVal || '').trim();
+    return (
+      s.startsWith('cli_google_') ||
+      s.startsWith('cli_fb_') ||
+      s.startsWith('cli_pending_') ||
+      s.startsWith('cli_fs_') ||
+      s.startsWith('cli_reg_') ||
+      s.startsWith('ONB_')
+    );
+  };
+
+  // Limpar entradas não autorizadas ou bloqueadas no LocalVault
+  if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
+    try {
+      const raw = localStorage.getItem(LOCAL_ACCOUNTS_KEY);
+      if (raw) {
+        const list = JSON.parse(raw);
+        if (Array.isArray(list)) {
+          const filtered = list.filter((a: any) => {
+            const em = String(a?.email || '').toLowerCase().trim();
+            const id = String(a?.id || '').trim();
+            if (PROTECTED_CORE_EMAILS.has(em) || PROTECTED_CORE_IDS.has(id)) return true;
+            if (isAutoOrSelfProvisionedId(id)) return false;
+            if (matchesBlockedTerm(em) || matchesBlockedTerm(a?.companyName) || matchesBlockedTerm(id)) return false;
+            return true;
+          });
+          if (filtered.length !== list.length) {
+            localStorage.setItem(LOCAL_ACCOUNTS_KEY, JSON.stringify(filtered));
+          }
+        }
+      }
+    } catch {
+      // ignore local vault cleanup error
+    }
+  }
+
+  if (!auth.currentUser) {
+    return { deletedDocs: 0, purgedEmails: [] };
+  }
+
+  const unauthorizedEmails = new Set<string>();
+  const unauthorizedIds = new Set<string>();
+  const approvedEmails = new Set<string>();
+
+  // 1. Inspecionar solicitações de credenciais para identificar pedidos sem permissão do Fundador
+  for (const reqCol of ['credential_requests', 'erp_credential_requests']) {
+    try {
+      const snap = await getDocs(collection(db, reqCol));
+      for (const d of snap.docs) {
+        const data: any = d.data() || {};
+        const em = String(data.email || '').toLowerCase().trim();
+        const st = String(data.status || '').toUpperCase().trim();
+        const isApproved = st === 'CREDENCIAIS_ENVIADAS' || st === 'APROVADO';
+        if (isApproved && em && !matchesBlockedTerm(em) && !matchesBlockedTerm(data.empresa) && !matchesBlockedTerm(data.nomeEmpresa)) {
+          approvedEmails.add(em);
+          continue;
+        }
+        // Pedido não aprovado pelo Fundador ou nome bloqueado: marcar para eliminação completa
+        if (em && !PROTECTED_CORE_EMAILS.has(em)) unauthorizedEmails.add(em);
+        if (d.id && !PROTECTED_CORE_IDS.has(d.id)) unauthorizedIds.add(d.id);
+        if (data.id && !PROTECTED_CORE_IDS.has(String(data.id))) unauthorizedIds.add(String(data.id));
+      }
+    } catch {
+      // ignore scan errors
+    }
+  }
+
+  let deletedDocs = 0;
+  const collectionsToScan = [
+    'saas_clients',
+    'erp_clients',
+    'companies',
+    'users',
+    'credential_requests',
+    'erp_credential_requests'
+  ];
+
+  for (const colName of collectionsToScan) {
+    try {
+      const snap = await getDocs(collection(db, colName));
+      for (const d of snap.docs) {
+        const data: any = d.data() || {};
+        const docId = String(d.id || '').trim();
+        const dataId = String(data.id || '').trim();
+        const compId = String(data.companyId || '').trim();
+        const emailNorm = String(data.email || '').toLowerCase().trim();
+
+        if (
+          PROTECTED_CORE_IDS.has(docId) ||
+          PROTECTED_CORE_IDS.has(dataId) ||
+          PROTECTED_CORE_EMAILS.has(emailNorm)
+        ) {
+          continue;
+        }
+
+        const candidateText = [
+          docId,
+          dataId,
+          emailNorm,
+          data.nome,
+          data.companyName,
+          data.tradeName,
+          data.empresa,
+          data.nomeEmpresa,
+          data.responsavel,
+          data.adminName
+        ];
+
+        const isBlockedName = candidateText.some(matchesBlockedTerm);
+        const isAutoDoc =
+          isAutoOrSelfProvisionedId(docId) ||
+          isAutoOrSelfProvisionedId(dataId) ||
+          isAutoOrSelfProvisionedId(compId);
+        const isRequestedWithoutApproval =
+          (colName === 'credential_requests' || colName === 'erp_credential_requests')
+            ? String(data.status || '').toUpperCase().trim() !== 'CREDENCIAIS_ENVIADAS' &&
+              String(data.status || '').toUpperCase().trim() !== 'APROVADO'
+            : Boolean(emailNorm && unauthorizedEmails.has(emailNorm) && !approvedEmails.has(emailNorm));
+        const isUnapprovedClientEntry =
+          (colName === 'saas_clients' || colName === 'erp_clients' || colName === 'companies' || colName === 'users') &&
+          !approvedEmails.has(emailNorm) &&
+          (isAutoDoc || unauthorizedIds.has(docId) || unauthorizedIds.has(dataId) || unauthorizedIds.has(compId));
+
+        if (isBlockedName || isRequestedWithoutApproval || isUnapprovedClientEntry) {
+          if (emailNorm) {
+            unauthorizedEmails.add(emailNorm);
+            removeAccountFromLocalVault(emailNorm, dataId || docId);
+          }
+          await deleteDoc(doc(db, colName, d.id)).catch(() => {});
+          deletedDocs += 1;
+        }
+      }
+    } catch {
+      // ignore collection scan error
+    }
   }
 
   return {
-    id: clientId,
-    email: emailNorm,
-    companyName,
-    plan: 'Bronze',
-    status: 'pendente'
+    deletedDocs,
+    purgedEmails: Array.from(unauthorizedEmails)
   };
 }
 

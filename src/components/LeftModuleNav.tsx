@@ -161,8 +161,8 @@ export const LeftModuleNav: React.FC<LeftModuleNavProps> = ({
 
       {/* Primary ERP Navigation */}
       <nav aria-label="Módulos ERP" className="flex flex-col gap-0.5">
-        <span className="text-[11px] font-medium text-slate-400 px-2 pb-1">
-          Módulos
+        <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider px-2 pb-1">
+          Operações Core
         </span>
 
         {/* 1. Visão Geral */}
@@ -274,6 +274,10 @@ export const LeftModuleNav: React.FC<LeftModuleNavProps> = ({
             </span>
           )}
         </button>
+
+        <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider px-2 pt-3 pb-1 border-t border-slate-100 mt-2">
+          Capital Humano &amp; Fiscal
+        </span>
 
         {/* 6. Salários & RH */}
         <div className="flex flex-col gap-0.5">
