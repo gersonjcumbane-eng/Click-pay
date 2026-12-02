@@ -275,6 +275,25 @@ export const LeftModuleNav: React.FC<LeftModuleNavProps> = ({
           )}
         </button>
 
+        {/* 5b. Cadastros MPME (Terceiros & Stocks) */}
+        <button
+          type="button"
+          onClick={() => {
+            onSelectTab('financial', 'cadastros');
+            onCloseMobile();
+          }}
+          className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer ${
+            activeTab === 'financial' && financialSubTab === 'cadastros'
+              ? 'bg-blue-900 text-white font-semibold'
+              : 'text-slate-700 hover:text-slate-950 hover:bg-slate-100 font-medium'
+          }`}
+        >
+          <span className="flex items-center gap-2.5 min-w-0">
+            <Briefcase size={15} className="shrink-0" />
+            <span className="text-xs truncate">Terceiros &amp; Artigos</span>
+          </span>
+        </button>
+
         <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider px-2 pt-3 pb-1 border-t border-slate-100 mt-2">
           Capital Humano &amp; Fiscal
         </span>
@@ -449,7 +468,7 @@ export const LeftModuleNav: React.FC<LeftModuleNavProps> = ({
                     : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50 font-medium'
                 }`}
               >
-                Apuramento IVA (M/01)
+                Apuramento IVA / ISPC
               </button>
               <button
                 type="button"

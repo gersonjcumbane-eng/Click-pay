@@ -36,6 +36,7 @@ import {
 import { getAuthHeaders } from '../lib/authSession';
 import { downloadBlobAsFile, generateA4CommercialDocPdfBlob } from '../lib/clientPdf';
 import { getCompanyInitials, isRenderableLogoUrl } from '../lib/logoUtils';
+import { getDefaultIvaRateForCompany } from '../db_tax';
 
 interface CRMVendasProps {
   companyData: CompanyData;
@@ -60,6 +61,9 @@ export const CRMVendas: React.FC<CRMVendasProps> = ({ companyData, onNavigateToF
   const [showContratoModal, setShowContratoModal] = useState<boolean>(false);
   const [selectedPropostaPDF, setSelectedPropostaPDF] = useState<PropostaItem | null>(null);
 
+  const defaultIva = getDefaultIvaRateForCompany(companyData);
+  const defaultVendedor = companyData?.nome ? `Equipa ${companyData.nome.split(' ')[0]}` : 'Gestor Comercial';
+
   // Lead Form
   const [leadForm, setLeadForm] = useState({
     empresa_nome: '',
@@ -68,10 +72,10 @@ export const CRMVendas: React.FC<CRMVendasProps> = ({ companyData, onNavigateToF
     email: '',
     telefone: '',
     estagio: 'Prospecto' as LeadItem['estagio'],
-    valor_estimado: 100000,
+    valor_estimado: 0,
     probabilidade: 50,
     origem: 'Website' as LeadItem['origem'],
-    vendedor: 'Gerson Cumbane',
+    vendedor: defaultVendedor,
     data_fecho_estimada: '',
     notas: ''
   });
@@ -83,11 +87,11 @@ export const CRMVendas: React.FC<CRMVendasProps> = ({ companyData, onNavigateToF
     nuit_cliente: '',
     email_cliente: '',
     telefone_cliente: '',
-    data_validade: '',
+    data_validade: new Date(Date.now() + 15 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
     condicoes_pagamento: '50% no acto da adjudicação e 50% após entrega final.',
-    vendedor: 'Gerson Cumbane',
+    vendedor: defaultVendedor,
     itens: [
-      { descricao: 'Licenciamento ERP ClickPay Cloud', quantidade: 1, preco_unitario: 150000, taxa_iva: 16, desconto_percentual: 0, total: 150000 }
+      { descricao: '', quantidade: 1, preco_unitario: 0, taxa_iva: defaultIva, desconto_percentual: 0, total: 0 }
     ]
   });
 
@@ -97,11 +101,11 @@ export const CRMVendas: React.FC<CRMVendasProps> = ({ companyData, onNavigateToF
     nuit_cliente: '',
     data_inicio: new Date().toISOString().split('T')[0],
     data_fim: '',
-    valor_total: 240000,
-    faturamento_mensal: 20000,
+    valor_total: 0,
+    faturamento_mensal: 0,
     ciclo_faturamento: 'Mensal' as ContratoComercialItem['ciclo_faturamento'],
     estado: 'Ativo' as ContratoComercialItem['estado'],
-    vendedor: 'Gerson Cumbane',
+    vendedor: defaultVendedor,
     observacoes: ''
   });
 
@@ -169,10 +173,10 @@ export const CRMVendas: React.FC<CRMVendasProps> = ({ companyData, onNavigateToF
           email: '',
           telefone: '',
           estagio: 'Prospecto',
-          valor_estimado: 100000,
+          valor_estimado: 0,
           probabilidade: 50,
           origem: 'Website',
-          vendedor: 'Gerson Cumbane',
+          vendedor: defaultVendedor,
           data_fecho_estimada: '',
           notas: ''
         });
@@ -220,15 +224,15 @@ export const CRMVendas: React.FC<CRMVendasProps> = ({ companyData, onNavigateToF
       telefone_cliente: lead.telefone,
       data_validade: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
       condicoes_pagamento: '50% na adjudicação e 50% após migração inicial.',
-      vendedor: lead.vendedor || 'Gerson Cumbane',
+      vendedor: lead.vendedor || defaultVendedor,
       itens: [
         {
-          descricao: `Serviço de Licenciamento & Implementação ERP para ${lead.empresa_nome}`,
+          descricao: `Prestação de Serviços / Fornecimento para ${lead.empresa_nome}`,
           quantidade: 1,
-          preco_unitario: lead.valor_estimado || 150000,
-          taxa_iva: 16,
+          preco_unitario: lead.valor_estimado || 0,
+          taxa_iva: defaultIva,
           desconto_percentual: 0,
-          total: lead.valor_estimado || 150000
+          total: lead.valor_estimado || 0
         }
       ]
     });
@@ -241,7 +245,7 @@ export const CRMVendas: React.FC<CRMVendasProps> = ({ companyData, onNavigateToF
       ...prev,
       itens: [
         ...prev.itens,
-        { descricao: '', quantidade: 1, preco_unitario: 0, taxa_iva: 16, desconto_percentual: 0, total: 0 }
+        { descricao: '', quantidade: 1, preco_unitario: 0, taxa_iva: defaultIva, desconto_percentual: 0, total: 0 }
       ]
     }));
   };
@@ -1318,7 +1322,7 @@ export const CRMVendas: React.FC<CRMVendasProps> = ({ companyData, onNavigateToF
                         descricao: it.descricao,
                         quantidade: it.quantidade,
                         precoUnitario: it.preco_unitario,
-                        taxaIva: 16,
+                        taxaIva: it.taxa_iva ?? defaultIva,
                         total: it.total
                       })),
                       valorBase: selectedPropostaPDF.subtotal,
@@ -1474,7 +1478,7 @@ export const CRMVendas: React.FC<CRMVendasProps> = ({ companyData, onNavigateToF
                       </span>
                     </div>
                     <div className="p-1.5 flex justify-between border-b border-slate-900 text-slate-700 bg-slate-50">
-                      <span>IVA (16%)</span>
+                      <span>{selectedPropostaPDF.valor_iva > 0 ? 'IVA Liquidado' : 'IVA (Isento / ISPC)'}</span>
                       <span className="font-mono tabular-nums font-semibold">
                         {selectedPropostaPDF.valor_iva.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT
                       </span>
@@ -1491,7 +1495,7 @@ export const CRMVendas: React.FC<CRMVendasProps> = ({ companyData, onNavigateToF
                 {/* Bank Coordinates */}
                 <div className="p-2.5 bg-slate-50 border border-slate-300 space-y-1 text-slate-800">
                   <span className="font-bold text-slate-950 block text-[9px] uppercase tracking-wider">
-                    Coordenadas Bancárias para Liquidação (ClickPay Moçambique, Lda)
+                    Coordenadas Bancárias para Liquidação ({companyData.nome || 'ClickPay ERP'})
                   </span>
                   <div className="grid grid-cols-3 gap-2 font-mono tabular-nums text-[8.5px]">
                     <div className="bg-white p-1.5 border border-slate-200">

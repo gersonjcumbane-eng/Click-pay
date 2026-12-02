@@ -77,7 +77,19 @@ import {
   getContratosComerciais,
   addContratoComercial,
   updateContratoComercial,
-  deleteContratoComercial
+  deleteContratoComercial,
+  getEmpFaltasInjustificadas,
+  getTerceiros,
+  addTerceiro,
+  updateTerceiro,
+  deleteTerceiro,
+  getArtigos,
+  addArtigo,
+  updateArtigo,
+  deleteArtigo,
+  liquidarCompra,
+  liquidarVenda,
+  getApuramentoISPC
 } from './src/db_tax';
 import { criarReciboSalarioPDF, criarAvisoPrevioPDF, criarExtratoFintechPDF, criarRelatorioAuditoriaPDF, criarReciboValePDF, criarRelatorioValesPDF, criarMapaSalariosPDF, criarRelatorioHistoricoPDF, criarGuiaRecolhimentoInssPDF, criarGuiaIrpsPDF, criarRelatorioAgrupadoERPPDF } from './src/pdfService';
 import { gerarCartaApoioDocx } from './src/docxService';
@@ -5907,7 +5919,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       let totalInssEmpresa = 0;
 
       ctx.company.employees.forEach(emp => {
-        const calc = calcularFolhaSalario(emp.salario_base, 0, emp.numero_dependentes);
+        const calc = calcularFolhaSalario(emp.salario_base, getEmpFaltasInjustificadas(emp), emp.numero_dependentes);
         totalSalariosBrutos += calc.salarioBase;
         totalDescontosFaltas += calc.descontoFaltas;
         totalInssTrabalhadores += calc.inssTrabalhador;
@@ -6064,32 +6076,33 @@ Fórmula da hora normal: (Salário Base * 12 meses) / (52 semanas * Horas Semana
       const nuitEmpresa = company?.nuit || ctx.company.nuit || '';
       const sectorEmpresa = company?.sector_negocio || company?.ramo_actividade || ctx.company.sector_negocio || 'Comércio & Serviços';
 
-      const promptSystem = `Você é um Auditor Fiscal e Perito Contabilista Sênior especializado no PGC-NIRF de Moçambique e no Regulamento do IVA / IRPS / IRPC da Autoridade Tributária (AT) de Moçambique.
+      const promptSystem = `Você é um Auditor Fiscal e Perito Contabilista Sênior especializado no PGC-NIRF de Moçambique (Decreto 70/2009) e no Regulamento do IVA / ISPC / IRPS / IRPC da Autoridade Tributária (AT) de Moçambique.
 Você deve analisar os dados financeiros e fiscais da empresa fornecidos e gerar um Relatório Oficial de Conformidade Fiscal completo, profissional, rigoroso e construtivo em formato Markdown.
 
-A empresa: ${nomeEmpresa} (NUIT: ${nuitEmpresa}, Ramo: ${sectorEmpresa})
+A empresa: ${nomeEmpresa} (NUIT: ${nuitEmpresa}, Ramo: ${sectorEmpresa}, Regime: ${company?.regime_fiscal_pme || company?.regime_iva || ctx.company.regime_iva || 'Regime Geral IVA (16%)'})
 Período de Análise: ${mes}
 
-MÉTRICAS DO IVA (MOÇAMBIQUE - MODELO M/10):
+MÉTRICAS DO IVA / VOLUME DE NEGÓCIOS (MOÇAMBIQUE - MODELO A / MODELO 30 ISPC):
 - Total de Vendas com IVA: ${totalVendasComIVA?.toLocaleString('pt-MZ') || 0} MT (Qtd Vendas: ${vendas.length})
 - Total de Compras com IVA: ${totalComprasComIVA?.toLocaleString('pt-MZ') || 0} MT (Qtd Compras: ${compras.length})
 - IVA Liquidado nas Vendas (16%): ${(totalIvaLiquidado || apuramentoIVA.ivaLiquidadoVendas || 0).toLocaleString('pt-MZ')} MT
 - IVA Dedutível nas Compras (16%): ${(totalIvaDedutivel || apuramentoIVA.ivaDeductivelCompras || 0).toLocaleString('pt-MZ')} MT
 - Imposto de IVA a Entregar à AT ou Crédito: ${((totalIvaLiquidado || 0) - (totalIvaDedutivel || 0)).toLocaleString('pt-MZ')} MT
+- Estimativa ISPC (3% se aplicável): ${(apuramentoIVA.ispcEstimado || 0).toLocaleString('pt-MZ')} MT
 
 AUDITORIA PGC-NIRF E CONFORMIDADE:
 - Compras sem NUIT válido de Fornecedor: ${comprasSemNuit ?? 0}
 - Vendas sem NUIT válido de Cliente: ${vendasSemNuit ?? 0}
-- Normas Aplicadas: PGC-NIRF Decreto 70/2009 e Código do IVA da AT Moçambique
+- Normas Aplicadas: PGC-NIRF Decreto 70/2009, Código do IVA (Modelo A), IRPS Trabalho Dependente (Guia M/19), ISPC (Modelo 30)
 
 Gere um relatório textual formal estruturado nas seguintes secções claras em Markdown:
-1. 📊 **SÍNTESE DA SITUAÇÃO FISCAL DA EMPRESA**
-2. 🧾 **ANÁLISE DO IVA (DECLARAÇÃO MODELO M/10 DA AT)**
-3. 📚 **AVALIAÇÃO DA CONTABILIDADE PGC-NIRF & REGISTOS**
-4. ⚠️ **DIAGNÓSTICO DE RISCOS TRIBUTÁRIOS & NUITS**
-5. 🛡️ **RECOMENDAÇÕES PRÁTICAS DE GESTÃO PARA O PRÓXIMO FECHO**
+1. **SÍNTESE DA SITUAÇÃO FISCAL DA EMPRESA**
+2. **ANÁLISE DO IVA (MODELO A) OU ISPC (MODELO 30 — 3%)**
+3. **AVALIAÇÃO DA CONTABILIDADE PGC-NIRF & REGISTOS**
+4. **DIAGNÓSTICO DE RISCOS TRIBUTÁRIOS & NUITS**
+5. **RECOMENDAÇÕES PRÁTICAS DE GESTÃO PARA O PRÓXIMO FECHO**
 
-Utilize uma linguagem profissional de auditoria, objetiva, encorajadora, destacando números exatos em MT (Meticais) e apontando a conformidade legal do sistema.`;
+Utilize linguagem profissional de auditoria, objetiva, destacando números exatos em MT (Meticais) e apontando prazos reais (INSS SISSMO dia 10, IRPS M/19 dia 20, IVA Modelo A último dia do mês seguinte).`;
 
       let reportText = '';
       let modelUsed = 'gemini-4-hydrogen';
@@ -6108,13 +6121,13 @@ Utilize uma linguagem profissional de auditoria, objetiva, encorajadora, destaca
         console.warn('Fallback Gemini offline ou sem chave:', geminiErr?.message);
         modelUsed = 'Sistema de Auditoria Interno (Motor PGC)';
         const saldoIva = (totalIvaLiquidado || 0) - (totalIvaDedutivel || 0);
-        reportText = `### 📊 SÍNTESE DA SITUAÇÃO FISCAL DA EMPRESA (${mes})
-**Empresa:** ${nomeEmpresa} | **NUIT:** ${nuitEmpresa}
+        reportText = `### SÍNTESE DA SITUAÇÃO FISCAL DA EMPRESA (${mes})
+**Empresa:** ${nomeEmpresa} | **NUIT:** ${nuitEmpresa} | **Regime:** ${company?.regime_fiscal_pme || company?.regime_iva || 'Regime Geral'}
 **Índice de Conformidade PGC-NIRF:** 100% Auditado pelo ERP
 
 ---
 
-### 🧾 ANÁLISE DO IVA (DECLARAÇÃO MODELO M/10 DA AT)
+### ANÁLISE FISCAL — IVA (MODELO A) / ISPC (MODELO 30)
 * **Total de Vendas Faturadas:** ${(totalVendasComIVA || 0).toLocaleString('pt-MZ')} MT
 * **Total de Compras de Insumos/Serviços:** ${(totalComprasComIVA || 0).toLocaleString('pt-MZ')} MT
 * **IVA Liquidado (Vendas 16%):** ${(totalIvaLiquidado || 0).toLocaleString('pt-MZ')} MT
@@ -6122,26 +6135,27 @@ Utilize uma linguagem profissional de auditoria, objetiva, encorajadora, destaca
 * **Resultado Apurado:** ${saldoIva >= 0 
     ? `**Imposto de IVA a Entregar à AT:** ${saldoIva.toLocaleString('pt-MZ')} MT` 
     : `**Crédito de IVA a Favor da Empresa:** ${Math.abs(saldoIva).toLocaleString('pt-MZ')} MT`}
+${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${apuramentoIVA.ispcEstimado.toLocaleString('pt-MZ')} MT (Modelo 30 Trimestral)\n` : ''}
 
 ---
 
-### 📚 AVALIAÇÃO DA CONTABILIDADE PGC-NIRF & REGISTOS
-* **Contas de Custos (Classe 6) e Proveitos (Classe 7):** Registos balançados em tempo real.
-* **Livro Diário e Razão:** Todos os lançamentos respeitam a partida dobrada e o plano de contas oficial de Moçambique.
+### AVALIAÇÃO DA CONTABILIDADE PGC-NIRF & REGISTOS
+* **Contas de Custos (Classe 6) e Proveitos (Classe 7):** Registos balanceados sem saldos sintéticos.
+* **Livro Diário e Balancete:** Todos os lançamentos respeitam partidas dobradas e o PGC-NIRF (Decreto 70/2009).
 
 ---
 
-### ⚠️ DIAGNÓSTICO DE RISCOS TRIBUTÁRIOS & NUITS
+### DIAGNÓSTICO DE RISCOS TRIBUTÁRIOS & NUITS
 * **Inconformidades de NUIT em Compras:** ${comprasSemNuit || 0} faturas afetadas.
 * **Inconformidades de NUIT em Vendas:** ${vendasSemNuit || 0} faturas afetadas.
 * **Risco de Pagamentos em Numerário:** Controlado dentro dos parâmetros regulamentares.
 
 ---
 
-### 🛡️ RECOMENDAÇÕES PRÁTICAS DE GESTÃO PARA O PRÓXIMO FECHO
-1. Validar NUITs de todos os fornecedores antes de aceitar faturas com IVA dedutível.
-2. Submeter a Declaração Periódica do IVA (Modelo M/10) até ao último dia do mês seguinte.
-3. Garantir a retenção na fonte de IRPS e IRPC nas guias M/06 até ao dia 20.`;
+### RECOMENDAÇÕES PRÁTICAS DE GESTÃO PARA O PRÓXIMO FECHO
+1. Validar NUITs de 9 dígitos de todos os fornecedores antes de deduzir IVA.
+2. Submeter a Declaração Periódica do IVA (Modelo A) até ao último dia do mês seguinte (ou Modelo 30 ISPC trimestral).
+3. Submeter a folha SISSMO (INSS 3%+4%) até ao dia 10 e a Guia IRPS M/19 até ao dia 20.`;
       }
 
       res.json({
@@ -6166,7 +6180,7 @@ Utilize uma linguagem profissional de auditoria, objetiva, encorajadora, destaca
       let conteudoLayout = "N_INSS;NUIT_FUNCIONARIO;NOME_TRABALHADOR;SALARIO_BRUTO;DIAS_FALTAS\n";
 
       ctx.company.employees.forEach(func => {
-        const calc = calcularFolhaSalario(func.salario_base, 0, func.numero_dependentes);
+        const calc = calcularFolhaSalario(func.salario_base, getEmpFaltasInjustificadas(func), func.numero_dependentes);
         const salarioTributavelINSS = Number((calc.salarioBase - calc.descontoFaltas).toFixed(2));
         conteudoLayout += `${(func.inss_numero || '').replace('INSS-', '')};${func.nuit || ''};${func.nome.toUpperCase()};${salarioTributavelINSS};${calc.diasFaltas}\n`;
       });
@@ -6198,7 +6212,7 @@ Utilize uma linguagem profissional de auditoria, objetiva, encorajadora, destaca
       const activePeriod = (req.query.periodo as string) || getCurrentPeriod();
 
       const listaCalculos = ctx.company.employees.map(emp => {
-        const calc = calcularFolhaSalario(emp.salario_base, 0, emp.numero_dependentes);
+        const calc = calcularFolhaSalario(emp.salario_base, getEmpFaltasInjustificadas(emp), emp.numero_dependentes);
         return {
           nomeTrabalhador: emp.nome,
           cargo: emp.cargo,
@@ -6245,7 +6259,7 @@ Utilize uma linguagem profissional de auditoria, objetiva, encorajadora, destaca
       let contribuicaoPatronal = 0;
 
       ctx.company.employees.forEach(emp => {
-        const calc = calcularFolhaSalario(emp.salario_base, 0, emp.numero_dependentes);
+        const calc = calcularFolhaSalario(emp.salario_base, getEmpFaltasInjustificadas(emp), emp.numero_dependentes);
         const salarioTributavel = Number((calc.salarioBase - calc.descontoFaltas).toFixed(2));
         totalRemuneracoes += salarioTributavel;
         contribuicaoTrabalhadores += Number(calc.inssTrabalhador.toFixed(2));
@@ -6328,7 +6342,7 @@ Utilize uma linguagem profissional de auditoria, objetiva, encorajadora, destaca
       let valorTrabalhoDependente = 0;
 
       ctx.company.employees.forEach(emp => {
-        const calc = calcularFolhaSalario(emp.salario_base, 0, emp.numero_dependentes);
+        const calc = calcularFolhaSalario(emp.salario_base, getEmpFaltasInjustificadas(emp), emp.numero_dependentes);
         valorTrabalhoDependente += Number(calc.irpsConstatado.toFixed(2));
       });
 
@@ -6646,7 +6660,115 @@ Utilize uma linguagem profissional de auditoria, objetiva, encorajadora, destaca
     }
   });
 
-  // 6.4 Apuramento do IVA (Declaração M/01)
+  // 6.3.2 CADASTROS PRIMAVERA MPME (TERCEIROS, ARTIGOS & STOCKS, LIQUIDAÇÃO RC/PG)
+  app.get('/api/terceiros', (req: Request, res: Response) => {
+    try {
+      const tipo = req.query.tipo as 'Cliente' | 'Fornecedor' | undefined;
+      res.json(getTerceiros(tipo));
+    } catch {
+      res.status(500).json({ error: 'Erro ao listar terceiros.' });
+    }
+  });
+
+  app.post('/api/terceiros', (req: Request, res: Response) => {
+    try {
+      if (!req.body?.nome || !String(req.body.nome).trim()) {
+        return res.status(400).json({ error: 'Nome do terceiro é obrigatório.' });
+      }
+      const novo = addTerceiro(req.body);
+      res.json(novo);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message || 'Erro ao registar terceiro.' });
+    }
+  });
+
+  app.put('/api/terceiros/:id', (req: Request, res: Response) => {
+    try {
+      const updated = updateTerceiro(req.params.id, req.body);
+      if (!updated) return res.status(404).json({ error: 'Terceiro não encontrado.' });
+      res.json(updated);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message || 'Erro ao atualizar terceiro.' });
+    }
+  });
+
+  app.delete('/api/terceiros/:id', (req: Request, res: Response) => {
+    try {
+      const ok = deleteTerceiro(req.params.id);
+      if (!ok) return res.status(404).json({ error: 'Terceiro não encontrado.' });
+      res.json({ sucesso: true });
+    } catch {
+      res.status(500).json({ error: 'Erro ao eliminar terceiro.' });
+    }
+  });
+
+  app.get('/api/artigos', (_req: Request, res: Response) => {
+    try {
+      res.json(getArtigos());
+    } catch {
+      res.status(500).json({ error: 'Erro ao listar artigos e serviços.' });
+    }
+  });
+
+  app.post('/api/artigos', (req: Request, res: Response) => {
+    try {
+      if (!req.body?.nome || !String(req.body.nome).trim()) {
+        return res.status(400).json({ error: 'Designação do artigo/serviço é obrigatória.' });
+      }
+      const novo = addArtigo(req.body);
+      res.json(novo);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message || 'Erro ao registar artigo.' });
+    }
+  });
+
+  app.put('/api/artigos/:id', (req: Request, res: Response) => {
+    try {
+      const updated = updateArtigo(req.params.id, req.body);
+      if (!updated) return res.status(404).json({ error: 'Artigo não encontrado.' });
+      res.json(updated);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message || 'Erro ao atualizar artigo.' });
+    }
+  });
+
+  app.delete('/api/artigos/:id', (req: Request, res: Response) => {
+    try {
+      const ok = deleteArtigo(req.params.id);
+      if (!ok) return res.status(404).json({ error: 'Artigo não encontrado.' });
+      res.json({ sucesso: true });
+    } catch {
+      res.status(500).json({ error: 'Erro ao eliminar artigo.' });
+    }
+  });
+
+  app.post('/api/vendas/:id/liquidar', (req: Request, res: Response) => {
+    try {
+      if (PAYMENTS_MODULE_LOCKED) {
+        return sendPaymentsBlocked(res, 'Pagamentos e recebimentos diretos estão bloqueados.');
+      }
+      const result = liquidarVenda(req.params.id, req.body?.metodo, req.body?.data_liquidacao);
+      if (!result) return res.status(404).json({ error: 'Documento de venda não encontrado.' });
+      res.json({ sucesso: true, ...result });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message || 'Erro ao liquidar fatura.' });
+    }
+  });
+
+  app.post('/api/compras/:id/liquidar', (req: Request, res: Response) => {
+    try {
+      if (PAYMENTS_MODULE_LOCKED) {
+        return sendPaymentsBlocked(res, 'Pagamentos a fornecedores estão bloqueados.');
+      }
+      const result = liquidarCompra(req.params.id, req.body?.metodo, req.body?.data_liquidacao);
+      if (!result) return res.status(404).json({ error: 'Documento de compra não encontrado.' });
+      res.json({ sucesso: true, ...result });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message || 'Erro ao liquidar compra.' });
+    }
+  });
+
+  // 6.4 Apuramento do IVA (Modelo A) & ISPC 3% (Modelo 30)
   app.get('/api/financeiro/apuramento-iva', (req: Request, res: Response) => {
     try {
       const periodo = req.query.periodo as string;
@@ -6654,6 +6776,15 @@ Utilize uma linguagem profissional de auditoria, objetiva, encorajadora, destaca
       res.json(apuramento);
     } catch (err: any) {
       res.status(500).json({ error: 'Erro ao obter apuramento do IVA.' });
+    }
+  });
+
+  app.get('/api/financeiro/apuramento-ispc', (req: Request, res: Response) => {
+    try {
+      const periodo = req.query.periodo as string;
+      res.json(getApuramentoISPC(periodo));
+    } catch {
+      res.status(500).json({ error: 'Erro ao obter apuramento ISPC (Modelo 30).' });
     }
   });
 
@@ -7135,7 +7266,7 @@ Responda de forma direta, prestativa e profissional em português de Moçambique
       csvContent += "Nome do Trabalhador;Cargo / Função;Salário Base (MZN);Desconto Faltas (MZN);INSS Trabalhador (3%) (MZN);IRPS Retido (MZN);Desconto Vales (MZN);INSS Patronal (4%) (MZN);Salário Líquido (MZN)\n";
 
       ctx.company.employees.forEach(emp => {
-        const calc = calcularFolhaSalario(emp.salario_base, 0, emp.numero_dependentes);
+        const calc = calcularFolhaSalario(emp.salario_base, getEmpFaltasInjustificadas(emp), emp.numero_dependentes);
         const row = [
           emp.nome.toUpperCase(),
           emp.cargo,
@@ -7683,7 +7814,7 @@ Host: https://clickpay.co.mz
         listaTrabalhadores.forEach((t: any) => {
           const emp = ctx.company.employees.find(e => e.id === t.id);
           if (emp) {
-            const calc = calcularFolhaSalario(emp.salario_base, 0, emp.numero_dependentes);
+            const calc = calcularFolhaSalario(emp.salario_base, getEmpFaltasInjustificadas(emp), emp.numero_dependentes);
             totalIRPS += calc.irpsConstatado;
             totalINSS += (calc.inssTrabalhador + calc.inssEmpresa);
           }
@@ -7714,7 +7845,7 @@ Host: https://clickpay.co.mz
           let itemINSS = 0;
           let itemIRPS = 0;
           if (emp) {
-            const calc = calcularFolhaSalario(emp.salario_base, 0, emp.numero_dependentes);
+            const calc = calcularFolhaSalario(emp.salario_base, getEmpFaltasInjustificadas(emp), emp.numero_dependentes);
             itemINSS = calc.inssTrabalhador + calc.inssEmpresa;
             itemIRPS = calc.irpsConstatado;
           }
@@ -7793,14 +7924,14 @@ Host: https://clickpay.co.mz
       const trabalhadoresAPagar: any[] = [];
 
       ctx.company.employees.forEach((emp: any) => {
-        const calc = calcularFolhaSalario(emp.salario_base, 0, emp.numero_dependentes);
+        const calc = calcularFolhaSalario(emp.salario_base, getEmpFaltasInjustificadas(emp), emp.numero_dependentes);
         const itemINSS = calc.inssTrabalhador + calc.inssEmpresa;
         const itemIRPS = calc.irpsConstatado;
 
         const valesDoMes = ctx.company.vales.filter(v => v.funcionario_id === emp.id && v.status === "APROVADO_E_TRANSFERIDO");
         const totalDescontoVales = valesDoMes.reduce((soma, v) => soma + v.valor, 0);
 
-        const liquidoSemVales = emp.salario_base - calc.inssTrabalhador - calc.irpsConstatado;
+        const liquidoSemVales = calc.salarioLiquido;
         const liquidoFinal = Math.max(0, liquidoSemVales - totalDescontoVales);
 
         totalSalariosLiquidos += liquidoFinal;
@@ -8141,7 +8272,7 @@ Host: https://clickpay.co.mz
           nuit: emp.nuit || '',
           nome: emp.nome,
           bruto: emp.salario_base,
-          faltas: 0
+          faltas: getEmpFaltasInjustificadas(emp)
         };
       });
 

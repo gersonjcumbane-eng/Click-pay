@@ -37,7 +37,7 @@ import {
 } from 'lucide-react';
 import { useToast, useConfirm } from '../context/ToastContext';
 import { Employee, CompanyData } from '../types';
-import { calcularFolhaSalario } from '../db_tax';
+import { calcularFolhaSalario, getEmpFaltasInjustificadas } from '../db_tax';
 import { scanFileForMalware } from '../lib/security';
 import { getAuthHeaders, PAYMENTS_MODULE_LOCKED } from '../lib/authSession';
 import { downloadOrFallbackPdf, generatePayslipPdfBlob } from '../lib/clientPdf';
@@ -2195,7 +2195,7 @@ export default function EmployeeDirectory({
                               <button
                                 type="button"
                                 onClick={async () => {
-                                  const det = calcResult.detalhesSalario || calcularFolhaSalario(emp.salario_base, 0, emp.numero_dependentes || 0);
+                                  const det = calcResult.detalhesSalario || calcularFolhaSalario(emp.salario_base, getEmpFaltasInjustificadas(emp), emp.numero_dependentes || 0);
                                   const shortId = (emp.id || '001').replace(/[^A-Z0-9]/gi, '').slice(-4).toUpperCase() || '001';
                                   await downloadOrFallbackPdf({
                                     url: calcResult.linkFicheiro || `/download/recibo_${emp.id}_${selectedPeriod.replace(/\s+/g, '_')}.pdf`,

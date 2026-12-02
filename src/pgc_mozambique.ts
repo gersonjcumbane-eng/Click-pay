@@ -114,18 +114,27 @@ export function validarEClassificarLancamentoPGC(
     // -------------------------------------------------------------
     const categoria = dados.categoria || 'Insumos';
     
-    // 1. DÉBITO - Custo / Inventário
+    // 1. DÉBITO - Custo / Inventário / Activo
     let contaCustoCodigo = '2.1.1';
     let contaCustoNome = '2.1.1 — Mercadorias (Compras)';
-    if (categoria === 'Servicos' || categoria === 'Outros') {
+    if (categoria === 'Renda') {
+      contaCustoCodigo = '6.3.2.3.2';
+      contaCustoNome = '6.3.2.3.2 — Rendas e alugueres';
+    } else if (categoria === 'Transporte') {
+      contaCustoCodigo = '6.3.2.1.3';
+      contaCustoNome = '6.3.2.1.3 — Combustíveis e Transportes';
+    } else if (categoria === 'Servicos' || categoria === 'Outros') {
       contaCustoCodigo = '6.3.2';
       contaCustoNome = '6.3.2 — Fornecimentos e Serviços de Terceiros (FST)';
-    } else if (categoria === 'Equipamento') {
+    } else if (categoria === 'Equipamentos' || categoria === 'Equipamento') {
       contaCustoCodigo = '3.2.2';
       contaCustoNome = '3.2.2 — Ativos Tangíveis - Equipamentos e Instalações';
     } else if (categoria === 'Insumos') {
       contaCustoCodigo = '2.1.2';
       contaCustoNome = '2.1.2 — Matérias-primas e Insumos Operacionais';
+    } else if (categoria === 'Mercadorias') {
+      contaCustoCodigo = '2.1.1';
+      contaCustoNome = '2.1.1 — Mercadorias (Compras)';
     }
 
     linhas.push({
@@ -1162,31 +1171,120 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
   }
 ];
 
+export interface FolhaResumoPGC {
+  salariosBrutosAjustados: number;
+  inssTrabalhador: number;
+  inssEmpresa: number;
+  irpsRetido: number;
+  salariosLiquidos: number;
+}
+
 export function getPlanoContasComSaldos(
   compras: CompraItem[],
   vendas: VendaItem[],
   caixa: LivroCaixaItem[],
-  funcionarios: Employee[]
+  funcionarios: Employee[],
+  resumoFolha?: FolhaResumoPGC
 ): PgcContaComSaldo[] {
-  // Aggregate real operational totals
-  const totalEntradasCaixa = caixa.filter(c => c.tipo === 'Entrada').reduce((a, b) => a + b.valor, 0);
-  const totalSaidasCaixa = caixa.filter(c => c.tipo === 'Saida').reduce((a, b) => a + b.valor, 0);
+  const activeVendas = vendas.filter(v => v.estado !== 'Anulado' && v.tipo_documento !== 'PF');
+  const activeCompras = compras.filter(c => c.estado !== 'Cancelado');
 
-  const totalVendasBase = vendas.filter(v => v.estado !== 'Anulado').reduce((a, b) => a + b.valor_base, 0);
-  const totalIvaVendas = vendas.filter(v => v.estado !== 'Anulado').reduce((a, b) => a + b.valor_iva, 0);
-  const totalVendasCobrado = vendas.filter(v => v.estado === 'Cobrado').reduce((a, b) => a + b.total_com_iva, 0);
-  const totalVendasPendente = vendas.filter(v => v.estado === 'Pendente').reduce((a, b) => a + b.total_com_iva, 0);
+  // Separar meios líquidos por método real (1.1 Caixa vs 1.2 Bancos & Carteiras)
+  const entradasCaixa = caixa.filter(c => c.tipo === 'Entrada' && c.metodo === 'Caixa').reduce((a, b) => a + b.valor, 0);
+  const saidasCaixa = caixa.filter(c => c.tipo === 'Saida' && c.metodo === 'Caixa').reduce((a, b) => a + b.valor, 0);
+  const entradasBancos = caixa.filter(c => c.tipo === 'Entrada' && c.metodo !== 'Caixa').reduce((a, b) => a + b.valor, 0);
+  const saidasBancos = caixa.filter(c => c.tipo === 'Saida' && c.metodo !== 'Caixa').reduce((a, b) => a + b.valor, 0);
 
-  const totalComprasBase = compras.filter(c => c.estado !== 'Cancelado').reduce((a, b) => a + b.valor_base, 0);
-  const totalIvaCompras = compras.filter(c => c.estado !== 'Cancelado').reduce((a, b) => a + b.valor_iva, 0);
-  const totalComprasPago = compras.filter(c => c.estado === 'Pago').reduce((a, b) => a + b.total_com_iva, 0);
-  const totalComprasPendente = compras.filter(c => c.estado === 'Pendente').reduce((a, b) => a + b.total_com_iva, 0);
+  // Vendas reais
+  const vendaMult = (v: VendaItem) => (v.tipo_documento === 'NC' ? -1 : 1);
+  const vendasMercadoriasBase = activeVendas
+    .filter(v => v.categoria === 'Produtos' || v.categoria === 'Outros')
+    .reduce((a, b) => a + b.valor_base * vendaMult(b), 0);
+  const vendasServicosBase = activeVendas
+    .filter(v => v.categoria !== 'Produtos' && v.categoria !== 'Outros')
+    .reduce((a, b) => a + b.valor_base * vendaMult(b), 0);
+  const totalVendasBase = vendasMercadoriasBase + vendasServicosBase;
+  const totalIvaVendas = activeVendas.reduce((a, b) => a + b.valor_iva * vendaMult(b), 0);
+  const totalVendasComIva = totalVendasBase + totalIvaVendas;
+  const totalVendasCobrado = activeVendas
+    .filter(v => v.estado === 'Cobrado')
+    .reduce((a, b) => a + b.total_com_iva * vendaMult(b), 0);
 
-  const totalSalariosBrutos = funcionarios.reduce((a, b) => a + b.salario_base, 0);
-  const totalInssPatronal = totalSalariosBrutos * 0.04;
-  const totalInssTrabalhador = totalSalariosBrutos * 0.03;
-  const totalInssTotal = totalInssPatronal + totalInssTrabalhador;
-  const totalIrpsTrabalho = totalSalariosBrutos * 0.05; // Estimativa de IRPS em retenção
+  // Compras reais segmentadas por natureza
+  const compraMult = (c: CompraItem) => (c.tipo_documento === 'NC' ? -1 : 1);
+  const comprasMercadorias = activeCompras
+    .filter(c => c.categoria === 'Mercadorias')
+    .reduce((a, b) => a + b.valor_base * compraMult(b), 0);
+  const comprasInsumos = activeCompras
+    .filter(c => c.categoria === 'Insumos')
+    .reduce((a, b) => a + b.valor_base * compraMult(b), 0);
+  const comprasEquipamentos = activeCompras
+    .filter(c => c.categoria === 'Equipamentos' || (c.categoria as string) === 'Equipamento')
+    .reduce((a, b) => a + b.valor_base * compraMult(b), 0);
+  const comprasRenda = activeCompras
+    .filter(c => c.categoria === 'Renda')
+    .reduce((a, b) => a + b.valor_base * compraMult(b), 0);
+  const comprasTransporte = activeCompras
+    .filter(c => c.categoria === 'Transporte')
+    .reduce((a, b) => a + b.valor_base * compraMult(b), 0);
+  const comprasServicosOutros = activeCompras
+    .filter(c => c.categoria === 'Servicos' || c.categoria === 'Outros')
+    .reduce((a, b) => a + b.valor_base * compraMult(b), 0);
+  const totalFstCompras = comprasRenda + comprasTransporte + comprasServicosOutros;
+  const totalIvaCompras = activeCompras.reduce((a, b) => a + b.valor_iva * compraMult(b), 0);
+  const totalComprasComIva = activeCompras.reduce((a, b) => a + b.total_com_iva * compraMult(b), 0);
+  const totalComprasPago = activeCompras
+    .filter(c => c.estado === 'Pago')
+    .reduce((a, b) => a + b.total_com_iva * compraMult(b), 0);
+
+  // Entradas manuais de capital e rendimentos diversos em Caixa
+  const aporteCapital = caixa.filter(c => c.tipo === 'Entrada' && c.categoria === 'Aporte_Capital').reduce((a, b) => a + b.valor, 0);
+  const compraIds = new Set(activeCompras.map(c => c.id));
+  const vendaIds = new Set(activeVendas.map(v => v.id));
+  const outrosRendimentosCaixa = caixa
+    .filter(c => c.tipo === 'Entrada' && c.categoria !== 'Aporte_Capital' && (!c.referencia_origem || !vendaIds.has(c.referencia_origem)))
+    .reduce((a, b) => a + b.valor, 0);
+  const saidasManuaisFst = caixa
+    .filter(c => c.tipo === 'Saida' && !['Salarios', 'INSS_IRPS'].includes(c.categoria) && (!c.referencia_origem || !compraIds.has(c.referencia_origem)))
+    .reduce((a, b) => a + b.valor, 0);
+  const saidasManuaisRenda = caixa
+    .filter(c => c.tipo === 'Saida' && c.categoria === 'Renda' && (!c.referencia_origem || !compraIds.has(c.referencia_origem)))
+    .reduce((a, b) => a + b.valor, 0);
+  const salariosPagosCaixa = caixa
+    .filter(c => c.tipo === 'Saida' && c.categoria === 'Salarios')
+    .reduce((a, b) => a + b.valor, 0);
+  const impostosPagosCaixa = caixa
+    .filter(c => c.tipo === 'Saida' && c.categoria === 'INSS_IRPS')
+    .reduce((a, b) => a + b.valor, 0);
+
+  // Remunerações reais (prioriza resumoFolha exacto; caso não fornecido calcula base ajustada pelas faltas registadas)
+  let salariosBrutos = resumoFolha?.salariosBrutosAjustados ?? 0;
+  let inssTrab = resumoFolha?.inssTrabalhador ?? 0;
+  let inssEmp = resumoFolha?.inssEmpresa ?? 0;
+  let irpsTotal = resumoFolha?.irpsRetido ?? 0;
+  let salariosLiq = resumoFolha?.salariosLiquidos ?? 0;
+
+  if (!resumoFolha) {
+    funcionarios.forEach(emp => {
+      const faltasInj = (emp.faltas_historico || []).filter(f => !f.remunerada || f.tipo === 'Injustificada').reduce((s, f) => s + (f.dias || 0), 0);
+      const brutoAdj = Math.max(0, (emp.salario_base || 0) - ((emp.salario_base || 0) / 30) * faltasInj);
+      const tInss = brutoAdj * 0.03;
+      const eInss = brutoAdj * 0.04;
+      salariosBrutos += brutoAdj;
+      inssTrab += tInss;
+      inssEmp += eInss;
+      salariosLiq += Math.max(0, brutoAdj - tInss);
+    });
+  }
+  const totalInss = inssTrab + inssEmp;
+  const irpsPago = caixa
+    .filter(c => c.tipo === 'Saida' && c.categoria === 'INSS_IRPS' && (c.descricao || '').toUpperCase().includes('IRPS'))
+    .reduce((a, b) => a + b.valor, 0);
+  const inssPago = Math.max(0, impostosPagosCaixa - irpsPago);
+
+  const custosConsumidos = comprasMercadorias + comprasInsumos;
+  const totalGastosClass6 = custosConsumidos + totalFstCompras + saidasManuaisFst + salariosBrutos + inssEmp;
+  const resultadoPeriodo = (totalVendasBase + outrosRendimentosCaixa) - totalGastosClass6;
 
   return PLANO_CONTAS_PGC_MOZAMBIQUE.map(conta => {
     let debito = 0;
@@ -1194,53 +1292,46 @@ export function getPlanoContasComSaldos(
 
     switch (conta.codigo) {
       case '1.1':
-        debito = totalEntradasCaixa * 0.2;
-        credito = totalSaidasCaixa * 0.2;
+        debito = entradasCaixa;
+        credito = saidasCaixa;
         break;
       case '1.2':
       case '1.2.1':
-        debito = totalEntradasCaixa * 0.8;
-        credito = totalSaidasCaixa * 0.8;
+        debito = entradasBancos;
+        credito = saidasBancos;
         break;
       case '2.1':
       case '2.1.1':
-        debito = totalComprasBase;
-        credito = 0;
+        debito = Math.max(0, comprasMercadorias);
+        credito = comprasMercadorias < 0 ? Math.abs(comprasMercadorias) : 0;
         break;
       case '2.2':
-      case '2.2.3':
-        debito = totalComprasBase;
-        credito = 0;
+        debito = Math.max(0, comprasInsumos);
+        credito = comprasInsumos < 0 ? Math.abs(comprasInsumos) : 0;
         break;
       case '3.2':
       case '3.2.2':
-      case '3.2.3':
-      case '3.2.4':
-        debito = 150000;
-        credito = 0;
-        break;
-      case '3.3.5':
-        debito = 25000;
-        credito = 0;
+        debito = Math.max(0, comprasEquipamentos);
+        credito = comprasEquipamentos < 0 ? Math.abs(comprasEquipamentos) : 0;
         break;
       case '4.1':
       case '4.1.1':
-        debito = totalVendasBase + totalIvaVendas;
-        credito = totalVendasCobrado;
+        debito = Math.max(0, totalVendasComIva);
+        credito = Math.max(0, totalVendasCobrado);
         break;
       case '4.2':
       case '4.2.1':
-        debito = totalComprasPago;
-        credito = totalComprasBase + totalIvaCompras;
+        debito = Math.max(0, totalComprasPago);
+        credito = Math.max(0, totalComprasComIva);
         break;
       case '4.4.1':
       case '4.4.1.1':
-        const lucroEstimado = Math.max(0, totalVendasBase - (totalComprasBase + totalSalariosBrutos + totalInssPatronal));
-        credito = lucroEstimado * 0.32;
+        credito = resultadoPeriodo > 0 ? Number((resultadoPeriodo * 0.32).toFixed(2)) : 0;
         break;
       case '4.4.2':
       case '4.4.2.1':
-        credito = totalIrpsTrabalho;
+        debito = irpsPago;
+        credito = irpsTotal;
         break;
       case '4.4.3':
       case '4.4.3.4':
@@ -1256,57 +1347,83 @@ export function getPlanoContasComSaldos(
         break;
       case '4.4.9':
       case '4.4.9.1':
-        credito = totalInssTotal;
+        debito = inssPago;
+        credito = totalInss;
         break;
       case '4.5.2':
       case '4.5.2.1':
-        credito = totalSalariosBrutos - totalInssTrabalhador - totalIrpsTrabalho;
+        debito = salariosPagosCaixa;
+        credito = salariosLiq;
         break;
       case '5.1':
-        credito = 100000;
+        credito = aporteCapital;
         break;
       case '6.1':
       case '6.1.1':
       case '6.1.1.2':
-        debito = totalComprasBase;
+        debito = Math.max(0, custosConsumidos);
         break;
       case '6.2':
+        debito = salariosBrutos + inssEmp;
+        break;
       case '6.2.2':
-        debito = totalSalariosBrutos;
+        debito = salariosBrutos;
         break;
       case '6.2.3':
-        debito = totalInssPatronal;
+        debito = inssEmp;
         break;
       case '6.3':
-      case '6.3.2.1.2':
-      case '6.3.2.2.4':
+        debito = totalFstCompras + saidasManuaisFst;
+        break;
+      case '6.3.2.1.3':
+        debito = comprasTransporte;
+        break;
       case '6.3.2.3.2':
-        debito = totalComprasBase > 0 ? totalComprasBase * 0.3 : 15000;
+        debito = comprasRenda + saidasManuaisRenda;
+        break;
+      case '6.3.2.2.5':
+        debito = comprasServicosOutros;
         break;
       case '7.1':
       case '7.1.1':
+        credito = Math.max(0, vendasMercadoriasBase);
+        break;
       case '7.2':
-        credito = totalVendasBase;
+        credito = Math.max(0, vendasServicosBase);
         break;
-      case '8.8':
-        const res = totalVendasBase - (totalComprasBase + totalSalariosBrutos + totalInssPatronal);
-        if (res >= 0) credito = res;
-        else debito = Math.abs(res);
+      case '7.6':
+        credito = outrosRendimentosCaixa;
         break;
+      case '8.1':
+        if (resultadoPeriodo >= 0) credito = resultadoPeriodo;
+        else debito = Math.abs(resultadoPeriodo);
+        break;
+      case '8.5':
+        debito = resultadoPeriodo > 0 ? Number((resultadoPeriodo * 0.32).toFixed(2)) : 0;
+        break;
+      case '8.8': {
+        const irpc = resultadoPeriodo > 0 ? Number((resultadoPeriodo * 0.32).toFixed(2)) : 0;
+        const rl = resultadoPeriodo - irpc;
+        if (rl >= 0) credito = rl;
+        else debito = Math.abs(rl);
+        break;
+      }
       default:
         debito = 0;
         credito = 0;
         break;
     }
 
-    const saldoDevedor = debito > credito ? debito - credito : 0;
-    const saldoCredor = credito > debito ? credito - debito : 0;
-    const saldoLiquido = conta.natureza === 'Devedora' ? (debito - credito) : (credito - debito);
+    const saldoDevedor = debito > credito ? Number((debito - credito).toFixed(2)) : 0;
+    const saldoCredor = credito > debito ? Number((credito - debito).toFixed(2)) : 0;
+    const saldoLiquido = conta.natureza === 'Devedora'
+      ? Number((debito - credito).toFixed(2))
+      : Number((credito - debito).toFixed(2));
 
     return {
       ...conta,
-      debito,
-      credito,
+      debito: Number(debito.toFixed(2)),
+      credito: Number(credito.toFixed(2)),
       saldoDevedor,
       saldoCredor,
       saldoLiquido

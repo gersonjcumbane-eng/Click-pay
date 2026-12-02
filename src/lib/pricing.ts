@@ -81,7 +81,7 @@ export const CLICKPAY_PLANS: ClickPayPlanSpec[] = [
     features: [
       'Até 50 colaboradores (+ 95 MT/recibo extra)',
       'Utilizadores ilimitados',
-      'Contabilidade PGC-NIRF: DRE, Balanço, IVA M/01 e Fluxo de Caixa',
+      'Contabilidade PGC-NIRF: DRE, Balanço, IVA Modelo A / ISPC e Fluxo de Caixa',
       'Gestão multi-armazém & reconciliação bancária',
       'Acompanhamento executivo prioritário VIP'
     ]

@@ -14,7 +14,7 @@ import {
   numeroParaExtenso
 } from '../utils/documentUtils';
 import { CompanyData, Employee, PaymentLog } from '../types';
-import { calcularFolhaSalario } from '../db_tax';
+import { calcularFolhaSalario, getEmpFaltasInjustificadas } from '../db_tax';
 
 function fmtMzn(value: number): string {
   const num = Number(value || 0);
@@ -636,8 +636,10 @@ export function generateMapaSalariosPdfBlob(
   doc.setFontSize(7.6);
   employees.forEach((emp, idx) => {
     if (y > 255) return;
-    const calc = calcularFolhaSalario(emp.salario_base, 0, emp.numero_dependentes || 0);
-    totBase += calc.salarioBase;
+    const faltas = getEmpFaltasInjustificadas(emp);
+    const calc = calcularFolhaSalario(emp.salario_base, faltas, emp.numero_dependentes || 0);
+    const salarioSubjecto = Math.max(0, calc.salarioBase - calc.descontoFaltas);
+    totBase += salarioSubjecto;
     totInssTrab += calc.inssTrabalhador;
     totIrps += calc.irpsConstatado;
     totInssPat += calc.inssEmpresa;
@@ -651,7 +653,7 @@ export function generateMapaSalariosPdfBlob(
     doc.rect(margin, y, width, 6.8);
     doc.setTextColor(15, 23, 42);
     doc.text(String(emp.nome || '').slice(0, 34), margin + 2, y + 4.6);
-    doc.text(fmtNum(calc.salarioBase), margin + 88, y + 4.6, { align: 'right' });
+    doc.text(fmtNum(salarioSubjecto), margin + 88, y + 4.6, { align: 'right' });
     doc.text(fmtNum(calc.inssTrabalhador), margin + 114, y + 4.6, { align: 'right' });
     doc.text(fmtNum(calc.irpsConstatado), margin + 138, y + 4.6, { align: 'right' });
     doc.text(fmtNum(calc.inssEmpresa), margin + 160, y + 4.6, { align: 'right' });
@@ -700,14 +702,15 @@ export function generateGuiaInssPdfBlob(
   let trab3 = 0;
   let pat4 = 0;
   employees.forEach((emp) => {
-    const c = calcularFolhaSalario(emp.salario_base, 0, emp.numero_dependentes || 0);
-    remun += c.salarioBase;
+    const faltas = getEmpFaltasInjustificadas(emp);
+    const c = calcularFolhaSalario(emp.salario_base, faltas, emp.numero_dependentes || 0);
+    remun += Math.max(0, c.salarioBase - c.descontoFaltas);
     trab3 += c.inssTrabalhador;
     pat4 += c.inssEmpresa;
   });
   const totalContrib = trab3 + pat4;
   const totalPagar = totalContrib + jurosMora + multas;
-  const ref = `90244 ${(company.nuit || '4023').slice(0, 4)} 2026`;
+  const ref = `90244 ${(company.nuit || '4023').slice(0, 4)} ${new Date().getFullYear()}`;
 
   let y = drawHeaderFrame(
     doc,
@@ -777,12 +780,13 @@ export function generateGuiaIrpsPdfBlob(
   let totalIrps = 0;
   let totalBruto = 0;
   employees.forEach((emp) => {
-    const c = calcularFolhaSalario(emp.salario_base, 0, emp.numero_dependentes || 0);
-    totalBruto += c.salarioBase;
+    const faltas = getEmpFaltasInjustificadas(emp);
+    const c = calcularFolhaSalario(emp.salario_base, faltas, emp.numero_dependentes || 0);
+    totalBruto += Math.max(0, c.salarioBase - c.descontoFaltas);
     totalIrps += c.irpsConstatado;
   });
   const totalPagar = totalIrps + jurosCompensatorios;
-  const ref = `M19-${(company.nuit || '4023').slice(0, 4)}-2026`;
+  const ref = `M19-${(company.nuit || '4023').slice(0, 4)}-${new Date().getFullYear()}`;
 
   let y = drawHeaderFrame(
     doc,
@@ -1246,18 +1250,21 @@ export function generateRelatorioErpPdfBlob(
 export function generateSissmoCsvContent(employees: Employee[]): string {
   let csv = 'N_INSS;NUIT_FUNCIONARIO;NOME_TRABALHADOR;SALARIO_BRUTO;DIAS_FALTAS\n';
   employees.forEach((emp) => {
-    const c = calcularFolhaSalario(emp.salario_base, 0, emp.numero_dependentes || 0);
+    const faltas = getEmpFaltasInjustificadas(emp);
+    const c = calcularFolhaSalario(emp.salario_base, faltas, emp.numero_dependentes || 0);
+    const remunSujeita = Math.max(0, c.salarioBase - c.descontoFaltas);
     const inssClean = String(emp.inss_numero || '').replace('INSS-', '');
-    csv += `${inssClean};${emp.nuit || ''};${String(emp.nome || '').toUpperCase()};${c.salarioBase.toFixed(2)};0\n`;
+    csv += `${inssClean};${emp.nuit || ''};${String(emp.nome || '').toUpperCase()};${remunSujeita.toFixed(2)};${faltas}\n`;
   });
   return csv;
 }
 
 export function generateMapaSalariosCsvContent(employees: Employee[]): string {
-  let csv = 'Nome;Cargo;NUIT;INSS;Salario Base;INSS Trabalhador (3%);IRPS;INSS Patronal (4%);Liquido a Receber\n';
+  let csv = 'Nome;Cargo;NUIT;INSS;Salario Base;Faltas (Dias);Desconto Faltas;INSS Trabalhador (3%);IRPS;INSS Patronal (4%);Liquido a Receber\n';
   employees.forEach((emp) => {
-    const c = calcularFolhaSalario(emp.salario_base, 0, emp.numero_dependentes || 0);
-    csv += `"${emp.nome}";"${emp.cargo}";"${emp.nuit}";"${emp.inss_numero}";${c.salarioBase.toFixed(2)};${c.inssTrabalhador.toFixed(2)};${c.irpsConstatado.toFixed(2)};${c.inssEmpresa.toFixed(2)};${c.salarioLiquido.toFixed(2)}\n`;
+    const faltas = getEmpFaltasInjustificadas(emp);
+    const c = calcularFolhaSalario(emp.salario_base, faltas, emp.numero_dependentes || 0);
+    csv += `"${emp.nome}";"${emp.cargo}";"${emp.nuit}";"${emp.inss_numero}";${c.salarioBase.toFixed(2)};${faltas};${c.descontoFaltas.toFixed(2)};${c.inssTrabalhador.toFixed(2)};${c.irpsConstatado.toFixed(2)};${c.inssEmpresa.toFixed(2)};${c.salarioLiquido.toFixed(2)}\n`;
   });
   return csv;
 }

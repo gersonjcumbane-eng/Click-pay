@@ -684,11 +684,10 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
             <img 
               src="/clickpay-logo.png" 
               alt="ClickPay" 
-              style={{ width: '112px', height: 'auto', marginBottom: '8px' }} 
-              className="mx-auto pointer-events-none"
+              className="w-28 h-auto mb-2 mx-auto pointer-events-none"
               referrerPolicy="no-referrer"
               onError={(e) => {
-                (e.target as HTMLElement).style.display = 'none';
+                (e.target as HTMLElement).classList.add('hidden');
               }}
             />
             <h2 className="text-2xl font-black text-slate-950 tracking-tight">

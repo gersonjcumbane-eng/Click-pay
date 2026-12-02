@@ -78,23 +78,43 @@ export default function ContractManagement({ company, employees, onReload }: Con
   };
 
   const buildLocalContractAudit = (ct: Contract): Contract => {
+    const hoje = new Date();
+    const inicio = new Date(ct.data_inicio);
+    let limiteExp = 90;
     if (ct.tipo_contrato === 'Indeterminado') {
-      return {
-        ...ct,
-        auditoria: {
-          statusRisco: 'VERDE',
-          mensagemLegal: 'Vínculo por Tempo Indeterminado em conformidade com a Lei nº 13/2023.'
-        }
-      };
+      limiteExp = ct.cargo_complexo ? 180 : 90;
+    } else if (ct.tipo_contrato === 'Prazo Certo') {
+      if (ct.cargo_complexo) {
+        limiteExp = 90;
+      } else if (ct.data_fim) {
+        const diffDias = Math.floor((new Date(ct.data_fim).getTime() - inicio.getTime()) / (1000 * 60 * 60 * 24));
+        limiteExp = diffDias <= 180 ? 15 : 30;
+      } else {
+        limiteExp = 30;
+      }
+    } else {
+      limiteExp = 15;
     }
-    if (ct.data_fim) {
-      const diffDays = Math.ceil((new Date(ct.data_fim).getTime() - Date.now()) / (1000 * 60 * 60 * 24));
+    const diasDecorridos = Math.floor((hoje.getTime() - inicio.getTime()) / (1000 * 60 * 60 * 24));
+    const diasRestantesExp = limiteExp - diasDecorridos;
+
+    if (ct.tipo_contrato === 'Prazo Certo' && ct.data_fim) {
+      const diffDays = Math.ceil((new Date(ct.data_fim).getTime() - hoje.getTime()) / (1000 * 60 * 60 * 24));
+      if (diffDays <= 0) {
+        return {
+          ...ct,
+          auditoria: {
+            statusRisco: 'VERMELHO',
+            mensagemLegal: 'Contrato expirado. Regularize a renovação ou transição para tempo indeterminado.'
+          }
+        };
+      }
       if (diffDays <= 30) {
         return {
           ...ct,
           auditoria: {
             statusRisco: 'VERMELHO',
-            mensagemLegal: `Atenção (Art. 41 Lei 13/2023): Faltam ${Math.max(0, diffDays)} dias para caducidade.`
+            mensagemLegal: `Falta de Aviso Prévio (Art. 41 Lei 13/2023): Faltam ${diffDays} dias para caducidade.`
           }
         };
       }
@@ -103,16 +123,25 @@ export default function ContractManagement({ company, employees, onReload }: Con
           ...ct,
           auditoria: {
             statusRisco: 'AMARELO',
-            mensagemLegal: `Prazo a aproximar-se (${diffDays} dias restantes até o termo).`
+            mensagemLegal: `Prazo a aproximar-se (${diffDays} dias restantes até ao termo).`
           }
         };
       }
     }
+    if (diasDecorridos >= 0 && diasRestantesExp >= 0 && diasRestantesExp <= 7) {
+      return {
+        ...ct,
+        auditoria: {
+          statusRisco: 'AMARELO',
+          mensagemLegal: `Em período de experiência: faltam ${diasRestantesExp} dias para avaliação final.`
+        }
+      };
+    }
     return {
       ...ct,
       auditoria: {
-        statusRisco: 'VERDE',
-        mensagemLegal: 'Contrato em vigor dentro dos prazos da Lei nº 13/2023.'
+        statusRisco: ct.tipo_contrato === 'Indeterminado' ? 'VERDE' : 'VERDE',
+        mensagemLegal: 'Contrato em vigor sob a Lei nº 13/2023.'
       }
     };
   };
@@ -432,7 +461,7 @@ export default function ContractManagement({ company, employees, onReload }: Con
                               </button>
                             ) : (
                               <button
-                                onClick={() => showInfo('Gestor de ficheiros de contrato selecionado.')}
+                                onClick={() => setSelectedContrato(ct)}
                                 className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[10px] rounded-lg flex items-center gap-1 transition-all border border-slate-200 cursor-pointer"
                               >
                                 Ver Detalhes

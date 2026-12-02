@@ -46,9 +46,13 @@ import {
   vendasStore,
   comprasStore,
   caixaStore,
+  artigosStore,
   getCurrentPeriod,
   getAvailablePeriods,
-  calcularFolhaSalario
+  calcularFolhaSalario,
+  getEmpFaltasInjustificadas,
+  isEmpresaRegimeISPCOrIsento,
+  getApuramentoISPC
 } from '../db_tax';
 import {
   getAuthHeaders,
@@ -74,6 +78,7 @@ interface DashboardProps {
   logs: PaymentLog[];
   onReload: () => void;
   selectedPeriod: string;
+  financialRevision?: number;
   onResetCosts?: () => void;
   onDeleteLog?: (id: string) => Promise<void>;
   userRole?: string | null;
@@ -95,6 +100,7 @@ export default function Dashboard({
   logs,
   onReload,
   selectedPeriod,
+  financialRevision = 0,
   onDeleteLog,
   userRole,
   onNavigateTab,
@@ -124,7 +130,8 @@ export default function Dashboard({
       employees.find((e) => e.nome.toLowerCase() === log.employeeName.toLowerCase());
     const baseSalary = matchedEmp ? matchedEmp.salario_base : Math.round((log.salarioLiquido / 0.88) * 100) / 100;
     const deps = matchedEmp ? matchedEmp.numero_dependentes : 0;
-    const calc = calcularFolhaSalario(baseSalary, 0, deps);
+    const faltas = matchedEmp ? getEmpFaltasInjustificadas(matchedEmp) : 0;
+    const calc = calcularFolhaSalario(baseSalary, faltas, deps);
     const shortId = (log.employeeId || log.id || '001').replace(/[^A-Z0-9]/gi, '').slice(-4).toUpperCase() || '001';
     const pdfUrl = `/download/recibo_${log.employeeId}_${log.periodo.replace(/\s+/g, '_')}.pdf`;
 
@@ -153,7 +160,7 @@ export default function Dashboard({
       valores: {
         salarioBase: baseSalary,
         descontoFaltas: matchedEmp ? calc.descontoFaltas : 0,
-        diasFaltas: 0,
+        diasFaltas: faltas,
         inssTrabalhador: matchedEmp ? calc.inssTrabalhador : Math.round(baseSalary * 0.03 * 100) / 100,
         inssEmpresa: matchedEmp ? calc.inssEmpresa : Math.round(baseSalary * 0.04 * 100) / 100,
         irpsConstatado: matchedEmp
@@ -191,18 +198,35 @@ export default function Dashboard({
     return 'Boa noite';
   })();
 
-  // 1. Receitas reais do período
+  // 1. Receitas reais do período (PGC: exclui Anulados e Pró-formas; Notas de Crédito abatem receita)
+  const _rev = financialRevision;
+  void _rev;
+  const multV = (v: any) => (v.tipo_documento === 'NC' ? -1 : 1);
+  const multC = (c: any) => (c.tipo_documento === 'NC' ? -1 : 1);
+
   const vendasFiltradas = vendasStore.filter(
     (v) =>
       v.estado !== 'Anulado' &&
+      v.tipo_documento !== 'PF' &&
       (selectedDashboardPeriod === 'todos' ||
         v.periodo.toLowerCase() === selectedDashboardPeriod.toLowerCase())
   );
-  const totalReceitasComIVA = vendasFiltradas.reduce((a, b) => a + (b.total_com_iva || 0), 0);
-  const totalReceitasBase = vendasFiltradas.reduce((a, b) => a + (b.valor_base || 0), 0);
-  const totalIvaLiquidadoVendas = vendasFiltradas.reduce((a, b) => a + (b.valor_iva || 0), 0);
+  const totalReceitasComIVA = vendasFiltradas.reduce((a, b) => a + (b.total_com_iva || 0) * multV(b), 0);
+  const totalReceitasBase = vendasFiltradas.reduce((a, b) => a + (b.valor_base || 0) * multV(b), 0);
+  const totalIvaLiquidadoVendas = vendasFiltradas.reduce((a, b) => a + (b.valor_iva || 0) * multV(b), 0);
 
-  // 2. Custos diretos reais
+  // Contas a Receber e a Pagar (MPME)
+  const totalAReceber = vendasStore
+    .filter((v) => v.estado === 'Pendente' && v.tipo_documento !== 'PF')
+    .reduce((a, b) => a + (b.total_com_iva || 0) * multV(b), 0);
+  const totalAPagar = comprasStore
+    .filter((c) => c.estado === 'Pendente')
+    .reduce((a, b) => a + (b.total_com_iva || 0) * multC(b), 0);
+  const produtosStockBaixo = artigosStore.filter(
+    (a) => a.tipo === 'Produto' && a.ativo !== false && a.stock_atual <= a.stock_minimo
+  );
+
+  // 2. Custos e Fornecimentos Operacionais (PGC: valor base sem IVA dedutível; Equipamentos = CapEx classe 3)
   const comprasFiltradas = comprasStore.filter(
     (c) =>
       c.estado !== 'Cancelado' &&
@@ -210,36 +234,40 @@ export default function Dashboard({
         c.periodo.toLowerCase() === selectedDashboardPeriod.toLowerCase())
   );
   const totalCustosDirectos = comprasFiltradas
-    .filter(
-      (c) =>
-        c.categoria === 'Insumos' ||
-        c.categoria === 'Equipamentos' ||
-        c.categoria === 'Servicos'
-    )
-    .reduce((a, b) => a + (b.total_com_iva || 0), 0);
+    .filter((c) => c.categoria !== 'Equipamentos' && (c.categoria as string) !== 'Equipamento')
+    .reduce((a, b) => a + (b.valor_base || 0) * multC(b), 0);
+  const totalCapExEquipamentos = comprasFiltradas
+    .filter((c) => c.categoria === 'Equipamentos' || (c.categoria as string) === 'Equipamento')
+    .reduce((a, b) => a + (b.valor_base || 0) * multC(b), 0);
 
-  // 3. Despesas operacionais e folha salarial
+  // 3. Despesas operacionais (Caixa manual excluindo Compras/Salarios/Aporte) + Folha Salarial
   const caixaFiltrado = caixaStore.filter(
     (c) =>
       selectedDashboardPeriod === 'todos' ||
       c.periodo.toLowerCase() === selectedDashboardPeriod.toLowerCase()
   );
   const totalDespesasOperacionais = caixaFiltrado
-    .filter((c) => c.tipo === 'Saida' && c.categoria !== 'Compra')
+    .filter(
+      (c) =>
+        c.tipo === 'Saida' &&
+        c.categoria !== 'Compra' &&
+        c.categoria !== 'Salarios' &&
+        c.categoria !== 'Aporte_Capital'
+    )
     .reduce((a, b) => a + (b.valor || 0), 0);
 
   const totalCustoFolhaPessoal = summary.kpis?.custoEmpresaTotal || 0;
   const totalDespesasGlobal = totalDespesasOperacionais + totalCustoFolhaPessoal;
 
-  // 4. Resultado líquido real
+  // 4. Resultado líquido operacional (Base sem IVA, conforme DRE PGC-NIRF)
   const lucroLiquidoRealTime =
-    totalReceitasComIVA - totalCustosDirectos - totalDespesasGlobal;
+    totalReceitasBase - totalCustosDirectos - totalDespesasGlobal;
   const margemLucroPercent =
-    totalReceitasComIVA > 0
-      ? ((lucroLiquidoRealTime / totalReceitasComIVA) * 100).toFixed(1)
+    totalReceitasBase > 0
+      ? ((lucroLiquidoRealTime / totalReceitasBase) * 100).toFixed(1)
       : '0.0';
 
-  // 5. Saldo real de caixa
+  // 5. Saldo real de caixa e distribuição verdadeira por método de pagamento
   const totalEntradasCaixa = caixaFiltrado
     .filter((c) => c.tipo === 'Entrada')
     .reduce((a, b) => a + (b.valor || 0), 0);
@@ -248,9 +276,18 @@ export default function Dashboard({
     .reduce((a, b) => a + (b.valor || 0), 0);
   const saldoContaTotalRealTime = totalEntradasCaixa - totalSaidasCaixa;
 
-  const saldoBIM = Math.round(saldoContaTotalRealTime * 0.65);
-  const saldoMPesa = Math.round(saldoContaTotalRealTime * 0.25);
-  const saldoCaixaLocal = Math.round(saldoContaTotalRealTime * 0.1);
+  const saldoPorMetodo = (metodos: string[]) =>
+    caixaFiltrado
+      .filter((c) => metodos.includes(c.metodo))
+      .reduce((acc, c) => acc + (c.tipo === 'Entrada' ? c.valor || 0 : -(c.valor || 0)), 0);
+
+  const saldoBIM = saldoPorMetodo(['Transferencia_Bancaria']);
+  const saldoMPesa = saldoPorMetodo(['M-Pesa', 'E-Mola']);
+  const saldoCaixaLocal = saldoPorMetodo(['Caixa', 'Outro']);
+
+  const isRegimeIspc = `${company?.regime_fiscal_pme || ''} ${company?.regime_iva || ''}`.toLowerCase().includes('ispc');
+  const isRegimeIsento = isEmpresaRegimeISPCOrIsento(company);
+  const apuramentoIspc = getApuramentoISPC(selectedDashboardPeriod);
 
   // Série histórica baseada nos dados reais registados
   const mesesAbreviados = [
@@ -269,7 +306,7 @@ export default function Dashboard({
   ];
   const dataHoje = new Date();
   const hasFinancialData =
-    totalReceitasComIVA !== 0 ||
+    totalReceitasBase !== 0 ||
     totalCustosDirectos !== 0 ||
     totalDespesasGlobal !== 0 ||
     saldoContaTotalRealTime !== 0;
@@ -300,7 +337,7 @@ export default function Dashboard({
     if (offset === 0) {
       return {
         mes: mName,
-        receitas: totalReceitasComIVA,
+        receitas: totalReceitasBase,
         custos: totalCustosDirectos,
         despesas: totalDespesasGlobal,
         lucro: lucroLiquidoRealTime,
@@ -309,11 +346,17 @@ export default function Dashboard({
     }
 
     const recMes = vendasStore
-      .filter((v) => v.estado !== 'Anulado' && v.periodo.toLowerCase() === monthLabelLong)
-      .reduce((a, b) => a + (b.total_com_iva || 0), 0);
+      .filter((v) => v.estado !== 'Anulado' && v.tipo_documento !== 'PF' && v.periodo.toLowerCase() === monthLabelLong)
+      .reduce((a, b) => a + (b.valor_base || 0) * multV(b), 0);
     const cusMes = comprasStore
-      .filter((c) => c.estado !== 'Cancelado' && c.periodo.toLowerCase() === monthLabelLong)
-      .reduce((a, b) => a + (b.total_com_iva || 0), 0);
+      .filter(
+        (c) =>
+          c.estado !== 'Cancelado' &&
+          c.categoria !== 'Equipamentos' &&
+          (c.categoria as string) !== 'Equipamento' &&
+          c.periodo.toLowerCase() === monthLabelLong
+      )
+      .reduce((a, b) => a + (b.valor_base || 0) * multC(b), 0);
     const entMes = caixaStore
       .filter((c) => c.tipo === 'Entrada' && c.periodo.toLowerCase() === monthLabelLong)
       .reduce((a, b) => a + (b.valor || 0), 0);
@@ -325,6 +368,8 @@ export default function Dashboard({
         (c) =>
           c.tipo === 'Saida' &&
           c.categoria !== 'Compra' &&
+          c.categoria !== 'Salarios' &&
+          c.categoria !== 'Aporte_Capital' &&
           c.periodo.toLowerCase() === monthLabelLong
       )
       .reduce((a, b) => a + (b.valor || 0), 0);
@@ -340,10 +385,10 @@ export default function Dashboard({
   });
 
   const dadosComposicao = [
-    { name: 'Faturação', value: totalReceitasComIVA, color: '#047857' },
-    { name: 'Custos Diretos', value: totalCustosDirectos, color: '#b45309' },
+    { name: 'Receita Líquida', value: totalReceitasBase, color: '#047857' },
+    { name: 'Custos Operacionais', value: totalCustosDirectos, color: '#b45309' },
     { name: 'Folha & INSS', value: totalCustoFolhaPessoal, color: '#1e3a8a' },
-    { name: 'OPEX', value: totalDespesasOperacionais, color: '#be123c' },
+    { name: 'OPEX Caixa', value: totalDespesasOperacionais, color: '#be123c' },
     { name: 'Resultado Líquido', value: Math.max(0, lucroLiquidoRealTime), color: '#0f172a' }
   ];
 
@@ -658,6 +703,75 @@ export default function Dashboard({
         </button>
       </div>
 
+      {/* 1.6 Saúde MPME Primavera: Contas Correntes, Stock & Regime Fiscal */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <button
+          type="button"
+          onClick={() => onNavigateTab && onNavigateTab('financial', 'vendas')}
+          className="bg-white hover:bg-slate-50 border border-slate-200 rounded-xl p-4 text-left transition-colors cursor-pointer flex items-center justify-between gap-3"
+        >
+          <div className="min-w-0 space-y-0.5">
+            <p className="text-[11px] font-medium text-slate-500">Contas a Receber (Clientes)</p>
+            <p className="text-base font-semibold text-emerald-800 font-mono tabular-nums">
+              {formatMzn(totalAReceber)}
+            </p>
+            <p className="text-[11px] text-slate-500">Faturas pendentes de recibo</p>
+          </div>
+          <ArrowRight size={15} className="text-slate-400 shrink-0" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigateTab && onNavigateTab('financial', 'compras')}
+          className="bg-white hover:bg-slate-50 border border-slate-200 rounded-xl p-4 text-left transition-colors cursor-pointer flex items-center justify-between gap-3"
+        >
+          <div className="min-w-0 space-y-0.5">
+            <p className="text-[11px] font-medium text-slate-500">Contas a Pagar (Fornecedores)</p>
+            <p className="text-base font-semibold text-rose-700 font-mono tabular-nums">
+              {formatMzn(totalAPagar)}
+            </p>
+            <p className="text-[11px] text-slate-500">Obrigações em conta corrente</p>
+          </div>
+          <ArrowRight size={15} className="text-slate-400 shrink-0" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigateTab && onNavigateTab('financial', 'cadastros')}
+          className="bg-white hover:bg-slate-50 border border-slate-200 rounded-xl p-4 text-left transition-colors cursor-pointer flex items-center justify-between gap-3"
+        >
+          <div className="min-w-0 space-y-0.5">
+            <p className="text-[11px] font-medium text-slate-500">Artigos &amp; Alertas de Stock</p>
+            <p className={`text-base font-semibold font-mono tabular-nums ${produtosStockBaixo.length > 0 ? 'text-amber-700' : 'text-slate-950'}`}>
+              {produtosStockBaixo.length > 0
+                ? `${produtosStockBaixo.length} abaixo do mínimo`
+                : `${artigosStore.length} artigo(s)`}
+            </p>
+            <p className="text-[11px] text-blue-900 font-medium">Gerir inventário MPME</p>
+          </div>
+          <ArrowRight size={15} className="text-slate-400 shrink-0" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigateTab && onNavigateTab('financial', 'iva')}
+          className="bg-white hover:bg-slate-50 border border-slate-200 rounded-xl p-4 text-left transition-colors cursor-pointer flex items-center justify-between gap-3"
+        >
+          <div className="min-w-0 space-y-0.5">
+            <p className="text-[11px] font-medium text-slate-500">
+              {isRegimeIspc ? 'ISPC 3% (Modelo 30)' : isRegimeIsento ? 'Regime Isento (Art. 9º)' : 'IVA Modelo A (16%)'}
+            </p>
+            <p className="text-base font-semibold text-slate-950 font-mono tabular-nums">
+              {isRegimeIspc
+                ? formatMzn(apuramentoIspc.impostoISPC)
+                : formatMzn(totalIvaLiquidadoVendas)}
+            </p>
+            <p className="text-[11px] text-blue-900 font-medium">Apuramento Fiscal AT</p>
+          </div>
+          <ArrowRight size={15} className="text-slate-400 shrink-0" />
+        </button>
+      </div>
+
       {/* 2. Demonstração de Resultados & Tesouraria */}
       <section className="bg-white rounded-xl border border-slate-200 p-5 sm:p-6 space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-slate-100 pb-4 gap-2">
@@ -702,14 +816,14 @@ export default function Dashboard({
             className="text-left bg-white hover:bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-2 cursor-pointer transition-colors"
           >
             <div className="flex justify-between items-center text-slate-500">
-              <span className="text-[11px] font-medium">Faturação Bruta</span>
+              <span className="text-[11px] font-medium">Receita Líquida (s/ IVA)</span>
               <ArrowUpRight size={14} className="text-emerald-700" />
             </div>
             <p className="text-lg font-semibold text-slate-950 font-mono tabular-nums tracking-tight">
-              {formatMzn(totalReceitasComIVA)}
+              {formatMzn(totalReceitasBase)}
             </p>
             <p className="text-[11px] text-slate-500 pt-1 border-t border-slate-100 font-mono tabular-nums">
-              IVA: {totalIvaLiquidadoVendas.toLocaleString('pt-MZ')} MT
+              c/ IVA: {totalReceitasComIVA.toLocaleString('pt-MZ')} MT
             </p>
           </button>
 
@@ -720,14 +834,14 @@ export default function Dashboard({
             className="text-left bg-white hover:bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-2 cursor-pointer transition-colors"
           >
             <div className="flex justify-between items-center text-slate-500">
-              <span className="text-[11px] font-medium">Custos Diretos</span>
+              <span className="text-[11px] font-medium">CMVMC &amp; Fornecimentos</span>
               <ShoppingCart size={14} className="text-amber-700" />
             </div>
             <p className="text-lg font-semibold text-slate-950 font-mono tabular-nums tracking-tight">
               {formatMzn(totalCustosDirectos)}
             </p>
-            <p className="text-[11px] text-slate-500 pt-1 border-t border-slate-100">
-              Compras &amp; Fornecedores
+            <p className="text-[11px] text-slate-500 pt-1 border-t border-slate-100 font-mono tabular-nums">
+              {totalCapExEquipamentos > 0 ? `Ativos CapEx: ${totalCapExEquipamentos.toLocaleString('pt-MZ')} MT` : 'Sem IVA dedutível'}
             </p>
           </button>
 
@@ -1074,11 +1188,11 @@ export default function Dashboard({
                   <p className="text-slate-600">Apuramento do resultado do período:</p>
                   <div className="bg-slate-50 p-3.5 rounded-lg space-y-2 border border-slate-200 font-mono tabular-nums">
                     <div className="flex justify-between">
-                      <span className="font-sans text-slate-600">(+) Receitas</span>
-                      <span className="text-slate-900">{formatMzn(totalReceitasComIVA)}</span>
+                      <span className="font-sans text-slate-600">(+) Receitas Base (s/ IVA)</span>
+                      <span className="text-slate-900">{formatMzn(totalReceitasBase)}</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="font-sans text-slate-600">(-) Custos Diretos</span>
+                      <span className="font-sans text-slate-600">(-) CMVMC &amp; FST Operacional</span>
                       <span className="text-rose-700">-{formatMzn(totalCustosDirectos)}</span>
                     </div>
                     <div className="flex justify-between">

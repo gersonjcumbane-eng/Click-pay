@@ -27,9 +27,22 @@ import {
   Sparkles,
   Printer,
   Eye,
-  Lock
+  Lock,
+  Users,
+  Package,
+  Check
 } from 'lucide-react';
-import { CompraItem, VendaItem, LivroCaixaItem, ApuramentoIVA, CompanyData } from '../types';
+import {
+  CompraItem,
+  VendaItem,
+  LivroCaixaItem,
+  ApuramentoIVA,
+  ApuramentoISPC,
+  TerceiroItem,
+  ArtigoItem,
+  TipoDocumentoFiscal,
+  CompanyData
+} from '../types';
 import { useToast, useConfirm } from '../context/ToastContext';
 import { ComplianceAssist } from './ComplianceAssist';
 import { PLANO_CONTAS_PGC_MOZAMBIQUE, getPlanoContasComSaldos, PgcContaComSaldo, validarEClassificarLancamentoPGC } from '../pgc_mozambique';
@@ -39,12 +52,25 @@ import {
   getVendas,
   getCaixa,
   getApuramentoIVA,
+  getApuramentoISPC,
+  getTerceiros,
+  addTerceiro,
+  deleteTerceiro,
+  getArtigos,
+  addArtigo,
+  deleteArtigo,
   addCompra,
   addVenda,
   addCaixaItem,
+  liquidarCompra,
+  liquidarVenda,
   deleteCompra,
   deleteVenda,
   deleteCaixaItem,
+  syncFinancialStores,
+  isEmpresaRegimeISPCOrIsento,
+  getDefaultIvaRateForCompany,
+  getProximoNumeroDocumento,
   getRelatorioCustosEDespesas,
   getRelatorioVendasAgrupadas,
   getRelatorioComprasAgrupadas,
@@ -64,16 +90,19 @@ import {
   generateRelatorioErpPdfBlob
 } from '../lib/clientPdf';
 
+type FinancialSubTab = 'caixa' | 'compras' | 'vendas' | 'iva' | 'cadastros' | 'relatorios' | 'conformidade' | 'plano_contas';
+
 interface FinancialManagementProps {
   company: CompanyData;
   selectedPeriod: string;
-  initialSubTab?: 'caixa' | 'compras' | 'vendas' | 'iva' | 'relatorios' | 'conformidade' | 'plano_contas';
+  initialSubTab?: FinancialSubTab;
+  onFinancialChange?: () => void;
 }
 
-export default function FinancialManagement({ company, selectedPeriod, initialSubTab }: FinancialManagementProps) {
-  const { showSuccess, showError, showInfo } = useToast();
+export default function FinancialManagement({ company, selectedPeriod, initialSubTab, onFinancialChange }: FinancialManagementProps) {
+  const { showSuccess, showError } = useToast();
   const confirmAction = useConfirm();
-  const [activeSubTab, setActiveSubTab] = useState<'caixa' | 'compras' | 'vendas' | 'iva' | 'relatorios' | 'conformidade' | 'plano_contas'>(initialSubTab || 'conformidade');
+  const [activeSubTab, setActiveSubTab] = useState<FinancialSubTab>(initialSubTab || 'conformidade');
 
   const [pgcSearch, setPgcSearch] = useState<string>('');
   const [pgcClasseFilter, setPgcClasseFilter] = useState<number>(0);
@@ -95,7 +124,10 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
   const [compras, setCompras] = useState<CompraItem[]>([]);
   const [vendas, setVendas] = useState<VendaItem[]>([]);
   const [caixa, setCaixa] = useState<LivroCaixaItem[]>([]);
+  const [terceiros, setTerceiros] = useState<TerceiroItem[]>([]);
+  const [artigos, setArtigos] = useState<ArtigoItem[]>([]);
   const [apuramentoIva, setApuramentoIva] = useState<ApuramentoIVA | null>(null);
+  const [apuramentoIspc, setApuramentoIspc] = useState<ApuramentoISPC | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   
   // Universal Interactive Filters across all financial areas
@@ -263,16 +295,24 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
   } | null>(null);
 
   const openVendaA4 = (v: VendaItem) => {
+    const tipoDocA4: 'fatura' | 'factura_recibo' | 'recibo' | 'proforma' =
+      v.tipo_documento === 'PF'
+        ? 'proforma'
+        : (v.tipo_documento === 'FR' || v.tipo_documento === 'VD' || (v.estado === 'Cobrado' && !PAYMENTS_MODULE_LOCKED))
+        ? 'factura_recibo'
+        : 'fatura';
+    const qty = Math.max(1, Number(v.quantidade) || 1);
+    const unitPrice = Number((v.valor_base / qty).toFixed(2));
     setSelectedDocA4({
       isOpen: true,
-      tipoDocumento: v.estado === 'Cobrado' && !PAYMENTS_MODULE_LOCKED ? 'factura_recibo' : 'fatura',
+      tipoDocumento: tipoDocA4,
       numeroDocumento: v.numero_factura || `FT-${v.id.substring(0, 8)}`,
       dataEmissao: v.data,
       dataVencimento: v.data,
       estadoPagamento: (v.estado as any) || 'Pendente',
       metodoPagamento: PAYMENTS_MODULE_LOCKED
         ? 'Facturação (Pagamentos Bloqueados)'
-        : 'Transferência Bancária',
+        : (v.metodo_recebimento || 'Transferência Bancária').replace('_', ' '),
       entidade: {
         nome: v.cliente,
         nuit: v.nuit_cliente || 'Consumidor Final',
@@ -280,11 +320,11 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
       },
       itens: [
         {
-          codigo: 'VD-001',
+          codigo: v.tipo_documento || 'FT',
           descricao: v.descricao || 'Venda de Mercadorias / Prestação de Serviços',
-          quantidade: 1,
-          precoUnitario: v.valor_base,
-          taxaIva: 16,
+          quantidade: qty,
+          precoUnitario: unitPrice,
+          taxaIva: v.taxa_iva ?? getDefaultIvaRateForCompany(company),
           subtotal: v.valor_base,
           valorIva: v.valor_iva,
           totalComIva: v.total_com_iva
@@ -293,11 +333,20 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
       valorBase: v.valor_base,
       valorIvaTotal: v.valor_iva,
       valorTotalGeral: v.total_com_iva,
-      observacoes: 'Venda registada e integradamente contabilizada segundo o PGC-NIRF de Moçambique.'
+      observacoes:
+        v.tipo_documento === 'PF'
+          ? 'Documento Pró-Forma para efeitos de orçamentação. Não serve de documento fiscal de cobrança.'
+          : v.tipo_documento === 'NC'
+          ? 'Nota de Crédito / Regularização fiscal emitida segundo o PGC-NIRF de Moçambique.'
+          : v.recibo_numero
+          ? `Venda liquidada (${v.recibo_numero}) e contabilizada segundo o PGC-NIRF de Moçambique.`
+          : 'Venda registada e integradamente contabilizada segundo o PGC-NIRF de Moçambique.'
     });
   };
 
   const openCompraA4 = (c: CompraItem) => {
+    const qty = Math.max(1, Number(c.quantidade) || 1);
+    const unitPrice = Number((c.valor_base / qty).toFixed(2));
     setSelectedDocA4({
       isOpen: true,
       tipoDocumento: 'compra',
@@ -305,7 +354,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
       dataEmissao: c.data,
       dataVencimento: c.data,
       estadoPagamento: c.estado === 'Pago' ? 'Pago' : 'Pendente',
-      metodoPagamento: 'Transferência Bancária',
+      metodoPagamento: (c.metodo_pagamento || 'Transferência Bancária').replace('_', ' '),
       entidade: {
         nome: c.fornecedor,
         nuit: c.nuit_fornecedor || 'N/A',
@@ -313,11 +362,11 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
       },
       itens: [
         {
-          codigo: 'CP-001',
+          codigo: c.tipo_documento || 'FT',
           descricao: c.descricao || 'Aquisição de Mercadorias / Materiais / Insumos',
-          quantidade: 1,
-          precoUnitario: c.valor_base,
-          taxaIva: 16,
+          quantidade: qty,
+          precoUnitario: unitPrice,
+          taxaIva: c.taxa_iva ?? getDefaultIvaRateForCompany(company),
           subtotal: c.valor_base,
           valorIva: c.valor_iva,
           totalComIva: c.total_com_iva
@@ -326,7 +375,9 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
       valorBase: c.valor_base,
       valorIvaTotal: c.valor_iva,
       valorTotalGeral: c.total_com_iva,
-      observacoes: 'Factura de compra com IVA suportado dedutível para a Autoridade Tributária.'
+      observacoes: c.recibo_numero
+        ? `Factura de compra liquidada (${c.recibo_numero}) e registada segundo o PGC-NIRF.`
+        : 'Factura de compra registada segundo o PGC-NIRF e Código do IVA de Moçambique.'
     });
   };
 
@@ -362,16 +413,23 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
     });
   };
 
+  const defaultTaxRate = getDefaultIvaRateForCompany(company);
+  const isRegimeIspc = isEmpresaRegimeISPCOrIsento(company);
+
   // Form States - Nova Compra
   const [formCompra, setFormCompra] = useState({
     fornecedor: '',
     nuit_fornecedor: '',
+    tipo_documento: 'FT' as 'FT' | 'FR' | 'VD' | 'NC',
     numero_factura: '',
     data: new Date().toISOString().split('T')[0],
     descricao: '',
-    categoria: 'Insumos' as CompraItem['categoria'],
+    categoria: 'Mercadorias' as CompraItem['categoria'],
+    terceiro_id: '',
+    artigo_id: '',
+    quantidade: 1,
     valor_base: 0,
-    taxa_iva: 16,
+    taxa_iva: defaultTaxRate,
     estado: (PAYMENTS_MODULE_LOCKED ? 'Pendente' : 'Pago') as CompraItem['estado'],
     metodo_pagamento: 'Transferencia_Bancaria' as CompraItem['metodo_pagamento']
   });
@@ -380,12 +438,16 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
   const [formVenda, setFormVenda] = useState({
     cliente: '',
     nuit_cliente: '',
+    tipo_documento: (PAYMENTS_MODULE_LOCKED ? 'FT' : 'FR') as TipoDocumentoFiscal,
     numero_factura: '',
     data: new Date().toISOString().split('T')[0],
     descricao: '',
     categoria: 'Servicos' as VendaItem['categoria'],
+    terceiro_id: '',
+    artigo_id: '',
+    quantidade: 1,
     valor_base: 0,
-    taxa_iva: 16,
+    taxa_iva: defaultTaxRate,
     estado: (PAYMENTS_MODULE_LOCKED ? 'Pendente' : 'Cobrado') as VendaItem['estado'],
     metodo_recebimento: 'Transferencia_Bancaria' as VendaItem['metodo_recebimento']
   });
@@ -401,28 +463,122 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
     entidade: ''
   });
 
+  // Form States - Cadastros MPME (Terceiros & Artigos)
+  const [cadastroView, setCadastroView] = useState<'terceiros' | 'artigos'>('terceiros');
+  const [formTerceiro, setFormTerceiro] = useState({
+    tipo: 'Cliente' as TerceiroItem['tipo'],
+    nome: '',
+    nuit: '',
+    telefone: '',
+    email: '',
+    endereco: '',
+    condicao_pagamento: 'Pronto' as NonNullable<TerceiroItem['condicao_pagamento']>
+  });
+  const [formArtigo, setFormArtigo] = useState({
+    tipo: 'Produto' as ArtigoItem['tipo'],
+    nome: '',
+    unidade: 'Un' as ArtigoItem['unidade'],
+    preco_compra: 0,
+    preco_venda: 0,
+    stock_atual: 0,
+    stock_minimo: 5,
+    taxa_iva: defaultTaxRate
+  });
+
+  useEffect(() => {
+    setFormCompra(prev => ({ ...prev, taxa_iva: defaultTaxRate }));
+    setFormVenda(prev => ({ ...prev, taxa_iva: defaultTaxRate }));
+    setFormArtigo(prev => ({ ...prev, taxa_iva: defaultTaxRate }));
+  }, [defaultTaxRate]);
+
+  const openNewCompraModal = () => {
+    setFormCompra({
+      fornecedor: '',
+      nuit_fornecedor: '',
+      tipo_documento: 'FT',
+      numero_factura: getProximoNumeroDocumento('FT', 'compra'),
+      data: new Date().toISOString().split('T')[0],
+      descricao: '',
+      categoria: 'Mercadorias',
+      terceiro_id: '',
+      artigo_id: '',
+      quantidade: 1,
+      valor_base: 0,
+      taxa_iva: defaultTaxRate,
+      estado: PAYMENTS_MODULE_LOCKED ? 'Pendente' : 'Pago',
+      metodo_pagamento: 'Transferencia_Bancaria'
+    });
+    setShowAddCompraModal(true);
+  };
+
+  const openNewVendaModal = () => {
+    const tipoIni: TipoDocumentoFiscal = PAYMENTS_MODULE_LOCKED ? 'FT' : 'FR';
+    setFormVenda({
+      cliente: '',
+      nuit_cliente: '',
+      tipo_documento: tipoIni,
+      numero_factura: getProximoNumeroDocumento(tipoIni, 'venda'),
+      data: new Date().toISOString().split('T')[0],
+      descricao: '',
+      categoria: 'Servicos',
+      terceiro_id: '',
+      artigo_id: '',
+      quantidade: 1,
+      valor_base: 0,
+      taxa_iva: defaultTaxRate,
+      estado: PAYMENTS_MODULE_LOCKED ? 'Pendente' : 'Cobrado',
+      metodo_recebimento: 'Transferencia_Bancaria'
+    });
+    setShowAddVendaModal(true);
+  };
+
   const loadFinancialData = async () => {
     setLoading(true);
     try {
       const headers = getAuthHeaders();
-      const [compRes, vendRes, cxRes, ivaRes] = await Promise.all([
+      const [compRes, vendRes, cxRes, ivaRes, terRes, artRes, ispcRes] = await Promise.all([
         fetch(`/api/compras?periodo=${encodeURIComponent(selectedPeriod)}`, { headers }).catch(() => null),
         fetch(`/api/vendas?periodo=${encodeURIComponent(selectedPeriod)}`, { headers }).catch(() => null),
         fetch(`/api/caixa?periodo=${encodeURIComponent(selectedPeriod)}`, { headers }).catch(() => null),
-        fetch(`/api/financeiro/apuramento-iva?periodo=${encodeURIComponent(selectedPeriod)}`, { headers }).catch(() => null)
+        fetch(`/api/financeiro/apuramento-iva?periodo=${encodeURIComponent(selectedPeriod)}`, { headers }).catch(() => null),
+        fetch('/api/terceiros', { headers }).catch(() => null),
+        fetch('/api/artigos', { headers }).catch(() => null),
+        fetch(`/api/financeiro/apuramento-ispc?periodo=${encodeURIComponent(selectedPeriod)}`, { headers }).catch(() => null)
       ]);
 
       const isJson = (r: Response | null) => Boolean(r && r.ok && (r.headers.get('content-type') || '').includes('application/json'));
       if (isJson(compRes) && isJson(vendRes) && isJson(cxRes) && isJson(ivaRes)) {
-        setCompras(await compRes!.json());
-        setVendas(await vendRes!.json());
-        setCaixa(await cxRes!.json());
-        setApuramentoIva(await ivaRes!.json());
+        const compList = await compRes!.json();
+        const vendList = await vendRes!.json();
+        const cxList = await cxRes!.json();
+        const ivaObj = await ivaRes!.json();
+        const terList = isJson(terRes) ? await terRes!.json() : getTerceiros();
+        const artList = isJson(artRes) ? await artRes!.json() : getArtigos();
+        const ispcObj = isJson(ispcRes) ? await ispcRes!.json() : getApuramentoISPC(selectedPeriod);
+
+        syncFinancialStores({
+          compras: compList,
+          vendas: vendList,
+          caixa: cxList,
+          terceiros: terList,
+          artigos: artList
+        });
+
+        setCompras(compList);
+        setVendas(vendList);
+        setCaixa(cxList);
+        setApuramentoIva(ivaObj);
+        setTerceiros(terList);
+        setArtigos(artList);
+        setApuramentoIspc(ispcObj);
       } else {
         setCompras(getCompras(selectedPeriod));
         setVendas(getVendas(selectedPeriod));
         setCaixa(getCaixa(selectedPeriod));
         setApuramentoIva(getApuramentoIVA(selectedPeriod));
+        setTerceiros([...getTerceiros()]);
+        setArtigos([...getArtigos()]);
+        setApuramentoIspc(getApuramentoISPC(selectedPeriod));
       }
     } catch (err) {
       console.error('Erro ao carregar dados financeiros:', err);
@@ -430,6 +586,9 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
       setVendas(getVendas(selectedPeriod));
       setCaixa(getCaixa(selectedPeriod));
       setApuramentoIva(getApuramentoIVA(selectedPeriod));
+      setTerceiros([...getTerceiros()]);
+      setArtigos([...getArtigos()]);
+      setApuramentoIspc(getApuramentoISPC(selectedPeriod));
     } finally {
       setLoading(false);
     }
@@ -453,13 +612,19 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
         return;
       }
 
+      const payload = {
+        ...formCompra,
+        numero_factura: formCompra.numero_factura.trim() || getProximoNumeroDocumento(formCompra.tipo_documento, 'compra'),
+        terceiro_id: formCompra.terceiro_id || undefined,
+        artigo_id: formCompra.artigo_id || undefined,
+        quantidade: Number(formCompra.quantidade) || 1,
+        periodo: selectedPeriod
+      };
+
       const res = await fetch('/api/compras', {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({
-          ...formCompra,
-          periodo: selectedPeriod
-        })
+        body: JSON.stringify(payload)
       });
       const isJson = (res.headers.get('content-type') || '').includes('application/json');
       if (isJson) {
@@ -469,27 +634,15 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
         }
       } else {
         addCompra({
-          ...formCompra,
-          valor_iva: Number(((formCompra.valor_base * formCompra.taxa_iva) / 100).toFixed(2)),
-          total_com_iva: Number((formCompra.valor_base * (1 + formCompra.taxa_iva / 100)).toFixed(2)),
-          periodo: selectedPeriod
+          ...payload,
+          valor_iva: Number(((payload.valor_base * payload.taxa_iva) / 100).toFixed(2)),
+          total_com_iva: Number((payload.valor_base * (1 + payload.taxa_iva / 100)).toFixed(2))
         } as any);
       }
       setShowAddCompraModal(false);
-      setFormCompra({
-        fornecedor: '',
-        nuit_fornecedor: '',
-        numero_factura: '',
-        data: new Date().toISOString().split('T')[0],
-        descricao: '',
-        categoria: 'Insumos',
-        valor_base: 0,
-        taxa_iva: 16,
-        estado: PAYMENTS_MODULE_LOCKED ? 'Pendente' : 'Pago',
-        metodo_pagamento: 'Transferencia_Bancaria'
-      });
-      showSuccess('Factura de compra guardada com sucesso!');
+      showSuccess('Documento de compra registado e stock atualizado com sucesso!');
       await loadFinancialData();
+      onFinancialChange?.();
     } catch (err: any) {
       showError(err.message || 'Erro ao guardar compra.');
     }
@@ -499,23 +652,37 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
   const handleSaveVenda = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      if (PAYMENTS_MODULE_LOCKED && formVenda.estado === 'Cobrado') {
-        showError(PAYMENTS_LOCKED_MESSAGE);
-        return;
-      }
-      const vPGC = validarEClassificarLancamentoPGC('venda', formVenda);
+      const effectiveEstado =
+        formVenda.tipo_documento === 'PF'
+          ? 'Pendente'
+          : PAYMENTS_MODULE_LOCKED && formVenda.estado === 'Cobrado'
+          ? (() => {
+              showError(PAYMENTS_LOCKED_MESSAGE);
+              return null;
+            })()
+          : formVenda.estado;
+      if (!effectiveEstado) return;
+
+      const vPGC = validarEClassificarLancamentoPGC('venda', { ...formVenda, estado: effectiveEstado });
       if (!vPGC.valido) {
         showError(`Erro PGC-NIRF: ${vPGC.erros.join(', ')}`);
         return;
       }
 
+      const payload = {
+        ...formVenda,
+        estado: effectiveEstado,
+        numero_factura: formVenda.numero_factura.trim() || getProximoNumeroDocumento(formVenda.tipo_documento, 'venda'),
+        terceiro_id: formVenda.terceiro_id || undefined,
+        artigo_id: formVenda.artigo_id || undefined,
+        quantidade: Number(formVenda.quantidade) || 1,
+        periodo: selectedPeriod
+      };
+
       const res = await fetch('/api/vendas', {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({
-          ...formVenda,
-          periodo: selectedPeriod
-        })
+        body: JSON.stringify(payload)
       });
       const isJson = (res.headers.get('content-type') || '').includes('application/json');
       if (isJson) {
@@ -525,29 +692,157 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
         }
       } else {
         addVenda({
-          ...formVenda,
-          valor_iva: Number(((formVenda.valor_base * formVenda.taxa_iva) / 100).toFixed(2)),
-          total_com_iva: Number((formVenda.valor_base * (1 + formVenda.taxa_iva / 100)).toFixed(2)),
-          periodo: selectedPeriod
+          ...payload,
+          valor_iva: Number(((payload.valor_base * payload.taxa_iva) / 100).toFixed(2)),
+          total_com_iva: Number((payload.valor_base * (1 + payload.taxa_iva / 100)).toFixed(2))
         } as any);
       }
       setShowAddVendaModal(false);
-      setFormVenda({
-        cliente: '',
-        nuit_cliente: '',
-        numero_factura: '',
-        data: new Date().toISOString().split('T')[0],
-        descricao: '',
-        categoria: 'Servicos',
-        valor_base: 0,
-        taxa_iva: 16,
-        estado: PAYMENTS_MODULE_LOCKED ? 'Pendente' : 'Cobrado',
-        metodo_recebimento: 'Transferencia_Bancaria'
-      });
-      showSuccess('Factura de venda guardada com sucesso!');
+      showSuccess('Documento comercial emitido e integrado no PGC!');
       await loadFinancialData();
+      onFinancialChange?.();
     } catch (err: any) {
       showError(err.message || 'Erro ao guardar venda.');
+    }
+  };
+
+  // One-click Liquidação (Emitir Recibo RC / PG)
+  const handleLiquidarVenda = async (v: VendaItem) => {
+    if (PAYMENTS_MODULE_LOCKED) {
+      showError(PAYMENTS_LOCKED_MESSAGE);
+      return;
+    }
+    try {
+      const res = await fetch(`/api/vendas/${v.id}/liquidar`, {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ metodo: v.metodo_recebimento || 'Transferencia_Bancaria' })
+      });
+      const isJson = (res.headers.get('content-type') || '').includes('application/json');
+      let reciboNum = '';
+      if (isJson) {
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Erro ao liquidar fatura.');
+        reciboNum = data?.venda?.recibo_numero || '';
+      } else {
+        const result = liquidarVenda(v.id, v.metodo_recebimento);
+        reciboNum = result?.venda?.recibo_numero || '';
+      }
+      showSuccess(`Factura ${v.numero_factura} liquidada com sucesso (${reciboNum || 'RC'}) e lançada em Caixa!`);
+      await loadFinancialData();
+      onFinancialChange?.();
+    } catch (err: any) {
+      showError(err.message || 'Erro ao liquidar venda.');
+    }
+  };
+
+  const handleLiquidarCompra = async (c: CompraItem) => {
+    if (PAYMENTS_MODULE_LOCKED) {
+      showError(PAYMENTS_LOCKED_MESSAGE);
+      return;
+    }
+    try {
+      const res = await fetch(`/api/compras/${c.id}/liquidar`, {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ metodo: c.metodo_pagamento || 'Transferencia_Bancaria' })
+      });
+      const isJson = (res.headers.get('content-type') || '').includes('application/json');
+      let reciboNum = '';
+      if (isJson) {
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Erro ao liquidar compra.');
+        reciboNum = data?.compra?.recibo_numero || '';
+      } else {
+        const result = liquidarCompra(c.id, c.metodo_pagamento);
+        reciboNum = result?.compra?.recibo_numero || '';
+      }
+      showSuccess(`Compra ${c.numero_factura} paga e liquidada (${reciboNum || 'PG'}) no Livro de Caixa!`);
+      await loadFinancialData();
+      onFinancialChange?.();
+    } catch (err: any) {
+      showError(err.message || 'Erro ao liquidar compra.');
+    }
+  };
+
+  // Cadastros MPME Handlers
+  const handleSaveTerceiro = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!formTerceiro.nome.trim()) return;
+    try {
+      const res = await fetch('/api/terceiros', {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(formTerceiro)
+      });
+      const isJson = (res.headers.get('content-type') || '').includes('application/json');
+      if (!isJson) {
+        addTerceiro(formTerceiro);
+      } else if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        throw new Error(d.error || 'Erro ao gravar terceiro.');
+      }
+      setFormTerceiro({ tipo: 'Cliente', nome: '', nuit: '', telefone: '', email: '', endereco: '', condicao_pagamento: 'Pronto' });
+      showSuccess('Terceiro registado na ficha Primavera MPME!');
+      await loadFinancialData();
+      onFinancialChange?.();
+    } catch (err: any) {
+      showError(err.message || 'Erro ao gravar terceiro.');
+    }
+  };
+
+  const handleDeleteTerceiro = async (id: string) => {
+    try {
+      const res = await fetch(`/api/terceiros/${id}`, { method: 'DELETE', headers: getAuthHeaders() });
+      const isJson = (res.headers.get('content-type') || '').includes('application/json');
+      if (!isJson) deleteTerceiro(id);
+      if (res.ok || !isJson) {
+        showSuccess('Terceiro removido.');
+        await loadFinancialData();
+        onFinancialChange?.();
+      }
+    } catch {
+      showError('Erro ao remover terceiro.');
+    }
+  };
+
+  const handleSaveArtigo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!formArtigo.nome.trim()) return;
+    try {
+      const res = await fetch('/api/artigos', {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(formArtigo)
+      });
+      const isJson = (res.headers.get('content-type') || '').includes('application/json');
+      if (!isJson) {
+        addArtigo(formArtigo);
+      } else if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        throw new Error(d.error || 'Erro ao gravar artigo.');
+      }
+      setFormArtigo({ tipo: 'Produto', nome: '', unidade: 'Un', preco_compra: 0, preco_venda: 0, stock_atual: 0, stock_minimo: 5, taxa_iva: defaultTaxRate });
+      showSuccess('Artigo / Serviço adicionado ao inventário MPME!');
+      await loadFinancialData();
+      onFinancialChange?.();
+    } catch (err: any) {
+      showError(err.message || 'Erro ao gravar artigo.');
+    }
+  };
+
+  const handleDeleteArtigo = async (id: string) => {
+    try {
+      const res = await fetch(`/api/artigos/${id}`, { method: 'DELETE', headers: getAuthHeaders() });
+      const isJson = (res.headers.get('content-type') || '').includes('application/json');
+      if (!isJson) deleteArtigo(id);
+      if (res.ok || !isJson) {
+        showSuccess('Artigo removido do catálogo.');
+        await loadFinancialData();
+        onFinancialChange?.();
+      }
+    } catch {
+      showError('Erro ao remover artigo.');
     }
   };
 
@@ -588,6 +883,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
       });
       showSuccess('Lançamento no Livro de Caixa efetuado com sucesso!');
       await loadFinancialData();
+      onFinancialChange?.();
     } catch (err: any) {
       showError(err.message || 'Erro ao guardar lançamento.');
     }
@@ -596,7 +892,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
   const handleDeleteCompra = async (id: string) => {
     const confirmed = await confirmAction({
       title: 'Eliminar Compra',
-      message: 'Deseja eliminar esta compra?',
+      message: 'Deseja eliminar esta compra? Movimentos de caixa e stock vinculados também serão revertidos.',
       confirmText: 'Eliminar',
       variant: 'danger'
     });
@@ -608,6 +904,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
       if (res.ok || !isJson) {
         showSuccess('Registo de compra removido.');
         await loadFinancialData();
+        onFinancialChange?.();
       }
     } catch (err) {
       showError('Erro ao eliminar compra.');
@@ -617,7 +914,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
   const handleDeleteVenda = async (id: string) => {
     const confirmed = await confirmAction({
       title: 'Eliminar Venda',
-      message: 'Deseja eliminar esta venda?',
+      message: 'Deseja eliminar esta venda? Movimentos de caixa e stock vinculados também serão revertidos.',
       confirmText: 'Eliminar',
       variant: 'danger'
     });
@@ -629,6 +926,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
       if (res.ok || !isJson) {
         showSuccess('Registo de venda removido.');
         await loadFinancialData();
+        onFinancialChange?.();
       }
     } catch (err) {
       showError('Erro ao eliminar venda.');
@@ -650,24 +948,29 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
       if (res.ok || !isJson) {
         showSuccess('Movimento de caixa removido.');
         await loadFinancialData();
+        onFinancialChange?.();
       }
     } catch (err) {
       showError('Erro ao eliminar movimento.');
     }
   };
 
-  // Calculations for Summary
+  // Calculations for Summary (Exclui Pró-formas PF e inverte Notas de Crédito NC)
   const totalEntradasCaixa = caixa.filter(c => c.tipo === 'Entrada').reduce((acc, curr) => acc + curr.valor, 0);
   const totalSaidasCaixa = caixa.filter(c => c.tipo === 'Saida').reduce((acc, curr) => acc + curr.valor, 0);
   const saldoCaixaAtual = totalEntradasCaixa - totalSaidasCaixa;
 
-  const totalComprasBase = compras.filter(c => c.estado !== 'Cancelado').reduce((acc, curr) => acc + curr.valor_base, 0);
-  const totalIvaCompras = compras.filter(c => c.estado !== 'Cancelado').reduce((acc, curr) => acc + curr.valor_iva, 0);
-  const totalGeralCompras = compras.filter(c => c.estado !== 'Cancelado').reduce((acc, curr) => acc + curr.total_com_iva, 0);
+  const multC = (c: CompraItem) => (c.tipo_documento === 'NC' ? -1 : 1);
+  const comprasValidas = compras.filter(c => c.estado !== 'Cancelado');
+  const totalComprasBase = comprasValidas.reduce((acc, curr) => acc + curr.valor_base * multC(curr), 0);
+  const totalIvaCompras = comprasValidas.reduce((acc, curr) => acc + curr.valor_iva * multC(curr), 0);
+  const totalGeralCompras = comprasValidas.reduce((acc, curr) => acc + curr.total_com_iva * multC(curr), 0);
 
-  const totalVendasBase = vendas.filter(v => v.estado !== 'Anulado').reduce((acc, curr) => acc + curr.valor_base, 0);
-  const totalIvaVendas = vendas.filter(v => v.estado !== 'Anulado').reduce((acc, curr) => acc + curr.valor_iva, 0);
-  const totalGeralVendas = vendas.filter(v => v.estado !== 'Anulado').reduce((acc, curr) => acc + curr.total_com_iva, 0);
+  const multV = (v: VendaItem) => (v.tipo_documento === 'NC' ? -1 : 1);
+  const vendasFiscaisValidas = vendas.filter(v => v.estado !== 'Anulado' && v.tipo_documento !== 'PF');
+  const totalVendasBase = vendasFiscaisValidas.reduce((acc, curr) => acc + curr.valor_base * multV(curr), 0);
+  const totalIvaVendas = vendasFiscaisValidas.reduce((acc, curr) => acc + curr.valor_iva * multV(curr), 0);
+  const totalGeralVendas = vendasFiscaisValidas.reduce((acc, curr) => acc + curr.total_com_iva * multV(curr), 0);
 
   // Export CSV Livro de Caixa
   const handleExportLivroCaixaCSV = () => {
@@ -713,7 +1016,12 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
             ) : activeSubTab === 'iva' ? (
               <>
                 <Percent className="text-amber-700" size={28} />
-                Apuramento do IVA (Modelo M/01)
+                Apuramento Fiscal: IVA (Modelo A) & ISPC 3% (Modelo 30)
+              </>
+            ) : activeSubTab === 'cadastros' ? (
+              <>
+                <Users className="text-blue-900" size={28} />
+                Cadastros MPME: Terceiros, Artigos & Inventário
               </>
             ) : activeSubTab === 'plano_contas' ? (
               <>
@@ -734,19 +1042,21 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
           </h2>
           <p className="text-xs text-slate-500 max-w-2xl">
             {activeSubTab === 'compras' ? (
-              'Registo e controlo de compras com IVA dedutível (16%), gestão de fornecedores, NUIT, facturas de aquisição e apuramento de imposto suportado para a Autoridade Tributária de Moçambique.'
+              `Registo de aquisições a fornecedores (FT/FR/VD/NC), liquidação PG, entrada automática de stock e apuramento de IVA (${defaultTaxRate}%).`
             ) : activeSubTab === 'vendas' ? (
-              'Facturação e controlo de vendas com IVA liquidado (16%), acompanhamento de clientes, NUIT e apuramento de imposto debitado para a Autoridade Tributária de Moçambique.'
+              `Emissão de documentos comerciais Primavera (FT, FR, VD, NC, PF), baixa automática de stock e recibos RC no regime ${isRegimeIspc ? 'ISPC 3% / Isento' : 'IVA 16%'}.`
             ) : activeSubTab === 'caixa' ? (
               'Controlo integral dos fluxos de caixa, entradas, saídas, recibos e liquidações da empresa.'
             ) : activeSubTab === 'iva' ? (
-              'Apuramento mensal do imposto sobre o valor acrescentado (16%), confronto entre IVA liquidado e IVA dedutível para a Autoridade Tributária de Moçambique.'
+              'Apuramento do IVA (Declaração Modelo A até ao último dia do mês seguinte) e monitorização do ISPC 3% Trimestral (Modelo 30) para MPMEs moçambicanas.'
+            ) : activeSubTab === 'cadastros' ? (
+              'Fichas centralizadas de Clientes e Fornecedores (NUIT/Condições) e Catálogo de Artigos e Serviços com controlo de Stock Mínimo.'
             ) : activeSubTab === 'plano_contas' ? (
               'Plano Geral de Contabilidade PGC-NIRF oficial de Moçambique com classificação de classes, naturezas e balancetes.'
             ) : activeSubTab === 'relatorios' ? (
               'Demonstrações financeiras consolidadas, balancete de verificação, balanço patrimonial e demonstração de resultados.'
             ) : (
-              'Controlo integral do Livro de Caixa da plataforma, registo de compras com IVA dedutível (16%), vendas com IVA liquidado, e apuramento automático do imposto para a Autoridade Tributária de Moçambique.'
+              'Controlo integral do Livro de Caixa da plataforma, compras, vendas, inventário, ISPC 3% e apuramento automático do IVA para a Autoridade Tributária de Moçambique.'
             )}
           </p>
         </div>
@@ -754,19 +1064,19 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
         <div className="flex flex-wrap gap-2.5">
           {activeSubTab === 'compras' ? (
             <button
-              onClick={() => setShowAddCompraModal(true)}
+              onClick={openNewCompraModal}
               className="px-4 py-2.5 bg-blue-900 hover:bg-blue-950 text-white font-bold rounded-xl text-xs flex items-center gap-2 transition-all shadow-md cursor-pointer"
             >
               <Plus size={16} />
-              Registar Compra (IVA Dedução)
+              Registar Compra ({isRegimeIspc ? '0% IVA' : 'IVA Dedução'})
             </button>
           ) : activeSubTab === 'vendas' ? (
             <button
-              onClick={() => setShowAddVendaModal(true)}
+              onClick={openNewVendaModal}
               className="px-4 py-2.5 bg-emerald-800 hover:bg-emerald-900 text-white font-bold rounded-xl text-xs flex items-center gap-2 transition-all shadow-md cursor-pointer"
             >
               <Plus size={16} />
-              Emitir Nova Venda (16% IVA)
+              Emitir Documento Comercial ({isRegimeIspc ? 'ISPC / Isento' : '16% IVA'})
             </button>
           ) : activeSubTab === 'caixa' ? (
             <button
@@ -779,18 +1089,18 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
           ) : (
             <>
               <button
-                onClick={() => setShowAddVendaModal(true)}
+                onClick={openNewVendaModal}
                 className="px-4 py-2.5 bg-emerald-800 hover:bg-emerald-900 text-white font-bold rounded-xl text-xs flex items-center gap-2 transition-all shadow-md cursor-pointer"
               >
                 <Plus size={16} />
-                Nova Venda (16% IVA)
+                Nova Venda ({isRegimeIspc ? 'ISPC / 0%' : '16% IVA'})
               </button>
               <button
-                onClick={() => setShowAddCompraModal(true)}
+                onClick={openNewCompraModal}
                 className="px-4 py-2.5 bg-blue-900 hover:bg-blue-950 text-white font-bold rounded-xl text-xs flex items-center gap-2 transition-all shadow-md cursor-pointer"
               >
                 <Plus size={16} />
-                Nova Compra (IVA Dedução)
+                Nova Compra ({isRegimeIspc ? '0% IVA' : 'IVA Dedução'})
               </button>
             </>
           )}
@@ -813,6 +1123,18 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
         </button>
 
         <button
+          onClick={() => setActiveSubTab('cadastros')}
+          className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 cursor-pointer ${
+            activeSubTab === 'cadastros'
+              ? 'bg-blue-900 text-white shadow-md'
+              : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+          }`}
+        >
+          <Users size={16} />
+          Terceiros & Stocks ({terceiros.length + artigos.length})
+        </button>
+
+        <button
           onClick={() => setActiveSubTab('caixa')}
           className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 cursor-pointer ${
             activeSubTab === 'caixa'
@@ -821,7 +1143,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
           }`}
         >
           <BookOpen size={16} />
-          Livro de Caixa da Plataforma ({caixa.length})
+          Livro de Caixa ({caixa.length})
         </button>
 
         <button
@@ -833,7 +1155,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
           }`}
         >
           <Tag size={16} />
-          Vendas & IVA Liquidado ({vendas.length})
+          Vendas & Facturação ({vendas.length})
         </button>
 
         <button
@@ -845,7 +1167,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
           }`}
         >
           <ShoppingCart size={16} />
-          Compras & IVA Dedutível ({compras.length})
+          Compras & Fornecedores ({compras.length})
         </button>
 
         <button
@@ -857,7 +1179,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
           }`}
         >
           <Percent size={16} />
-          Apuramento do IVA (Modelo M/01)
+          IVA (Modelo A) / ISPC
         </button>
 
         <button
@@ -1129,7 +1451,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                     Registo de Vendas & Facturação a Clientes
                   </h3>
                   <button
-                    onClick={() => setShowAddVendaModal(true)}
+                    onClick={openNewVendaModal}
                     className="px-3.5 py-1.5 bg-emerald-800 hover:bg-emerald-900 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
                   >
                     <Plus size={14} />
@@ -1177,14 +1499,14 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                   <table className="w-full text-left text-xs">
                     <thead>
                       <tr className="bg-slate-50 text-slate-600 font-bold border-b border-slate-100">
-                        <th className="p-3">Factura Nº</th>
+                        <th className="p-3">Doc. / Série</th>
                         <th className="p-3">Cliente / NUIT</th>
                         <th className="p-3">Data</th>
                         <th className="p-3">Descrição da Venda</th>
                         <th className="p-3 text-right">Valor Base (MT)</th>
-                        <th className="p-3 text-right">IVA 16% (MT)</th>
+                        <th className="p-3 text-right">IVA (MT)</th>
                         <th className="p-3 text-right">Total c/ IVA (MT)</th>
-                        <th className="p-3 text-center">Estado</th>
+                        <th className="p-3 text-center">Estado / Recibo</th>
                         <th className="p-3 text-center">Acções</th>
                       </tr>
                     </thead>
@@ -1205,7 +1527,14 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                         })
                         .map(v => (
                         <tr key={v.id} className="hover:bg-slate-50/80 transition-colors">
-                          <td className="p-3 font-mono font-bold text-slate-800">{v.numero_factura}</td>
+                          <td className="p-3">
+                            <div className="flex items-center gap-1.5">
+                              <span className="px-1.5 py-0.5 rounded bg-slate-900 text-white font-mono text-[9px] font-black">
+                                {v.tipo_documento || 'FT'}
+                              </span>
+                              <span className="font-mono font-bold text-slate-800">{v.numero_factura}</span>
+                            </div>
+                          </td>
                           <td className="p-3">
                             <p className="font-bold text-slate-800">{v.cliente}</p>
                             <p className="text-[10px] text-slate-400 font-mono">NUIT: {v.nuit_cliente || 'N/D'}</p>
@@ -1216,18 +1545,36 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                           <td className="p-3 text-right font-mono font-bold text-amber-900">{v.valor_iva.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })}</td>
                           <td className="p-3 text-right font-mono font-extrabold text-slate-900">{v.total_com_iva.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })}</td>
                           <td className="p-3 text-center">
-                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                              v.estado === 'Cobrado'
-                                ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                                : v.estado === 'Pendente'
-                                ? 'bg-amber-50 text-amber-800 border border-amber-200'
-                                : 'bg-rose-50 text-rose-700 border border-rose-200'
-                            }`}>
-                              {v.estado}
-                            </span>
+                            <div className="flex flex-col items-center gap-0.5">
+                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                v.tipo_documento === 'PF'
+                                  ? 'bg-indigo-50 text-indigo-800 border border-indigo-200'
+                                  : v.estado === 'Cobrado'
+                                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                  : v.estado === 'Pendente'
+                                  ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                                  : 'bg-rose-50 text-rose-700 border border-rose-200'
+                              }`}>
+                                {v.tipo_documento === 'PF' ? 'Pró-Forma' : v.estado}
+                              </span>
+                              {v.recibo_numero && (
+                                <span className="text-[9px] font-mono text-emerald-700 font-bold">{v.recibo_numero}</span>
+                              )}
+                            </div>
                           </td>
                           <td className="p-3 text-center">
                             <div className="flex items-center justify-center gap-1.5">
+                              {v.estado === 'Pendente' && v.tipo_documento !== 'PF' && !PAYMENTS_MODULE_LOCKED && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleLiquidarVenda(v)}
+                                  className="px-2 py-1 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                                  title="Liquidar Fatura & Emitir Recibo (RC)"
+                                >
+                                  <Check size={12} />
+                                  <span>Liquidar RC</span>
+                                </button>
+                              )}
                               <button
                                 onClick={() => openVendaA4(v)}
                                 className="px-2 py-1 bg-blue-900 hover:bg-blue-950 text-white rounded-lg text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
@@ -1310,7 +1657,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                     Registo de Compras & Facturas de Fornecedores
                   </h3>
                   <button
-                    onClick={() => setShowAddCompraModal(true)}
+                    onClick={openNewCompraModal}
                     className="px-3.5 py-1.5 bg-blue-900 hover:bg-blue-950 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
                   >
                     <Plus size={14} />
@@ -1358,14 +1705,14 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                   <table className="w-full text-left text-xs">
                     <thead>
                       <tr className="bg-slate-50 text-slate-600 font-bold border-b border-slate-100">
-                        <th className="p-3">Factura Nº</th>
+                        <th className="p-3">Doc. / Série</th>
                         <th className="p-3">Fornecedor / NUIT</th>
                         <th className="p-3">Data</th>
-                        <th className="p-3">Descrição do Material/Serviço</th>
+                        <th className="p-3">Descrição / Categoria</th>
                         <th className="p-3 text-right">Valor Base (MT)</th>
-                        <th className="p-3 text-right">IVA 16% (MT)</th>
+                        <th className="p-3 text-right">IVA (MT)</th>
                         <th className="p-3 text-right">Total c/ IVA (MT)</th>
-                        <th className="p-3 text-center">Estado</th>
+                        <th className="p-3 text-center">Estado / Recibo</th>
                         <th className="p-3 text-center">Acções</th>
                       </tr>
                     </thead>
@@ -1386,29 +1733,55 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                         })
                         .map(c => (
                         <tr key={c.id} className="hover:bg-slate-50/80 transition-colors">
-                          <td className="p-3 font-mono font-bold text-slate-800">{c.numero_factura}</td>
+                          <td className="p-3">
+                            <div className="flex items-center gap-1.5">
+                              <span className="px-1.5 py-0.5 rounded bg-blue-950 text-white font-mono text-[9px] font-black">
+                                {c.tipo_documento || 'FT'}
+                              </span>
+                              <span className="font-mono font-bold text-slate-800">{c.numero_factura}</span>
+                            </div>
+                          </td>
                           <td className="p-3">
                             <p className="font-bold text-slate-800">{c.fornecedor}</p>
                             <p className="text-[10px] text-slate-400 font-mono">NUIT: {c.nuit_fornecedor || 'N/D'}</p>
                           </td>
                           <td className="p-3 font-mono text-slate-600">{c.data}</td>
-                          <td className="p-3 text-slate-700">{c.descricao}</td>
+                          <td className="p-3">
+                            <p className="text-slate-700 font-medium">{c.descricao}</p>
+                            <span className="text-[10px] text-slate-400 font-semibold">{c.categoria}</span>
+                          </td>
                           <td className="p-3 text-right font-mono text-slate-700">{c.valor_base.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })}</td>
                           <td className="p-3 text-right font-mono font-bold text-blue-900">{c.valor_iva.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })}</td>
                           <td className="p-3 text-right font-mono font-extrabold text-slate-900">{c.total_com_iva.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })}</td>
                           <td className="p-3 text-center">
-                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                              c.estado === 'Pago'
-                                ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                                : c.estado === 'Pendente'
-                                ? 'bg-amber-50 text-amber-800 border border-amber-200'
-                                : 'bg-rose-50 text-rose-700 border border-rose-200'
-                            }`}>
-                              {c.estado}
-                            </span>
+                            <div className="flex flex-col items-center gap-0.5">
+                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                c.estado === 'Pago'
+                                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                  : c.estado === 'Pendente'
+                                  ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                                  : 'bg-rose-50 text-rose-700 border border-rose-200'
+                              }`}>
+                                {c.estado}
+                              </span>
+                              {c.recibo_numero && (
+                                <span className="text-[9px] font-mono text-blue-800 font-bold">{c.recibo_numero}</span>
+                              )}
+                            </div>
                           </td>
                           <td className="p-3 text-center">
                             <div className="flex items-center justify-center gap-1.5">
+                              {c.estado === 'Pendente' && !PAYMENTS_MODULE_LOCKED && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleLiquidarCompra(c)}
+                                  className="px-2 py-1 bg-blue-800 hover:bg-blue-900 text-white rounded-lg text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                                  title="Liquidar Compra & Emitir Guia de Pagamento (PG)"
+                                >
+                                  <Check size={12} />
+                                  <span>Pagar PG</span>
+                                </button>
+                              )}
                               <button
                                 onClick={() => openCompraA4(c)}
                                 className="px-2 py-1 bg-blue-900 hover:bg-blue-950 text-white rounded-lg text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
@@ -1442,23 +1815,420 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
             </div>
           )}
 
-          {/* TAB 4: APURAMENTO DO IVA (MODELO M/01) */}
+          {/* TAB CADASTROS MPME: TERCEIROS (CLIENTES & FORNECEDORES) + ARTIGOS & STOCK */}
+          {activeSubTab === 'cadastros' && (
+            <div className="space-y-6">
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCadastroView('terceiros')}
+                  className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer transition-all ${
+                    cadastroView === 'terceiros'
+                      ? 'bg-blue-900 text-white shadow-sm'
+                      : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <Users size={15} />
+                  Clientes & Fornecedores ({terceiros.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCadastroView('artigos')}
+                  className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer transition-all ${
+                    cadastroView === 'artigos'
+                      ? 'bg-emerald-800 text-white shadow-sm'
+                      : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <Package size={15} />
+                  Artigos, Serviços & Stock ({artigos.length})
+                </button>
+              </div>
+
+              {cadastroView === 'terceiros' ? (
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                  <form onSubmit={handleSaveTerceiro} className="bg-white rounded-2xl p-5 border border-slate-100 shadow-xs space-y-3 text-xs">
+                    <h4 className="font-black text-slate-900 text-sm flex items-center gap-2 border-b border-slate-100 pb-2">
+                      <Plus size={16} className="text-blue-900" />
+                      Novo Terceiro (Cliente / Fornecedor)
+                    </h4>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Tipo de Entidade *</label>
+                      <select
+                        value={formTerceiro.tipo}
+                        onChange={(e) => setFormTerceiro({ ...formTerceiro, tipo: e.target.value as TerceiroItem['tipo'] })}
+                        className="w-full px-3 py-2 border border-slate-200 rounded-xl font-semibold"
+                      >
+                        <option value="Cliente">Cliente (Conta 4.1.1)</option>
+                        <option value="Fornecedor">Fornecedor (Conta 4.2.1)</option>
+                        <option value="Ambos">Cliente & Fornecedor</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Denominação / Nome *</label>
+                      <input
+                        type="text"
+                        required
+                        placeholder="Ex: Comercial Zambeze Lda"
+                        value={formTerceiro.nome}
+                        onChange={(e) => setFormTerceiro({ ...formTerceiro, nome: e.target.value })}
+                        className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">NUIT (9 dígitos)</label>
+                        <input
+                          type="text"
+                          placeholder="400123456"
+                          value={formTerceiro.nuit}
+                          onChange={(e) => setFormTerceiro({ ...formTerceiro, nuit: e.target.value })}
+                          className="w-full px-3 py-2 border border-slate-200 rounded-xl font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">Condição Pagamento</label>
+                        <select
+                          value={formTerceiro.condicao_pagamento}
+                          onChange={(e) => setFormTerceiro({ ...formTerceiro, condicao_pagamento: e.target.value as any })}
+                          className="w-full px-3 py-2 border border-slate-200 rounded-xl font-semibold"
+                        >
+                          <option value="Pronto">Pronto Pagamento</option>
+                          <option value="15 Dias">15 Dias</option>
+                          <option value="30 Dias">30 Dias</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">Telefone</label>
+                        <input
+                          type="text"
+                          placeholder="+258 84 ..."
+                          value={formTerceiro.telefone}
+                          onChange={(e) => setFormTerceiro({ ...formTerceiro, telefone: e.target.value })}
+                          className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">E-mail</label>
+                        <input
+                          type="email"
+                          placeholder="contas@empresa.co.mz"
+                          value={formTerceiro.email}
+                          onChange={(e) => setFormTerceiro({ ...formTerceiro, email: e.target.value })}
+                          className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                        />
+                      </div>
+                    </div>
+                    <button
+                      type="submit"
+                      className="w-full py-2.5 bg-blue-900 hover:bg-blue-950 text-white font-bold rounded-xl shadow-xs cursor-pointer"
+                    >
+                      Gravar Ficha de Terceiro
+                    </button>
+                  </form>
+
+                  <div className="lg:col-span-2 bg-white rounded-2xl p-5 border border-slate-100 shadow-xs overflow-x-auto">
+                    <h4 className="font-black text-slate-900 text-sm mb-3">Directório de Terceiros (Primavera MPME)</h4>
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="bg-slate-50 text-slate-600 font-bold border-b border-slate-100">
+                          <th className="p-2.5">Código</th>
+                          <th className="p-2.5">Nome / Entidade</th>
+                          <th className="p-2.5">Tipo</th>
+                          <th className="p-2.5">NUIT</th>
+                          <th className="p-2.5">Prazo</th>
+                          <th className="p-2.5 text-center">Acção</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {terceiros.map(t => (
+                          <tr key={t.id} className="hover:bg-slate-50/80">
+                            <td className="p-2.5 font-mono font-bold text-blue-900">{t.codigo}</td>
+                            <td className="p-2.5">
+                              <p className="font-bold text-slate-800">{t.nome}</p>
+                              <p className="text-[10px] text-slate-400">{t.telefone || t.email || 'Sem contacto'}</p>
+                            </td>
+                            <td className="p-2.5">
+                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                t.tipo === 'Cliente' ? 'bg-emerald-50 text-emerald-800' : t.tipo === 'Fornecedor' ? 'bg-blue-50 text-blue-800' : 'bg-purple-50 text-purple-800'
+                              }`}>
+                                {t.tipo}
+                              </span>
+                            </td>
+                            <td className="p-2.5 font-mono text-slate-600">{t.nuit || 'N/D'}</td>
+                            <td className="p-2.5 text-slate-600">{t.condicao_pagamento || 'Pronto'}</td>
+                            <td className="p-2.5 text-center">
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteTerceiro(t.id)}
+                                className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+                                title="Remover Terceiro"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                        {terceiros.length === 0 && (
+                          <tr>
+                            <td colSpan={6} className="p-8 text-center text-slate-400 italic">
+                              Nenhum cliente ou fornecedor cadastrado ainda. Adicione ao lado para pré-preencher facturas.
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                  <form onSubmit={handleSaveArtigo} className="bg-white rounded-2xl p-5 border border-slate-100 shadow-xs space-y-3 text-xs">
+                    <h4 className="font-black text-slate-900 text-sm flex items-center gap-2 border-b border-slate-100 pb-2">
+                      <Package size={16} className="text-emerald-800" />
+                      Novo Artigo / Serviço MPME
+                    </h4>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">Tipo *</label>
+                        <select
+                          value={formArtigo.tipo}
+                          onChange={(e) => setFormArtigo({ ...formArtigo, tipo: e.target.value as ArtigoItem['tipo'] })}
+                          className="w-full px-3 py-2 border border-slate-200 rounded-xl font-semibold"
+                        >
+                          <option value="Produto">Produto (Inventário)</option>
+                          <option value="Servico">Serviço (Sem Stock)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">Unidade</label>
+                        <select
+                          value={formArtigo.unidade}
+                          onChange={(e) => setFormArtigo({ ...formArtigo, unidade: e.target.value as ArtigoItem['unidade'] })}
+                          className="w-full px-3 py-2 border border-slate-200 rounded-xl font-semibold"
+                        >
+                          <option value="Un">Unidade (Un)</option>
+                          <option value="Cx">Caixa (Cx)</option>
+                          <option value="Kg">Quilograma (Kg)</option>
+                          <option value="L">Litro (L)</option>
+                          <option value="Hr">Hora (Hr)</option>
+                          <option value="Mes">Mês (Mês)</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Designação *</label>
+                      <input
+                        type="text"
+                        required
+                        placeholder="Ex: Toner HP 26A ou Consultoria Fiscal"
+                        value={formArtigo.nome}
+                        onChange={(e) => setFormArtigo({ ...formArtigo, nome: e.target.value })}
+                        className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">Preço Compra (MT)</label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={formArtigo.preco_compra || ''}
+                          onChange={(e) => setFormArtigo({ ...formArtigo, preco_compra: parseFloat(e.target.value) || 0 })}
+                          className="w-full px-3 py-2 border border-slate-200 rounded-xl font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">Preço Venda (MT)</label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={formArtigo.preco_venda || ''}
+                          onChange={(e) => setFormArtigo({ ...formArtigo, preco_venda: parseFloat(e.target.value) || 0 })}
+                          className="w-full px-3 py-2 border border-slate-200 rounded-xl font-mono"
+                        />
+                      </div>
+                    </div>
+                    {formArtigo.tipo === 'Produto' && (
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block font-bold text-slate-700 mb-1">Stock Inicial</label>
+                          <input
+                            type="number"
+                            step="1"
+                            value={formArtigo.stock_atual}
+                            onChange={(e) => setFormArtigo({ ...formArtigo, stock_atual: parseFloat(e.target.value) || 0 })}
+                            className="w-full px-3 py-2 border border-slate-200 rounded-xl font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-bold text-slate-700 mb-1">Stock Mínimo (Alerta)</label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="1"
+                            value={formArtigo.stock_minimo}
+                            onChange={(e) => setFormArtigo({ ...formArtigo, stock_minimo: parseFloat(e.target.value) || 0 })}
+                            className="w-full px-3 py-2 border border-slate-200 rounded-xl font-mono"
+                          />
+                        </div>
+                      </div>
+                    )}
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Taxa IVA Padrão (%)</label>
+                      <select
+                        value={formArtigo.taxa_iva}
+                        onChange={(e) => setFormArtigo({ ...formArtigo, taxa_iva: parseFloat(e.target.value) })}
+                        className="w-full px-3 py-2 border border-slate-200 rounded-xl font-semibold"
+                      >
+                        <option value={16}>16% (Taxa Geral CIVA)</option>
+                        <option value={0}>0% (Isento / ISPC)</option>
+                      </select>
+                    </div>
+                    <button
+                      type="submit"
+                      className="w-full py-2.5 bg-emerald-800 hover:bg-emerald-900 text-white font-bold rounded-xl shadow-xs cursor-pointer"
+                    >
+                      Gravar Artigo / Serviço
+                    </button>
+                  </form>
+
+                  <div className="lg:col-span-2 bg-white rounded-2xl p-5 border border-slate-100 shadow-xs overflow-x-auto">
+                    <h4 className="font-black text-slate-900 text-sm mb-3">Catálogo de Artigos & Controlo de Inventário</h4>
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="bg-slate-50 text-slate-600 font-bold border-b border-slate-100">
+                          <th className="p-2.5">SKU</th>
+                          <th className="p-2.5">Artigo / Serviço</th>
+                          <th className="p-2.5 text-right">Custo</th>
+                          <th className="p-2.5 text-right">PVP</th>
+                          <th className="p-2.5 text-center">Stock Atual</th>
+                          <th className="p-2.5 text-center">Acção</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {artigos.map(a => {
+                          const lowStock = a.tipo === 'Produto' && a.stock_atual <= a.stock_minimo;
+                          return (
+                            <tr key={a.id} className="hover:bg-slate-50/80">
+                              <td className="p-2.5 font-mono font-bold text-emerald-900">{a.codigo}</td>
+                              <td className="p-2.5">
+                                <p className="font-bold text-slate-800">{a.nome}</p>
+                                <span className="text-[10px] text-slate-400">{a.tipo} • IVA {a.taxa_iva}% • {a.unidade}</span>
+                              </td>
+                              <td className="p-2.5 text-right font-mono text-slate-600">{a.preco_compra.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })}</td>
+                              <td className="p-2.5 text-right font-mono font-bold text-slate-900">{a.preco_venda.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })}</td>
+                              <td className="p-2.5 text-center">
+                                {a.tipo === 'Servico' ? (
+                                  <span className="text-[10px] text-slate-400 font-semibold">Serviço</span>
+                                ) : (
+                                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold ${
+                                    lowStock ? 'bg-rose-50 text-rose-700 border border-rose-200' : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                  }`}>
+                                    {a.stock_atual} {a.unidade}{lowStock ? ' (Baixo!)' : ''}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="p-2.5 text-center">
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteArtigo(a.id)}
+                                  className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+                                  title="Remover Artigo"
+                                >
+                                  <Trash2 size={14} />
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                        {artigos.length === 0 && (
+                          <tr>
+                            <td colSpan={6} className="p-8 text-center text-slate-400 italic">
+                              Nenhum artigo ou serviço cadastrado. As vendas e compras movimentam automaticamente o stock destes artigos.
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 4: APURAMENTO DO IVA (MODELO A) & ISPC 3% (MODELO 30) */}
           {activeSubTab === 'iva' && (
             <div className="space-y-6">
+              {/* Painel ISPC 3% para MPMEs */}
+              <div className={`rounded-2xl p-6 shadow-sm border space-y-4 ${
+                isRegimeIspc
+                  ? 'bg-emerald-950 text-white border-emerald-900'
+                  : 'bg-white text-slate-900 border-slate-200'
+              }`}>
+                <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-3 border-b border-current/10 pb-3">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className={`text-[10px] font-black px-2 py-0.5 rounded uppercase ${
+                        isRegimeIspc ? 'bg-emerald-500 text-emerald-950' : 'bg-blue-100 text-blue-900'
+                      }`}>
+                        ISPC 3% — Modelo 30 Trimestral
+                      </span>
+                      <span className={`text-xs font-bold ${isRegimeIspc ? 'text-emerald-200' : 'text-slate-500'}`}>
+                        Regime Actual da Empresa: {company.regime_fiscal_pme || 'Regime Geral IVA'}
+                      </span>
+                    </div>
+                    <h3 className="text-lg font-black mt-1">
+                      Imposto Simplificado para Pequenos Contribuintes (Lei nº 5/2009)
+                    </h3>
+                  </div>
+                  <div className="text-right">
+                    <p className={`text-[10px] uppercase font-bold ${isRegimeIspc ? 'text-emerald-300' : 'text-slate-400'}`}>Prazo Entrega Modelo 30</p>
+                    <p className="text-xs font-black">Último dia do mês seguinte ao trimestre</p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div className={`rounded-xl p-4 border ${isRegimeIspc ? 'bg-emerald-900/70 border-emerald-800' : 'bg-slate-50 border-slate-200'}`}>
+                    <p className={`text-[10px] font-bold uppercase ${isRegimeIspc ? 'text-emerald-200' : 'text-slate-500'}`}>Volume de Negócios Base</p>
+                    <p className="text-xl font-black font-mono mt-1">
+                      {(apuramentoIspc?.volumeNegociosBase ?? totalVendasBase).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT
+                    </p>
+                  </div>
+                  <div className={`rounded-xl p-4 border ${isRegimeIspc ? 'bg-emerald-900/70 border-emerald-800' : 'bg-slate-50 border-slate-200'}`}>
+                    <p className={`text-[10px] font-bold uppercase ${isRegimeIspc ? 'text-emerald-200' : 'text-slate-500'}`}>Imposto ISPC Estimado (3%)</p>
+                    <p className="text-xl font-black font-mono mt-1">
+                      {(apuramentoIspc?.impostoISPC ?? Number((totalVendasBase * 0.03).toFixed(2))).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT
+                    </p>
+                  </div>
+                  <div className={`rounded-xl p-4 border ${isRegimeIspc ? 'bg-emerald-900/70 border-emerald-800' : 'bg-slate-50 border-slate-200'}`}>
+                    <p className={`text-[10px] font-bold uppercase ${isRegimeIspc ? 'text-emerald-200' : 'text-slate-500'}`}>Limite Anual MPME (2.500.000 MT)</p>
+                    <p className="text-sm font-black mt-1">
+                      {apuramentoIspc?.enquadradoLimiteAnual === false
+                        ? 'Ultrapassado — Transição Obrigatória IVA'
+                        : 'Enquadrado no Limite Legal'}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
               <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100 space-y-6">
                 <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-4 border-b border-slate-100 pb-4">
                   <div>
                     <div className="flex items-center gap-2">
-                      <span className="text-[10px] bg-amber-100 text-amber-900 font-black px-2 py-0.5 rounded uppercase">Declaração M/01</span>
+                      <span className="text-[10px] bg-amber-100 text-amber-900 font-black px-2 py-0.5 rounded uppercase">Declaração Modelo A</span>
                       <span className="text-xs font-bold text-slate-600">Autoridade Tributária de Moçambique</span>
                     </div>
                     <h3 className="text-lg font-black text-slate-900 mt-1">
-                      Apuramento Periódico do Imposto sobre o Valor Acrescentado (IVA @ 16%)
+                      Apuramento Periódico do IVA ({isRegimeIspc ? 'Isento / Não Sujeito no Regime ISPC' : 'Taxa Geral @ 16%'})
                     </h3>
                   </div>
                   <div className="text-right">
-                    <p className="text-[10px] text-slate-400 uppercase font-bold">Prazo de Entrega M/01</p>
-                    <p className="text-xs font-black text-amber-900">Até ao dia 20 do mês seguinte</p>
+                    <p className="text-[10px] text-slate-400 uppercase font-bold">Prazo de Entrega Modelo A</p>
+                    <p className="text-xs font-black text-amber-900">Até ao último dia do mês seguinte</p>
                   </div>
                 </div>
 
@@ -1474,7 +2244,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                       {totalIvaVendas.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT
                     </p>
                     <p className="text-[11px] text-slate-600 leading-snug">
-                      Imposto cobrado aos clientes sobre a facturação bruta de <b>{totalVendasBase.toLocaleString('pt-MZ')} MT</b>.
+                      Imposto cobrado aos clientes sobre a facturação fiscal de <b>{totalVendasBase.toLocaleString('pt-MZ')} MT</b> (exclui Pró-formas).
                     </p>
                   </div>
 
@@ -1507,7 +2277,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                     </p>
                     <p className="text-[11px] opacity-90 leading-snug">
                       {(totalIvaVendas - totalIvaCompras) >= 0 ? (
-                        <span><b>Imposto a Pagar ao Estado:</b> Valor a ser entregue nas caixas das Recebedorias ou via e-Tributação até ao dia 20.</span>
+                        <span><b>Imposto a Pagar ao Estado:</b> Submeter Declaração Modelo A no portal e-Tributação até ao último dia do mês seguinte.</span>
                       ) : (
                         <span><b>Crédito Fiscal a Favor do Sujeito Passivo:</b> A reportar e deduzir nos períodos fiscais seguintes.</span>
                       )}
@@ -1519,11 +2289,10 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                 <div className="bg-slate-50 border border-slate-200/80 rounded-2xl p-4 space-y-2 text-xs text-slate-700">
                   <div className="flex items-center gap-2 font-bold text-slate-900">
                     <ShieldCheck className="text-emerald-700" size={16} />
-                    <span>Conformidade com o Código do IVA em Moçambique (Decreto nº 4/2023 & Lei nº 13/2016)</span>
+                    <span>Conformidade com o Código do IVA & ISPC em Moçambique (Decreto nº 4/2023 & Lei nº 5/2009)</span>
                   </div>
                   <p className="text-[11px] leading-relaxed text-slate-600">
-                    A taxa geral de IVA aplicável sobre o fornecimento de bens e prestação de serviços em Moçambique é de <b>16%</b>. 
-                    O apuramento do imposto é mensal e a declaração de rendimentos modelo M/01 deve ser submetida eletronicamente no portal e-Tributação da Autoridade Tributária.
+                    No Regime Geral, a taxa normal de IVA é de <b>16%</b> e a Declaração Periódica <b>Modelo A</b> deve ser submetida até ao <b>último dia do mês seguinte</b>. Micro e pequenas empresas enquadradas no <b>ISPC</b> aplicam <b>3%</b> sobre o volume trimestral via <b>Modelo 30</b> sem liquidar nem deduzir IVA.
                   </p>
                 </div>
               </div>
@@ -1641,9 +2410,9 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                                 <td className="p-3 text-right">
                                   <div className="flex items-center justify-end gap-2">
                                     <span className="font-mono font-bold text-slate-600">{cat.percentagem}%</span>
-                                    <div className="w-16 bg-slate-100 rounded-full h-1.5 overflow-hidden">
-                                      <div className="bg-blue-900 h-1.5 rounded-full" style={{ width: `${Math.min(cat.percentagem, 100)}%` }}></div>
-                                    </div>
+                                    <svg viewBox="0 0 100 6" className="w-16 h-1.5 rounded-full overflow-hidden bg-slate-100">
+                                      <rect x="0" y="0" height="6" width={Math.min(Number(cat.percentagem) || 0, 100)} rx="3" fill="#1e3a8a" />
+                                    </svg>
                                   </div>
                                 </td>
                               </tr>
@@ -2391,6 +3160,55 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
               <form onSubmit={handleSaveCompra} className="space-y-4 text-xs">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
+                    <label className="block font-bold text-slate-700 mb-1">Tipo de Documento</label>
+                    <select
+                      value={formCompra.tipo_documento}
+                      onChange={(e) => {
+                        const td = e.target.value as 'FT' | 'FR' | 'VD' | 'NC';
+                        setFormCompra({
+                          ...formCompra,
+                          tipo_documento: td,
+                          numero_factura: getProximoNumeroDocumento(td, 'compra'),
+                          estado: td === 'FR' || td === 'VD' ? (PAYMENTS_MODULE_LOCKED ? 'Pendente' : 'Pago') : formCompra.estado
+                        });
+                      }}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl font-semibold"
+                    >
+                      <option value="FT">FT — Factura de Fornecedor</option>
+                      <option value="FR">FR — Factura-Recibo</option>
+                      <option value="VD">VD — Venda a Dinheiro</option>
+                      <option value="NC">NC — Nota de Crédito Recebida</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Fornecedor Cadastrado (Opcional)</label>
+                    <select
+                      value={formCompra.terceiro_id}
+                      onChange={(e) => {
+                        const t = terceiros.find(item => item.id === e.target.value);
+                        if (t) {
+                          setFormCompra({
+                            ...formCompra,
+                            terceiro_id: t.id,
+                            fornecedor: t.nome,
+                            nuit_fornecedor: t.nuit || ''
+                          });
+                        } else {
+                          setFormCompra({ ...formCompra, terceiro_id: '' });
+                        }
+                      }}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl font-semibold"
+                    >
+                      <option value="">-- Introduzir manualmente --</option>
+                      {terceiros.filter(t => t.tipo === 'Fornecedor' || t.tipo === 'Ambos').map(t => (
+                        <option key={t.id} value={t.id}>{t.nome} ({t.nuit || 'Sem NUIT'})</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
                     <label className="block font-bold text-slate-700 mb-1">Nome do Fornecedor *</label>
                     <input
                       type="text"
@@ -2413,9 +3231,9 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Nº da Factura / Recibo *</label>
+                    <label className="block font-bold text-slate-700 mb-1">Nº Documento *</label>
                     <input
                       type="text"
                       required
@@ -2426,7 +3244,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                     />
                   </div>
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Data da Compra *</label>
+                    <label className="block font-bold text-slate-700 mb-1">Data *</label>
                     <input
                       type="date"
                       required
@@ -2435,18 +3253,67 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                       className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-900 font-mono"
                     />
                   </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Artigo / Stock (Opcional)</label>
+                    <select
+                      value={formCompra.artigo_id}
+                      onChange={(e) => {
+                        const art = artigos.find(a => a.id === e.target.value);
+                        if (art) {
+                          const qty = Math.max(1, Number(formCompra.quantidade) || 1);
+                          setFormCompra({
+                            ...formCompra,
+                            artigo_id: art.id,
+                            descricao: art.nome,
+                            categoria: art.tipo === 'Servico' ? 'Servicos' : 'Mercadorias',
+                            taxa_iva: isRegimeIspc ? 0 : art.taxa_iva,
+                            valor_base: Number((art.preco_compra * qty).toFixed(2))
+                          });
+                        } else {
+                          setFormCompra({ ...formCompra, artigo_id: '' });
+                        }
+                      }}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl font-semibold"
+                    >
+                      <option value="">-- Descrição livre --</option>
+                      {artigos.map(a => (
+                        <option key={a.id} value={a.id}>{a.codigo} — {a.nome} ({a.preco_compra.toLocaleString('pt-MZ')} MT)</option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
 
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">Descrição do Serviço / Insumo *</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="Ex: Compra de mobiliário e resmas de papel para o escritório"
-                    value={formCompra.descricao}
-                    onChange={(e) => setFormCompra({ ...formCompra, descricao: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-900"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                  <div className="sm:col-span-3">
+                    <label className="block font-bold text-slate-700 mb-1">Descrição do Serviço / Insumo *</label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="Ex: Compra de mobiliário e resmas de papel para o escritório"
+                      value={formCompra.descricao}
+                      onChange={(e) => setFormCompra({ ...formCompra, descricao: e.target.value })}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-900"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Qtd.</label>
+                    <input
+                      type="number"
+                      min="1"
+                      step="1"
+                      value={formCompra.quantidade}
+                      onChange={(e) => {
+                        const qty = Math.max(1, parseFloat(e.target.value) || 1);
+                        const art = artigos.find(a => a.id === formCompra.artigo_id);
+                        setFormCompra({
+                          ...formCompra,
+                          quantidade: qty,
+                          valor_base: art ? Number((art.preco_compra * qty).toFixed(2)) : formCompra.valor_base
+                        });
+                      }}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl font-mono font-bold"
+                    />
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2457,10 +3324,12 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                       onChange={(e) => setFormCompra({ ...formCompra, categoria: e.target.value as CompraItem['categoria'] })}
                       className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-900 font-semibold"
                     >
-                      <option value="Insumos">Matérias-Primas / Insumos (Conta 2.1.2)</option>
                       <option value="Mercadorias">Mercadorias p/ Revenda (Conta 2.1.1)</option>
+                      <option value="Insumos">Matérias-Primas / Insumos (Conta 2.1.2)</option>
                       <option value="Servicos">Serviços / FST (Conta 6.3.2)</option>
-                      <option value="Equipamento">Equipamentos / Ativos Tangíveis (Conta 3.2.2)</option>
+                      <option value="Renda">Rendas & Alugueres (Conta 6.3.2.3.2)</option>
+                      <option value="Transporte">Combustível & Transporte (Conta 6.3.2.1.3)</option>
+                      <option value="Equipamentos">Equipamentos / Ativos Tangíveis (Conta 3.2.2)</option>
                       <option value="Outros">Outras Despesas Operacionais (Conta 6.3)</option>
                     </select>
                   </div>
@@ -2501,7 +3370,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                       className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-900 font-semibold"
                     >
                       <option value={16}>16% (Geral Moçambique)</option>
-                      <option value={0}>0% (Isento / Isenção Artigo 9)</option>
+                      <option value={0}>0% (Isento / Regime ISPC)</option>
                     </select>
                   </div>
                   <div>
@@ -2511,9 +3380,9 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                       onChange={(e) => setFormCompra({ ...formCompra, estado: e.target.value as CompraItem['estado'] })}
                       className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-900 font-semibold"
                     >
-                      <option value="Pendente">Pendente (A Prazo / Conta Corrente)</option>
+                      <option value="Pendente">Pendente (Conta Corrente)</option>
                       <option value="Pago" disabled={PAYMENTS_MODULE_LOCKED}>
-                        {PAYMENTS_MODULE_LOCKED ? 'Pago (Pagamentos Bloqueados)' : 'Pago (Lança no Caixa)'}
+                        {PAYMENTS_MODULE_LOCKED ? 'Pago (Pagamentos Bloqueados)' : 'Pago (Gera Guia PG & Caixa)'}
                       </option>
                     </select>
                   </div>
@@ -2617,12 +3486,12 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-white rounded-3xl p-6 sm:p-8 max-w-xl w-full shadow-2xl space-y-5"
+              className="bg-white rounded-3xl p-6 sm:p-8 max-w-xl w-full shadow-2xl space-y-5 max-h-[92vh] overflow-y-auto"
             >
               <div className="flex justify-between items-center border-b border-slate-100 pb-3">
                 <h3 className="font-black text-slate-900 text-base flex items-center gap-2">
                   <Tag className="text-emerald-800" size={20} />
-                  Emitir Nova Venda / Factura (IVA 16%)
+                  Emitir Documento Comercial ({isRegimeIspc ? 'Regime ISPC / Isento' : 'IVA 16%'})
                 </h3>
                 <button
                   onClick={() => setShowAddVendaModal(false)}
@@ -2633,6 +3502,56 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
               </div>
 
               <form onSubmit={handleSaveVenda} className="space-y-4 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Série / Tipo de Documento</label>
+                    <select
+                      value={formVenda.tipo_documento}
+                      onChange={(e) => {
+                        const td = e.target.value as TipoDocumentoFiscal;
+                        setFormVenda({
+                          ...formVenda,
+                          tipo_documento: td,
+                          numero_factura: getProximoNumeroDocumento(td, 'venda'),
+                          estado: td === 'PF' || td === 'FT' ? 'Pendente' : (PAYMENTS_MODULE_LOCKED ? 'Pendente' : 'Cobrado')
+                        });
+                      }}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl font-semibold"
+                    >
+                      <option value="FR">FR — Factura-Recibo</option>
+                      <option value="FT">FT — Factura (A Prazo / Conta Corrente)</option>
+                      <option value="VD">VD — Venda a Dinheiro</option>
+                      <option value="PF">PF — Factura Pró-Forma (Orçamento)</option>
+                      <option value="NC">NC — Nota de Crédito</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Cliente Cadastrado (Opcional)</label>
+                    <select
+                      value={formVenda.terceiro_id}
+                      onChange={(e) => {
+                        const t = terceiros.find(item => item.id === e.target.value);
+                        if (t) {
+                          setFormVenda({
+                            ...formVenda,
+                            terceiro_id: t.id,
+                            cliente: t.nome,
+                            nuit_cliente: t.nuit || ''
+                          });
+                        } else {
+                          setFormVenda({ ...formVenda, terceiro_id: '' });
+                        }
+                      }}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl font-semibold"
+                    >
+                      <option value="">-- Introduzir manualmente --</option>
+                      {terceiros.filter(t => t.tipo === 'Cliente' || t.tipo === 'Ambos').map(t => (
+                        <option key={t.id} value={t.id}>{t.nome} ({t.nuit || 'Sem NUIT'})</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block font-bold text-slate-700 mb-1">Nome do Cliente *</label>
@@ -2657,9 +3576,9 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Nº Factura / Guia *</label>
+                    <label className="block font-bold text-slate-700 mb-1">Nº Documento *</label>
                     <input
                       type="text"
                       required
@@ -2670,7 +3589,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                     />
                   </div>
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Data da Venda *</label>
+                    <label className="block font-bold text-slate-700 mb-1">Data *</label>
                     <input
                       type="date"
                       required
@@ -2679,18 +3598,67 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                       className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-800 font-mono"
                     />
                   </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Artigo / Serviço (Opcional)</label>
+                    <select
+                      value={formVenda.artigo_id}
+                      onChange={(e) => {
+                        const art = artigos.find(a => a.id === e.target.value);
+                        if (art) {
+                          const qty = Math.max(1, Number(formVenda.quantidade) || 1);
+                          setFormVenda({
+                            ...formVenda,
+                            artigo_id: art.id,
+                            descricao: art.nome,
+                            categoria: art.tipo === 'Produto' ? 'Produtos' : 'Servicos',
+                            taxa_iva: isRegimeIspc ? 0 : art.taxa_iva,
+                            valor_base: Number((art.preco_venda * qty).toFixed(2))
+                          });
+                        } else {
+                          setFormVenda({ ...formVenda, artigo_id: '' });
+                        }
+                      }}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl font-semibold"
+                    >
+                      <option value="">-- Descrição livre --</option>
+                      {artigos.map(a => (
+                        <option key={a.id} value={a.id}>{a.codigo} — {a.nome} ({a.preco_venda.toLocaleString('pt-MZ')} MT)</option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
 
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">Descrição do Serviço / Produto *</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="Ex: Licenciamento do software ERP e serviços de implementação"
-                    value={formVenda.descricao}
-                    onChange={(e) => setFormVenda({ ...formVenda, descricao: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-800"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                  <div className="sm:col-span-3">
+                    <label className="block font-bold text-slate-700 mb-1">Descrição do Serviço / Produto *</label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="Ex: Licenciamento do software ERP e serviços de implementação"
+                      value={formVenda.descricao}
+                      onChange={(e) => setFormVenda({ ...formVenda, descricao: e.target.value })}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Qtd.</label>
+                    <input
+                      type="number"
+                      min="1"
+                      step="1"
+                      value={formVenda.quantidade}
+                      onChange={(e) => {
+                        const qty = Math.max(1, parseFloat(e.target.value) || 1);
+                        const art = artigos.find(a => a.id === formVenda.artigo_id);
+                        setFormVenda({
+                          ...formVenda,
+                          quantidade: qty,
+                          valor_base: art ? Number((art.preco_venda * qty).toFixed(2)) : formVenda.valor_base
+                        });
+                      }}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl font-mono font-bold"
+                    />
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2743,19 +3711,20 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                       className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-800 font-semibold"
                     >
                       <option value={16}>16% (Geral Moçambique)</option>
-                      <option value={0}>0% (Isento / Isenção Artigo 9)</option>
+                      <option value={0}>0% (Isento / Regime ISPC)</option>
                     </select>
                   </div>
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Estado da Factura</label>
+                    <label className="block font-bold text-slate-700 mb-1">Estado do Documento</label>
                     <select
-                      value={formVenda.estado}
+                      value={formVenda.tipo_documento === 'PF' ? 'Pendente' : formVenda.estado}
+                      disabled={formVenda.tipo_documento === 'PF'}
                       onChange={(e) => setFormVenda({ ...formVenda, estado: e.target.value as VendaItem['estado'] })}
                       className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-800 font-semibold"
                     >
-                      <option value="Pendente">Facturado (Apenas Facturação / A Prazo)</option>
+                      <option value="Pendente">Facturado (A Prazo / Pendente)</option>
                       <option value="Cobrado" disabled={PAYMENTS_MODULE_LOCKED}>
-                        {PAYMENTS_MODULE_LOCKED ? 'Cobrado / Pago (Pagamentos Bloqueados)' : 'Cobrado (Lança no Caixa)'}
+                        {PAYMENTS_MODULE_LOCKED ? 'Cobrado (Pagamentos Bloqueados)' : 'Cobrado (Gera Recibo RC & Caixa)'}
                       </option>
                     </select>
                   </div>

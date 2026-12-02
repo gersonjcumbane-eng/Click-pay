@@ -137,14 +137,48 @@ export interface PaymentLog {
   txId?: string;
 }
 
+export type TipoDocumentoFiscal = 'FT' | 'FR' | 'VD' | 'NC' | 'PF';
+
+export interface TerceiroItem {
+  id: string;
+  codigo: string;
+  tipo: 'Cliente' | 'Fornecedor' | 'Ambos';
+  nome: string;
+  nuit: string;
+  email?: string;
+  telefone?: string;
+  endereco?: string;
+  provincia?: string;
+  condicao_pagamento?: 'Pronto' | '15 Dias' | '30 Dias';
+  limite_credito?: number;
+  observacoes?: string;
+}
+
+export interface ArtigoItem {
+  id: string;
+  codigo: string;
+  nome: string;
+  tipo: 'Produto' | 'Servico';
+  unidade: 'Un' | 'Kg' | 'L' | 'Hr' | 'Mes' | 'Cx';
+  preco_compra: number;
+  preco_venda: number;
+  stock_atual: number;
+  stock_minimo: number;
+  taxa_iva: number;
+  categoria_venda?: VendaItem['categoria'];
+  categoria_compra?: CompraItem['categoria'];
+  ativo?: boolean;
+}
+
 export interface CompraItem {
   id: string;
   fornecedor: string;
   nuit_fornecedor: string;
   numero_factura: string;
+  tipo_documento?: 'FT' | 'FR' | 'VD' | 'NC';
   data: string;
   descricao: string;
-  categoria: 'Insumos' | 'Equipamentos' | 'Servicos' | 'Renda' | 'Transporte' | 'Outros';
+  categoria: 'Mercadorias' | 'Insumos' | 'Equipamentos' | 'Servicos' | 'Renda' | 'Transporte' | 'Outros';
   valor_base: number;
   taxa_iva: number;
   valor_iva: number;
@@ -152,6 +186,11 @@ export interface CompraItem {
   estado: 'Pendente' | 'Pago' | 'Cancelado';
   metodo_pagamento: 'Caixa' | 'M-Pesa' | 'E-Mola' | 'Transferencia_Bancaria' | 'Outro';
   periodo: string;
+  terceiro_id?: string;
+  artigo_id?: string;
+  quantidade?: number;
+  recibo_numero?: string;
+  data_liquidacao?: string;
 }
 
 export interface VendaItem {
@@ -159,6 +198,7 @@ export interface VendaItem {
   cliente: string;
   nuit_cliente: string;
   numero_factura: string;
+  tipo_documento?: TipoDocumentoFiscal;
   data: string;
   descricao: string;
   categoria: 'Produtos' | 'Servicos' | 'Consultoria' | 'Assinatura' | 'Outros';
@@ -169,6 +209,11 @@ export interface VendaItem {
   estado: 'Pendente' | 'Cobrado' | 'Anulado';
   metodo_recebimento: 'Caixa' | 'M-Pesa' | 'E-Mola' | 'Transferencia_Bancaria' | 'Outro';
   periodo: string;
+  terceiro_id?: string;
+  artigo_id?: string;
+  quantidade?: number;
+  recibo_numero?: string;
+  data_liquidacao?: string;
 }
 
 export interface LivroCaixaItem {
@@ -194,6 +239,19 @@ export interface ApuramentoIVA {
   totalComprasBase: number;
   ivaDeductivelCompras: number;
   saldoIVA: number;
+  regimeFiscal?: string;
+  ispcEstimado?: number;
+}
+
+export interface ApuramentoISPC {
+  periodo: string;
+  trimestreLabel: string;
+  volumeNegociosBase: number;
+  volumeNegociosTotal: number;
+  taxaIspc: number;
+  impostoISPC: number;
+  modelo: 'Modelo 30';
+  enquadradoLimiteAnual: boolean;
 }
 
 // MÓDULO INTEGRADO CRM & VENDAS INTERFACES

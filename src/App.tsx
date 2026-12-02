@@ -79,6 +79,8 @@ import {
   empresaAtual, 
   configuracaoFiscal, 
   calcularFolhaSalario, 
+  getEmpFaltasInjustificadas,
+  syncFinancialStores,
   baseDadosClientes, 
   selecionarClienteEmpresa,
   resetDbTotal,
@@ -200,7 +202,8 @@ export default function App() {
   const { showSuccess, showError, showInfo } = useToast();
   const confirmAction = useConfirm();
   const [activeTab, setActiveTab] = useState<'dashboard' | 'crm' | 'employees' | 'simulator' | 'sissmo' | 'settings' | 'fintech' | 'contracts' | 'alerts' | 'clients' | 'financial' | 'brain' | 'credentials'>('dashboard');
-  const [financialSubTab, setFinancialSubTab] = useState<'caixa' | 'compras' | 'vendas' | 'iva' | 'relatorios' | 'conformidade' | 'plano_contas'>('conformidade');
+  const [financialSubTab, setFinancialSubTab] = useState<'caixa' | 'compras' | 'vendas' | 'iva' | 'cadastros' | 'relatorios' | 'conformidade' | 'plano_contas'>('conformidade');
+  const [financialRevision, setFinancialRevision] = useState<number>(0);
   const [mobileNavOpen, setMobileNavOpen] = useState<boolean>(false);
   const [supportModalOpen, setSupportModalOpen] = useState<boolean>(false);
   const [qrModalOpen, setQrModalOpen] = useState<boolean>(false);
@@ -445,23 +448,32 @@ export default function App() {
   const computeLocalSummary = (emps: Employee[]): PayrollSummary => {
     let totalCusto = 0;
     let totalLiquido = 0;
-    let totalEstado = 0;
+    let totalIrps = 0;
+    let totalInss = 0;
     emps.forEach(emp => {
-      const calc = calcularFolhaSalario(emp.salario_base, 0, emp.numero_dependentes);
-      totalCusto += emp.salario_base + calc.inssEmpresa;
+      const faltas = getEmpFaltasInjustificadas(emp);
+      const calc = calcularFolhaSalario(emp.salario_base, faltas, emp.numero_dependentes);
+      const brutoAjustado = Math.max(0, emp.salario_base - calc.descontoFaltas);
+      totalCusto += brutoAjustado + calc.inssEmpresa;
       totalLiquido += calc.salarioLiquido;
-      totalEstado += calc.irpsConstatado + calc.inssTrabalhador + calc.inssEmpresa;
+      totalIrps += calc.irpsConstatado;
+      totalInss += calc.inssTrabalhador + calc.inssEmpresa;
     });
+    const totalEstado = Math.round((totalIrps + totalInss) * 100) / 100;
     return {
       periodoAtual: selectedPeriod,
       kpis: {
-        custoEmpresaTotal: totalCusto,
-        totalPagoAosFuncionarios: totalLiquido,
+        custoEmpresaTotal: Math.round(totalCusto * 100) / 100,
+        totalPagoAosFuncionarios: Math.round(totalLiquido * 100) / 100,
         retencaoEstadoTotal: totalEstado
       },
       dadosParaGraficoPizza: {
         labels: ['Líquido Pago', 'IRPS Retido', 'INSS Total'],
-        valoresEmMeticais: [totalLiquido, totalEstado * 0.6, totalEstado * 0.4]
+        valoresEmMeticais: [
+          Math.round(totalLiquido * 100) / 100,
+          Math.round(totalIrps * 100) / 100,
+          Math.round(totalInss * 100) / 100
+        ]
       }
     };
   };
@@ -553,11 +565,16 @@ export default function App() {
         if (freshTok) setMemoryFirebaseToken(freshTok);
       }
       const authHeaders = getAuthHeaders();
-      const [empRes, configRes, summaryRes, logsRes] = await Promise.all([
+      const [empRes, configRes, summaryRes, logsRes, vendRes, compRes, cxRes, terRes, artRes] = await Promise.all([
         fetch('/api/employees', { headers: authHeaders }).catch(() => null),
         fetch('/api/config', { headers: authHeaders }).catch(() => null),
         fetch(`/api/dashboard/resumo-financeiro?periodo=${encodeURIComponent(selectedPeriod)}`, { headers: authHeaders }).catch(() => null),
-        fetch('/api/logs', { headers: authHeaders }).catch(() => null)
+        fetch('/api/logs', { headers: authHeaders }).catch(() => null),
+        fetch('/api/vendas?periodo=todos', { headers: authHeaders }).catch(() => null),
+        fetch('/api/compras?periodo=todos', { headers: authHeaders }).catch(() => null),
+        fetch('/api/caixa?periodo=todos', { headers: authHeaders }).catch(() => null),
+        fetch('/api/terceiros', { headers: authHeaders }).catch(() => null),
+        fetch('/api/artigos', { headers: authHeaders }).catch(() => null)
       ]);
 
       const currentTok = getAuthToken();
@@ -574,6 +591,15 @@ export default function App() {
         const configData = await configRes!.json();
         const summaryData = await summaryRes!.json();
         const logsData = await logsRes!.json();
+
+        const syncPayload: any = {};
+        if (isJson(vendRes)) syncPayload.vendas = await vendRes!.json();
+        if (isJson(compRes)) syncPayload.compras = await compRes!.json();
+        if (isJson(cxRes)) syncPayload.caixa = await cxRes!.json();
+        if (isJson(terRes)) syncPayload.terceiros = await terRes!.json();
+        if (isJson(artRes)) syncPayload.artigos = await artRes!.json();
+        syncFinancialStores(syncPayload);
+        setFinancialRevision(v => v + 1);
 
         setEmployees(employeesData);
         setCompany(configData.empresaAtual);
@@ -598,6 +624,33 @@ export default function App() {
       loadLocalFallbackData();
     } finally {
       setLoading(false);
+    }
+  };
+
+  const refreshFinancialSnapshot = async () => {
+    try {
+      const authHeaders = getAuthHeaders();
+      const [vendRes, compRes, cxRes, terRes, artRes] = await Promise.all([
+        fetch('/api/vendas?periodo=todos', { headers: authHeaders }).catch(() => null),
+        fetch('/api/compras?periodo=todos', { headers: authHeaders }).catch(() => null),
+        fetch('/api/caixa?periodo=todos', { headers: authHeaders }).catch(() => null),
+        fetch('/api/terceiros', { headers: authHeaders }).catch(() => null),
+        fetch('/api/artigos', { headers: authHeaders }).catch(() => null)
+      ]);
+      const isJson = (res: Response | null) => res && res.ok && (res.headers.get('content-type') || '').includes('application/json');
+      const syncPayload: any = {};
+      if (isJson(vendRes)) syncPayload.vendas = await vendRes!.json();
+      if (isJson(compRes)) syncPayload.compras = await compRes!.json();
+      if (isJson(cxRes)) syncPayload.caixa = await cxRes!.json();
+      if (isJson(terRes)) syncPayload.terceiros = await terRes!.json();
+      if (isJson(artRes)) syncPayload.artigos = await artRes!.json();
+      if (Object.keys(syncPayload).length > 0) {
+        syncFinancialStores(syncPayload);
+      }
+    } catch {
+      // mantém dados locais sincronizados
+    } finally {
+      setFinancialRevision(v => v + 1);
     }
   };
 
@@ -645,7 +698,7 @@ export default function App() {
         localStorage.setItem('paytek_sub_status', usuario?.subscription_status || 'ativo');
         localStorage.setItem('paytek_sub_plan', usuario?.subscription_plan || 'Bronze');
         localStorage.setItem('paytek_company_name', usuario?.nome_empresa || '');
-        localStorage.setItem('paytek_payments_locked', 'true');
+        localStorage.setItem('paytek_payments_locked', 'false');
         setUserRole(resolvedRole);
         setAuthenticated(true);
         setShowLogin(false);
@@ -1242,7 +1295,9 @@ export default function App() {
                     : financialSubTab === 'caixa'
                     ? 'Livro de Caixa & Bancos'
                     : financialSubTab === 'iva'
-                    ? 'Apuramento IVA (M/01)'
+                    ? 'Apuramento IVA / ISPC'
+                    : financialSubTab === 'cadastros'
+                    ? 'Cadastros MPME (Terceiros & Stocks)'
                     : financialSubTab === 'relatorios'
                     ? 'Relatórios ERP & DRE'
                     : financialSubTab === 'plano_contas'
@@ -1341,6 +1396,7 @@ export default function App() {
                       onReload={loadData}
                       onDeleteLog={handleDeleteLog}
                       selectedPeriod={selectedPeriod}
+                      financialRevision={financialRevision}
                       onResetCosts={handleResetCosts}
                       userRole={userRole}
                       onNavigateTab={(tab, subTab) => {
@@ -1515,6 +1571,7 @@ export default function App() {
                         company={company}
                         selectedPeriod={selectedPeriod}
                         initialSubTab={financialSubTab}
+                        onFinancialChange={refreshFinancialSnapshot}
                       />
                     )
                   )}

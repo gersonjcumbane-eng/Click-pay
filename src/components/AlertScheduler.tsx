@@ -419,19 +419,19 @@ export default function AlertScheduler({ company, onReloadMainMetrics }: AlertSc
                 <Calendar size={16} />
               </div>
               <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 text-[10px] font-extrabold uppercase rounded-md tracking-wide">
-                Fim do Mês
+                Último Dia Mês Seg.
               </span>
             </div>
             <div className="space-y-1">
-              <h4 className="text-xs font-bold text-slate-900">IVA (Valor Acrescentado)</h4>
+              <h4 className="text-xs font-bold text-slate-900">IVA (Modelo A) / ISPC (Mod. 30)</h4>
               <p className="text-[10.5px] text-slate-500 leading-relaxed">
-                Submissão da Declaração Periódica do <b>Modelo A</b> e guias de pagamento associadas relativas às transações tributáveis do mês anterior.
+                Submissão da Declaração Periódica do <b>IVA Modelo A</b> até ao último dia do mês seguinte (ou <b>Modelo 30 ISPC 3%</b> trimestral para MPMEs enquadradas).
               </p>
             </div>
             <div className="border-t border-emerald-100/50 pt-2 flex items-center justify-between text-[9.5px]">
               <span className="text-slate-400 font-semibold">Alerta automático:</span>
               <span className="text-emerald-700 font-extrabold flex items-center gap-1">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-600"></span> Últimos 5 dias
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-600"></span> Últimos 5 dias do mês
               </span>
             </div>
           </div>
@@ -550,7 +550,7 @@ export default function AlertScheduler({ company, onReloadMainMetrics }: AlertSc
                   </label>
 
                   <label className="flex items-center justify-between cursor-pointer group">
-                    <span className="text-xs font-medium text-slate-600 group-hover:text-slate-900">Declaração de IVA (Fim do Mês)</span>
+                    <span className="text-xs font-medium text-slate-600 group-hover:text-slate-900">Declaração IVA Modelo A / ISPC (Último dia)</span>
                     <input 
                       type="checkbox" 
                       checked={config.enviar_obrigacao_iva}

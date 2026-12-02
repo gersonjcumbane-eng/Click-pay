@@ -24,7 +24,7 @@ import {
   Calendar
 } from 'lucide-react';
 import { Employee, CompanyData } from '../types';
-import { calcularFolhaSalario } from '../db_tax';
+import { calcularFolhaSalario, getEmpFaltasInjustificadas } from '../db_tax';
 import {
   downloadOrFallbackCsv,
   downloadOrFallbackPdf,
@@ -74,7 +74,7 @@ export default function SISSMOExport({
   const isInssValid = (n: string | undefined) => {
     if (!n) return false;
     const clean = n.replace(/\D/g, '');
-    return clean.length >= 7;
+    return clean.length >= 5 && clean.length <= 12;
   };
 
   const handleDownloadSissmo = async () => {
@@ -150,10 +150,11 @@ export default function SISSMOExport({
   let contribuicaoPatronal = 0;
 
   employees.forEach(emp => {
-    const remuneracao = emp.salario_base;
+    const calc = calcularFolhaSalario(emp.salario_base, getEmpFaltasInjustificadas(emp), emp.numero_dependentes || 0);
+    const remuneracao = Math.max(0, calc.salarioBase - calc.descontoFaltas);
     totalRemuneracoes += remuneracao;
-    contribuicaoTrabalhadores += Number((remuneracao * 0.03).toFixed(2));
-    contribuicaoPatronal += Number((remuneracao * 0.04).toFixed(2));
+    contribuicaoTrabalhadores += calc.inssTrabalhador;
+    contribuicaoPatronal += calc.inssEmpresa;
   });
 
   totalRemuneracoes = Number(totalRemuneracoes.toFixed(2));
@@ -192,10 +193,10 @@ export default function SISSMOExport({
   const referenciaSISSMO = `90244 ${hashNuit.substring(0,4)} ${hashPeriodo.substring(0,4)} 8892`;
   const referenciaIRPS = `80133 ${hashNuit.substring(0,4)} ${hashPeriodo.substring(0,4)} 4511`;
 
-  // IRPS Calculations
+  // IRPS Calculations (com dedução real de faltas injustificadas)
   let totalIrpsRetido = 0;
   employees.forEach(emp => {
-    const calc = calcularFolhaSalario(emp.salario_base, 0, emp.numero_dependentes);
+    const calc = calcularFolhaSalario(emp.salario_base, getEmpFaltasInjustificadas(emp), emp.numero_dependentes || 0);
     totalIrpsRetido += calc.irpsConstatado;
   });
   totalIrpsRetido = Number(totalIrpsRetido.toFixed(2));
@@ -725,7 +726,7 @@ export default function SISSMOExport({
                   </div>
                   <div>
                     <span className="text-amber-800/70 font-semibold block text-[10px] uppercase">Endereço Fiscal</span>
-                    <span className="font-semibold text-slate-700">Av. 24 de Julho, Maputo</span>
+                    <span className="font-semibold text-slate-700">{company.endereco || 'Moçambique'}</span>
                   </div>
                 </div>
 

@@ -60,18 +60,29 @@ export const ComplianceAssist: React.FC<ComplianceAssistProps> = ({
   const [showAiReportModal, setShowAiReportModal] = useState<boolean>(false);
   const [copiedReport, setCopiedReport] = useState<boolean>(false);
 
-  // 1. AUDIT CHECKS AUTOMÁTICOS PARA LEIGOS
-  const totalVendasComIVA = vendas.filter(v => (v.estado as string) !== 'Cancelado').reduce((a, b) => a + b.total_com_iva, 0);
-  const totalComprasComIVA = compras.filter(c => (c.estado as string) !== 'Cancelado').reduce((a, b) => a + b.total_com_iva, 0);
-  const totalIvaLiquidado = vendas.filter(v => (v.estado as string) !== 'Cancelado').reduce((a, b) => a + b.valor_iva, 0);
-  const totalIvaDedutivel = compras.filter(c => (c.estado as string) !== 'Cancelado').reduce((a, b) => a + b.valor_iva, 0);
+  const activeVendas = vendas.filter(v => v.estado !== 'Anulado' && (v.estado as string) !== 'Cancelado' && v.tipo_documento !== 'PF');
+  const activeCompras = compras.filter(c => c.estado !== 'Cancelado');
+  const multV = (v: VendaItem) => (v.tipo_documento === 'NC' ? -1 : 1);
+  const multC = (c: CompraItem) => (c.tipo_documento === 'NC' ? -1 : 1);
 
-  // Verificação de NUITs inválidos
-  const comprasSemNuit = compras.filter(c => !c.nuit_fornecedor || c.nuit_fornecedor.length !== 9);
-  const vendasSemNuit = vendas.filter(v => !v.nuit_cliente || v.nuit_cliente.length !== 9);
+  const regimeStr = `${company?.regime_fiscal_pme || ''} ${company?.regime_iva || ''}`.toLowerCase();
+  const isRegimeISPC = regimeStr.includes('ispc');
+  const isRegimeIsento = regimeStr.includes('isento') || regimeStr.includes('simplificado');
+
+  // 1. AUDIT CHECKS AUTOMÁTICOS PARA MPMEs
+  const totalVendasBase = activeVendas.reduce((a, b) => a + b.valor_base * multV(b), 0);
+  const totalVendasComIVA = activeVendas.reduce((a, b) => a + b.total_com_iva * multV(b), 0);
+  const totalComprasComIVA = activeCompras.reduce((a, b) => a + b.total_com_iva * multC(b), 0);
+  const totalIvaLiquidado = activeVendas.reduce((a, b) => a + b.valor_iva * multV(b), 0);
+  const totalIvaDedutivel = activeCompras.reduce((a, b) => a + b.valor_iva * multC(b), 0);
+  const ispcApurado = isRegimeISPC ? Number((Math.max(0, totalVendasBase) * 0.03).toFixed(2)) : 0;
+
+  // Verificação de NUITs inválidos (excluindo vendas simples VD ou consumidor final se aplicável, mas alertando quando em falta em FT)
+  const comprasSemNuit = activeCompras.filter(c => !c.nuit_fornecedor || c.nuit_fornecedor.replace(/\D/g, '').length !== 9);
+  const vendasSemNuit = activeVendas.filter(v => v.tipo_documento !== 'VD' && (!v.nuit_cliente || v.nuit_cliente.replace(/\D/g, '').length !== 9));
 
   // Verificação de pagamentos em dinheiro acima de 250k MT (Limite legal de prevenção)
-  const pagamentosDinheiroAltos = compras.filter(c => c.metodo_pagamento === 'Caixa' && c.total_com_iva > 250000);
+  const pagamentosDinheiroAltos = activeCompras.filter(c => c.metodo_pagamento === 'Caixa' && c.total_com_iva > 250000);
 
   // Score de Conformidade (0 a 100%)
   let complianceScore = 100;
@@ -82,54 +93,64 @@ export const ComplianceAssist: React.FC<ComplianceAssistProps> = ({
   // Dicionário "Linguagem Prática para Não-Contabilistas"
   const dicionarioContabil = [
     {
-      termoLeigo: 'Quando faço uma Venda de Serviços com IVA',
-      oQueOSistemaFaz: 'Lança a Receita no Código 7.1.1 (Vendas), regista o IVA a Entregar ao Estado no Código 4.4.3.1 (IVA Liquidado) e atualiza a Conta do Cliente (4.1.1).',
-      impactoFiscal: 'O IVA de 16% cobrado do cliente é reservado para a Autoridade Tributária (AT).'
+      termoLeigo: 'Quando faço uma Venda de Serviços ou Mercadorias',
+      oQueOSistemaFaz: isRegimeISPC
+        ? 'Lança o Proveito em 7.1.1 / 7.2 sem IVA liquidado (regime ISPC 3%) e atualiza a Conta Corrente do Cliente (4.1.1).'
+        : 'Lança a Receita no Código 7.1.1 / 7.2, regista o IVA a Entregar ao Estado no Código 4.4.3.3 (IVA Liquidado) e atualiza a Conta do Cliente (4.1.1).',
+      impactoFiscal: isRegimeISPC
+        ? 'No ISPC paga apenas 3% sobre o volume de negócios trimestral (Modelo 30).'
+        : 'O IVA de 16% cobrado ao cliente é reservado para entrega na Declaração Periódica (Modelo A).'
     },
     {
-      termoLeigo: 'Quando compro materiais ou pago renda da empresa',
-      oQueOSistemaFaz: 'Lança o Custo no Código 6.2 (Fornecimentos e Serviços de Terceiros) e regista o IVA a Recuperar no Código 4.4.3.2 (IVA Dedutível).',
-      impactoFiscal: 'Permite abater o IVA pago nas compras contra o IVA cobrado nas vendas, reduzindo a fatura fiscal da empresa.'
+      termoLeigo: 'Quando compro mercadorias, equipamentos ou pago renda',
+      oQueOSistemaFaz: 'Classifica Mercadorias em 6.1.1, FST/Rendas em 6.3, Equipamentos em 3.2.2 e regista o IVA Dedutível (4.4.3.2) quando elegível.',
+      impactoFiscal: 'Abate o IVA suportado nas compras contra o IVA cobrado nas vendas (Regime Geral) e documenta custos dedutíveis.'
     },
     {
       termoLeigo: 'Quando processo a Folha de Salários dos Trabalhadores',
-      oQueOSistemaFaz: 'Lança os Gastos com Pessoal (Código 6.1), retém o IRPS dos trabalhadores (Código 4.4.1) e calcula a contribuição do INSS 4% + 3% (Código 4.4.2).',
-      impactoFiscal: 'Garante 100% de conformidade com a Lei do Trabalho e o Regulamento do INSS de Moçambique.'
+      oQueOSistemaFaz: 'Lança os Gastos com Pessoal (Código 6.2.2 e 6.2.3), retém o IRPS (4.4.2.1 — Guia M/19) e apura o INSS 4% + 3% (4.4.9.1 — SISSMO).',
+      impactoFiscal: 'Garante 100% de conformidade com a Lei do Trabalho nº 13/2023, Lei 11/2025 do IRPS e Regulamento do INSS.'
     },
     {
       termoLeigo: 'Quando pago retenção na fonte sobre serviços de terceiros (10% / 20%)',
-      oQueOSistemaFaz: 'Lança a retenção como Imposto Retido por Entregar (Código 4.4.1 / 4.4.6) para guia M/06.',
-      impactoFiscal: 'Evita multas pesadas da Autoridade Tributária por não retenção de impostos sobre rendimentos.'
+      oQueOSistemaFaz: 'Lança a retenção como Imposto Retido por Entregar (Código 4.4.2.1 / 4.4.1) para submissão na Guia M/06.',
+      impactoFiscal: 'Evita coimas da Autoridade Tributária por falta de retenção sobre rendimentos de prestação de serviços.'
     }
   ];
 
   // Prazos Oficiais da AT & INSS para Moçambique
   const calendarioFiscal = [
     {
-      imposto: 'INSS - Segurança Social',
-      prazo: 'Dia 10 do mês seguinte',
-      descricao: 'Declaração e pagamento da contribuição nominal dos trabalhadores (3% Trabalhador + 4% Entidade Empregadora).',
+      imposto: 'INSS — Segurança Social',
+      prazo: 'Até dia 10 do mês seguinte',
+      descricao: 'Submissão nominal no SISSMO e pagamento de contribuições (3% Trabalhador + 4% Entidade Patronal).',
       modelo: 'Guia SISSMO / M/01 INSS',
-      status: 'Pendente'
+      status: 'Mensal'
     },
     {
-      imposto: 'IRPS & IRPC Retido na Fonte',
-      prazo: 'Dia 20 do mês seguinte',
-      descricao: 'Entrega do IRPS retido na folha de salários e retenções sobre serviços adquiridos a terceiros.',
-      modelo: 'Guia M/06 AT',
-      status: 'Pendente'
+      imposto: 'IRPS Trabalho Dependente',
+      prazo: 'Até dia 20 do mês seguinte',
+      descricao: 'Entrega do IRPS retido na fonte sobre salários dos colaboradores e retenções de terceiros (M/06).',
+      modelo: 'Guia M/19 (e M/06)',
+      status: 'Mensal'
     },
-    {
-      imposto: 'IVA - Declaração Periódica',
-      prazo: 'Último dia do mês seguinte (30/31)',
-      descricao: 'Entrega da Declaração Periódica de IVA com mapa de anexos de clientes e fornecedores.',
-      modelo: 'Modelo M/10 AT',
-      status: 'Pendente'
+    isRegimeISPC ? {
+      imposto: 'ISPC — Regime Simplificado MPME (3%)',
+      prazo: 'Trimestral (Abr, Jul, Out, Jan)',
+      descricao: 'Pagamento de 3% sobre o volume de negócios do trimestre para pequenas empresas até 2.500.000 MT/ano.',
+      modelo: 'Modelo 30 AT',
+      status: 'Trimestral'
+    } : {
+      imposto: 'IVA — Declaração Periódica',
+      prazo: 'Até último dia do mês seguinte (30/31)',
+      descricao: 'Entrega da Declaração Periódica de IVA com mapas de compras e vendas (ou isenção Art. 9º CIVA).',
+      modelo: 'Modelo A (CIVA)',
+      status: isRegimeIsento ? 'Isento' : 'Mensal'
     },
     {
       imposto: 'Modelo M/22 & M/20 (Anual)',
-      prazo: 'Até 31 de Março',
-      descricao: 'Declaração Anual de Rendimentos de IRPC e Demonstrações Financeiras PGC-NIRF auditadas.',
+      prazo: 'Até 31 de Março (IRPC) / Maio (M/20)',
+      descricao: 'Declaração Anual de Rendimentos e Demonstrações Financeiras PGC-NIRF do exercício.',
       modelo: 'Modelo M/22 & M/20',
       status: 'Anual'
     }
@@ -365,16 +386,32 @@ export const ComplianceAssist: React.FC<ComplianceAssistProps> = ({
                 <div className="flex items-start gap-3">
                   <Sparkles size={18} className="text-blue-900 shrink-0 mt-0.5" />
                   <div>
-                    <h4 className="text-xs font-black text-slate-900">Apuramento Automático do IVA (Modelo M/10)</h4>
+                    <h4 className="text-xs font-black text-slate-900">
+                      {isRegimeISPC
+                        ? 'Apuramento Simplificado ISPC (Modelo 30 — 3%)'
+                        : isRegimeIsento
+                        ? 'Regime Isento de IVA (Art. 9º CIVA)'
+                        : 'Apuramento Automático do IVA (Modelo A)'}
+                    </h4>
                     <p className="text-[11px] text-slate-600 leading-relaxed mt-0.5">
-                      IVA Liquidado (Vendas): <b>{totalIvaLiquidado.toLocaleString('pt-MZ')} MT</b> | IVA Dedutível (Compras): <b>{totalIvaDedutivel.toLocaleString('pt-MZ')} MT</b>.
-                      {totalIvaLiquidado > totalIvaDedutivel
-                        ? ` Imposto a entregar ao Estado: ${(totalIvaLiquidado - totalIvaDedutivel).toLocaleString('pt-MZ')} MT.`
-                        : ` Crédito do IVA a favor da empresa: ${(totalIvaDedutivel - totalIvaLiquidado).toLocaleString('pt-MZ')} MT.`}
+                      {isRegimeISPC ? (
+                        <>
+                          Volume de Negócios Base: <b>{totalVendasBase.toLocaleString('pt-MZ')} MT</b> | Taxa ISPC: <b>3%</b> | Imposto Estimado: <b>{ispcApurado.toLocaleString('pt-MZ')} MT</b> (Modelo 30 Trimestral).
+                        </>
+                      ) : (
+                        <>
+                          IVA Liquidado (Vendas): <b>{totalIvaLiquidado.toLocaleString('pt-MZ')} MT</b> | IVA Dedutível (Compras): <b>{totalIvaDedutivel.toLocaleString('pt-MZ')} MT</b>.
+                          {totalIvaLiquidado >= totalIvaDedutivel
+                            ? ` Imposto a entregar ao Estado: ${(totalIvaLiquidado - totalIvaDedutivel).toLocaleString('pt-MZ')} MT.`
+                            : ` Crédito do IVA a favor da empresa: ${(totalIvaDedutivel - totalIvaLiquidado).toLocaleString('pt-MZ')} MT.`}
+                        </>
+                      )}
                     </p>
                   </div>
                 </div>
-                <span className="text-[10px] bg-blue-100 text-blue-900 font-black px-2 py-0.5 rounded uppercase">Pronto para M/10</span>
+                <span className="text-[10px] bg-blue-100 text-blue-900 font-black px-2 py-0.5 rounded uppercase">
+                  {isRegimeISPC ? 'Modelo 30' : isRegimeIsento ? 'Isento Art. 9º' : 'Modelo A'}
+                </span>
               </div>
             </div>
           </div>
@@ -645,7 +682,7 @@ export const ComplianceAssist: React.FC<ComplianceAssistProps> = ({
                 <div className="py-16 text-center space-y-6 max-w-md mx-auto">
                   <div className="relative w-20 h-20 mx-auto">
                     <div className="absolute inset-0 rounded-full border-4 border-emerald-200 border-t-emerald-600 animate-spin"></div>
-                    <div className="absolute inset-2 rounded-full border-4 border-blue-200 border-b-blue-600 animate-spin" style={{ animationDirection: 'reverse', animationDuration: '1.5s' }}></div>
+                    <div className="absolute inset-2 rounded-full border-4 border-blue-200 border-b-blue-600 animate-spin"></div>
                     <div className="absolute inset-0 flex items-center justify-center text-emerald-600">
                       <Bot size={28} className="animate-bounce" />
                     </div>

@@ -2226,7 +2226,11 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
                 <button
                   type="button"
                   onClick={() => {
-                    const docNumber = `${documentType === 'fatura' ? 'FT' : 'RC'}-OUT-2026-06/${selectedInvoiceClient.nuit.substring(5)}`;
+                    const now = new Date();
+                    const dd = (d: Date) => `${String(d.getDate()).padStart(2, '0')}-${String(d.getMonth() + 1).padStart(2, '0')}-${d.getFullYear()}`;
+                    const due = new Date(now.getTime() + 12 * 24 * 60 * 60 * 1000);
+                    const ym = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+                    const docNumber = `${documentType === 'fatura' ? 'FT' : 'RC'}-OUT-${ym}/${selectedInvoiceClient.nuit.substring(5)}`;
                     const isExempt = selectedInvoiceClient.regime_iva === 'Isento';
                     const subtotalVal = selectedInvoiceClient.billingFeeMzn;
                     const ivaVal = isExempt ? 0 : subtotalVal * 0.16;
@@ -2234,8 +2238,8 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
                     const blob = generateA4CommercialDocPdfBlob({
                       titulo: documentType === 'fatura' ? 'FACTURA PROFORMA' : 'RECIBO DE LIQUIDAÇÃO',
                       numeroDocumento: docNumber,
-                      dataEmissao: '28-06-2026',
-                      dataVencimento: documentType === 'fatura' ? '10-07-2026' : undefined,
+                      dataEmissao: dd(now),
+                      dataVencimento: documentType === 'fatura' ? dd(due) : undefined,
                       empresa: {
                         nome: 'ClickPay Moçambique, Lda',
                         nuit: '402302399',
@@ -2318,7 +2322,14 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
 
           {selectedInvoiceClient ? (
             (() => {
-              const docNumber = `${documentType === 'fatura' ? 'FT' : 'RC'}-OUT-2026-06/${selectedInvoiceClient.nuit.substring(5)}`;
+              const now = new Date();
+              const dd = (d: Date) => `${String(d.getDate()).padStart(2, '0')}-${String(d.getMonth() + 1).padStart(2, '0')}-${d.getFullYear()}`;
+              const due = new Date(now.getTime() + 12 * 24 * 60 * 60 * 1000);
+              const ym = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+              const emissionDateStr = dd(now);
+              const dueDateStr = dd(due);
+              const refFtNumber = `FT-OUT-${ym}/${selectedInvoiceClient.nuit.substring(5)}`;
+              const docNumber = `${documentType === 'fatura' ? 'FT' : 'RC'}-OUT-${ym}/${selectedInvoiceClient.nuit.substring(5)}`;
               const isExempt = selectedInvoiceClient.regime_iva === 'Isento';
               const subtotalVal = selectedInvoiceClient.billingFeeMzn;
               const ivaVal = isExempt ? 0 : subtotalVal * 0.16;
@@ -2363,17 +2374,17 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
                           </div>
                           <div className="p-1.5">
                             <span className="text-[8px] text-slate-500 block uppercase font-semibold">Data Emissão</span>
-                            <span className="font-mono tabular-nums font-semibold text-slate-950">28-06-2026</span>
+                            <span className="font-mono tabular-nums font-semibold text-slate-950">{emissionDateStr}</span>
                           </div>
                           {documentType === 'fatura' ? (
                             <div className="p-1.5">
                               <span className="text-[8px] text-slate-500 block uppercase font-semibold">Vencimento</span>
-                              <span className="font-mono tabular-nums font-semibold text-rose-700">10-07-2026</span>
+                              <span className="font-mono tabular-nums font-semibold text-rose-700">{dueDateStr}</span>
                             </div>
                           ) : (
                             <div className="p-1.5">
                               <span className="text-[8px] text-slate-500 block uppercase font-semibold">Ref. Fatura</span>
-                              <span className="font-mono tabular-nums font-semibold text-slate-950">FT-OUT-2026-06/{selectedInvoiceClient.nuit.substring(5)}</span>
+                              <span className="font-mono tabular-nums font-semibold text-slate-950">{refFtNumber}</span>
                             </div>
                           )}
                           <div className="p-1.5">
@@ -2491,12 +2502,12 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
                             </thead>
                             <tbody className="divide-y divide-slate-200 text-slate-800 bg-white">
                               <tr className="divide-x divide-slate-200">
-                                <td className="p-2 font-mono tabular-nums font-bold text-slate-950">FT-OUT-2026-06/{selectedInvoiceClient.nuit.substring(5)}</td>
+                                <td className="p-2 font-mono tabular-nums font-bold text-slate-950">{refFtNumber}</td>
                                 <td className="p-2">
                                   <span className="font-semibold text-slate-950 block uppercase text-[9.5px]">Liquidação de Honorários Mensais</span>
                                   <span className="text-[8.5px] text-slate-500 block mt-0.5">Processamento mensal SaaS ClickPay ERP</span>
                                 </td>
-                                <td className="p-2 text-center font-mono tabular-nums font-semibold">28-06-2026</td>
+                                <td className="p-2 text-center font-mono tabular-nums font-semibold">{emissionDateStr}</td>
                                 <td className="p-2 text-right font-mono tabular-nums">{totalComIva.toFixed(2)}</td>
                                 <td className="p-2 text-right font-mono tabular-nums font-bold text-emerald-800">{totalComIva.toFixed(2)}</td>
                               </tr>

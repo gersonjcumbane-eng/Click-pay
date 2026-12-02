@@ -840,16 +840,16 @@ export default function CorporateSettings({
             </div>
             {/* Logo da Empresa */}
             <div className="space-y-2">
-              <label style={{ display: 'block', marginBottom: '8px', fontWeight: 600, fontSize: '13px', color: '#374151' }}>
+              <label className="block mb-2 font-semibold text-[13px] text-slate-700">
                 Logótipo Próprio da Empresa (Aplicado nos Recibos e Documentos)
               </label>
-              <div className="upload-container" style={{ display: 'flex', alignItems: 'center', gap: '20px', marginBottom: '25px' }}>
-                <div className="avatar-preview" style={{ width: '80px', height: '80px', border: '1px solid #cbd5e1', borderRadius: '8px', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'white', overflow: 'hidden' }}>
+              <div className="flex items-center gap-5 mb-6">
+                <div className="w-20 h-20 border border-slate-300 rounded-lg flex items-center justify-center bg-white overflow-hidden shrink-0">
                   {isRenderableLogoUrl(logo) ? (
                     <img
                       src={logo}
                       alt={nome || 'Logótipo da Empresa'}
-                      style={{ width: '70px', height: 'auto', maxHeight: '70px', objectFit: 'contain' }}
+                      className="w-[70px] h-auto max-h-[70px] object-contain"
                       referrerPolicy="no-referrer"
                     />
                   ) : (
@@ -871,10 +871,9 @@ export default function CorporateSettings({
                     <button
                       type="button"
                       onClick={handleLogoUploadClick}
-                      className="btn-upload"
-                      style={{ background: 'white', border: '1px solid #d1d5db', padding: '8px 16px', borderRadius: '6px', fontSize: '13px', fontWeight: '600', cursor: 'pointer' }}
+                      className="bg-white hover:bg-slate-50 border border-slate-300 px-4 py-2 rounded-md text-[13px] font-semibold text-slate-800 cursor-pointer transition-colors"
                     >
-                      ⬆ Carregar / Alterar Logótipo
+                      Carregar / Alterar Logótipo
                     </button>
                     {logo && (
                       <button
@@ -886,7 +885,7 @@ export default function CorporateSettings({
                       </button>
                     )}
                   </div>
-                  <div className="upload-info" style={{ fontSize: '11px', color: '#6b7280', marginTop: '4px' }}>
+                  <div className="text-[11px] text-slate-500 mt-1">
                     PNG ou JPG (máx. 2MB). Este logótipo aparecerá em todos os recibos, guias e PDFs desta empresa.
                   </div>
                 </div>
@@ -930,8 +929,15 @@ export default function CorporateSettings({
                   <option value="">Seleccione</option>
                   <option value="Maputo Cidade">Maputo Cidade</option>
                   <option value="Maputo Província">Maputo Província</option>
+                  <option value="Gaza">Gaza</option>
+                  <option value="Inhambane">Inhambane</option>
                   <option value="Sofala">Sofala</option>
+                  <option value="Manica">Manica</option>
+                  <option value="Tete">Tete</option>
+                  <option value="Zambézia">Zambézia</option>
                   <option value="Nampula">Nampula</option>
+                  <option value="Niassa">Niassa</option>
+                  <option value="Cabo Delgado">Cabo Delgado</option>
                 </select>
               </div>
 
@@ -1334,7 +1340,7 @@ export default function CorporateSettings({
           <div className="bg-slate-900 text-white p-5 rounded-2xl shadow-sm space-y-3.5">
             <h4 className="font-bold text-[10px] text-amber-400 uppercase tracking-widest font-mono">Nota de Auditoria Fiscal</h4>
             <p className="text-[10px] text-slate-300 leading-relaxed font-sans">
-              Em Moçambique, a declaração de remunerações (INSS) deve ser submetida até ao dia 10 de cada mês através do portal SISSMO, e o pagamento do IRPS por guias de modelo 39 até ao dia 20. Garanta que os dados NUIT e Nuel estão em perfeita concordância legal para evitar coimas fiscais da Autoridade Tributária.
+              Em Moçambique, a declaração de remunerações (INSS) deve ser submetida até ao dia 10 de cada mês através do portal SISSMO, e a entrega do IRPS retido na fonte através da Guia Modelo M/19 até ao dia 20. Para o IVA (Modelo A) o prazo é até ao último dia do mês seguinte, e no ISPC (Modelo 30) o apuramento de 3% é trimestral. Garanta que os dados de NUIT e NUEL estão em conformidade legal para evitar coimas fiscais da Autoridade Tributária.
             </p>
           </div>
 
