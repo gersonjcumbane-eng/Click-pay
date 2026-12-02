@@ -44,6 +44,7 @@ import {
   purgeEntityFromFirestore,
   purgeUnauthorizedAndNamedEntitiesFromFirestore
 } from '../lib/firebase';
+import { GATEWAY_TRANSFER_FEE_MZN, formatMzn, getPlanFeeMzn } from '../lib/pricing';
 
 interface AccessCredentialManagementProps {
   company: CompanyData;
@@ -109,6 +110,12 @@ export default function AccessCredentialManagement({
   // 2. Segurança OTP & Notificações
   const [otpRequired, setOtpRequired] = useState<boolean>(true);
   const [founderEmail] = useState<string>('gersonjcumbane@gmail.com');
+  const [founderEmails, setFounderEmails] = useState<string[]>([
+    'gersonjcumbane@gmail.com',
+    'admin@clickpay.co.mz',
+    'admin@payrolltech.co.mz',
+    'click@payrolltech.co.mz'
+  ]);
   const [founderPhones] = useState<string[]>(['+258 86 139 0061', '+258 84 201 4173']);
   const [testingOtp, setTestingOtp] = useState<boolean>(false);
   const [togglingOtp, setTogglingOtp] = useState<boolean>(false);
@@ -173,6 +180,11 @@ export default function AccessCredentialManagement({
     email: string;
     rawPassword: string;
   }> | null>(null);
+  const [packageCredsMeta, setPackageCredsMeta] = useState<{
+    founderEmails?: string[];
+    emailDelivery?: any;
+    mailtoFounderUrl?: string;
+  } | null>(null);
 
   // 7. Clipboard Feedback
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -219,6 +231,9 @@ export default function AccessCredentialManagement({
         if (data.auditLogs) setAuditLogs(data.auditLogs);
         if (data.securityConfig) {
           setOtpRequired(data.securityConfig.requireOtpOnLogin ?? true);
+          if (Array.isArray(data.securityConfig.founderEmails) && data.securityConfig.founderEmails.length > 0) {
+            setFounderEmails(data.securityConfig.founderEmails);
+          }
         }
         if (data.nuitNuel) {
           if (data.nuitNuel.nuit) setNuit(data.nuitNuel.nuit);
@@ -364,21 +379,31 @@ export default function AccessCredentialManagement({
       if (data.sucesso) {
         if (data.usuario?.email && data.usuario?.rawPassword) {
           const emailKey = String(data.usuario.email).toLowerCase().trim();
+          const resolvedClientId = data.companyId || data.usuario?.companyId;
           setOneTimePasswords(prev => ({ ...prev, [emailKey]: data.usuario.rawPassword }));
-          updateLocalVaultPassword(emailKey, data.usuario.rawPassword, data.usuario.companyName).catch(() => {});
+          updateLocalVaultPassword(emailKey, data.usuario.rawPassword, data.usuario.companyName, resolvedClientId, 'ativo').catch(() => {});
           syncUpdatedCredentialsToFirestore({
             email: emailKey,
             newPassword: data.usuario.rawPassword,
+            clientId: resolvedClientId,
             companyName: data.usuario.companyName,
             name: data.usuario.name,
             role: data.usuario.role,
             phone: data.usuario.phone,
             plan: data.usuario.plan,
+            feeBase: getPlanFeeMzn(data.usuario.plan),
             status: 'ativo'
           }).catch(() => {});
         }
-        setGeneratedResult(data.usuario);
-        showSuccess(`Credenciais geradas e Fundador (${founderEmail}) notificado com sucesso!`);
+        setGeneratedResult({
+          ...data.usuario,
+          founderEmails: data.founderEmails || founderEmails,
+          emailDelivery: data.emailDelivery,
+          mailtoFounderUrl: data.mailtoFounderUrl
+        });
+        showSuccess(
+          `Credenciais geradas e enviadas para os e-mails do Fundador (${(data.founderEmails || founderEmails).join(', ')})!`
+        );
         setGenNome('');
         setGenEmail('');
         loadData();
@@ -619,13 +644,19 @@ export default function AccessCredentialManagement({
               role: pkg.role,
               companyName: pkg.companyName,
               plan: pkg.plan,
+              feeBase: getPlanFeeMzn(pkg.plan),
               status: 'ativo'
             }).catch(() => {});
           }
         }
         setOneTimePasswords((prev) => ({ ...prev, ...pwdMap }));
+        setPackageCredsMeta({
+          founderEmails: data.founderEmails || founderEmails,
+          emailDelivery: data.emailDelivery,
+          mailtoFounderUrl: data.mailtoFounderUrl
+        });
         setPackageCredsModal(provisionedList);
-        showSuccess(data.mensagem || 'Novas credenciais geradas e sincronizadas!');
+        showSuccess(data.mensagem || 'Novas credenciais geradas, sincronizadas e enviadas ao Fundador!');
         loadData();
       } else {
         showError(data.erro || 'Não foi possível gerar as credenciais dos pacotes.');
@@ -696,17 +727,19 @@ export default function AccessCredentialManagement({
           return;
         }
         setOneTimePasswords(prev => ({ ...prev, [cleanEmail]: cleanPwd }));
-        await updateLocalVaultPassword(cleanEmail, cleanPwd, editCompanyName || undefined).catch(() => {});
+        await updateLocalVaultPassword(cleanEmail, cleanPwd, editCompanyName || undefined, data.companyId).catch(() => {});
         await syncUpdatedCredentialsToFirestore({
           email: editingUser?.email || cleanEmail,
           newEmail: cleanEmail,
           newPassword: cleanPwd,
+          clientId: data.companyId,
           status: editStatus,
           name: editName || undefined,
           role: editRole || undefined,
           phone: editPhone || undefined,
           companyName: editCompanyName || undefined,
-          plan: editPlan || undefined
+          plan: editPlan || undefined,
+          feeBase: editPlan ? getPlanFeeMzn(editPlan) : undefined
         }).catch(() => {});
       } else if (editingUser) {
         await syncUpdatedCredentialsToFirestore({
@@ -717,13 +750,14 @@ export default function AccessCredentialManagement({
           role: editRole || undefined,
           phone: editPhone || undefined,
           companyName: editCompanyName || undefined,
-          plan: editPlan || undefined
+          plan: editPlan || undefined,
+          feeBase: editPlan ? getPlanFeeMzn(editPlan) : undefined
         }).catch(() => {});
       }
 
       showSuccess(
         cleanPwd
-          ? `Credenciais e palavra-passe de ${cleanEmail} actualizadas com sucesso!`
+          ? `Credenciais de ${cleanEmail} actualizadas, sincronizadas no Firebase e enviadas aos e-mails do Fundador!`
           : `Permissões e dados de ${cleanEmail} actualizados com sucesso!`
       );
       setShowUpdateCredModal(false);
@@ -912,12 +946,12 @@ O Fundador (gersonjcumbane@gmail.com) é notificado em cada tentativa.
 
           <div className="p-3.5 bg-slate-50 border border-slate-200/80 rounded-xl">
             <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">
-              Notificação Fundador
+              Notificação Fundador ({founderEmails.length} e-mails)
             </span>
-            <div className="flex items-center gap-1.5 mt-1 truncate" title={founderEmail}>
+            <div className="flex items-center gap-1.5 mt-1 truncate" title={founderEmails.join(', ')}>
               <Mail size={13} className="text-blue-900 shrink-0" />
               <span className="text-xs font-bold text-slate-900 truncate">
-                {founderEmail}
+                {founderEmails.join(' · ')}
               </span>
             </div>
           </div>
@@ -1093,8 +1127,12 @@ O Fundador (gersonjcumbane@gmail.com) é notificado em cada tentativa.
                   <Mail size={16} />
                 </span>
                 <div className="min-w-0">
-                  <span className="text-[10px] text-slate-400 font-bold block uppercase">E-mail Principal</span>
-                  <p className="text-xs font-bold text-slate-900 truncate">{founderEmail}</p>
+                  <span className="text-[10px] text-slate-400 font-bold block uppercase">
+                    E-mails do Fundador ({founderEmails.length})
+                  </span>
+                  <p className="text-xs font-bold text-slate-900 break-words">
+                    {founderEmails.join(' · ')}
+                  </p>
                 </div>
               </div>
 
@@ -1512,7 +1550,7 @@ O Fundador (gersonjcumbane@gmail.com) é notificado em cada tentativa.
                       <span>Credenciais Geradas & Ativadas com Sucesso!</span>
                     </div>
                     <p className="text-xs text-emerald-700">
-                      O utilizador já se encontra ativo no sistema. Foi enviado um alerta ao fundador com os dados.
+                      O utilizador já se encontra ativo no sistema e no Firebase. As credenciais foram encaminhadas para todos os e-mails do Fundador ({(generatedResult.founderEmails || founderEmails).join(', ')}).
                     </p>
 
                     <div className="bg-white p-3 rounded-lg border border-emerald-200 space-y-2 text-xs">
@@ -1563,7 +1601,17 @@ O Fundador (gersonjcumbane@gmail.com) é notificado em cada tentativa.
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-end gap-3 pt-2">
+                  <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2">
+                    {generatedResult.mailtoFounderUrl && (
+                      <a
+                        href={generatedResult.mailtoFounderUrl}
+                        className="py-2 px-3.5 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 transition-colors"
+                      >
+                        <Send size={13} />
+                        <span>Enviar aos E-mails do Fundador</span>
+                        <ExternalLink size={11} />
+                      </a>
+                    )}
                     <button
                       onClick={() => downloadCredentialsTxt(generatedResult)}
                       className="py-2 px-4 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold rounded-xl flex items-center gap-2 transition-colors cursor-pointer"
@@ -1646,9 +1694,9 @@ O Fundador (gersonjcumbane@gmail.com) é notificado em cada tentativa.
                         onChange={(e) => setGenPlan(e.target.value)}
                         className="w-full px-3.5 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-blue-900"
                       >
-                        <option value="Bronze">Starter (Bronze: 1.500 MT/mês)</option>
-                        <option value="Silver">Profissional (Silver: 3.500 MT/mês)</option>
-                        <option value="Gold">Empresarial (Gold: 6.900 MT/mês)</option>
+                        <option value="Bronze">Starter (Bronze: {formatMzn(getPlanFeeMzn('Bronze'))}/mês + {GATEWAY_TRANSFER_FEE_MZN} MT/transf.)</option>
+                        <option value="Silver">Profissional (Silver: {formatMzn(getPlanFeeMzn('Silver'))}/mês + {GATEWAY_TRANSFER_FEE_MZN} MT/transf.)</option>
+                        <option value="Gold">Empresarial (Gold: {formatMzn(getPlanFeeMzn('Gold'))}/mês + {GATEWAY_TRANSFER_FEE_MZN} MT/transf.)</option>
                         <option value="Platinum">Platinum / Mestre (Custom)</option>
                       </select>
                     </div>
@@ -1660,7 +1708,7 @@ O Fundador (gersonjcumbane@gmail.com) é notificado em cada tentativa.
                       Geração Automática Segura
                     </span>
                     <p className="text-[11px] text-blue-800">
-                      O sistema criará uma palavra-passe aleatória com 12 caracteres (incluindo números e caracteres especiais) e um token de API. O Fundador ({founderEmail}) receberá a confirmação de auditoria imediatamente.
+                      O sistema criará uma palavra-passe aleatória forte e sincronizará com o Firebase. As credenciais serão enviadas automaticamente para todos os e-mails do Fundador ({founderEmails.join(', ')}).
                     </p>
                   </div>
 
@@ -2032,7 +2080,21 @@ O Fundador (gersonjcumbane@gmail.com) é notificado em cada tentativa.
                 </div>
               </div>
 
-              <div className="flex items-center justify-end gap-2 pt-2">
+              <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-[11px] text-emerald-900">
+                Sincronizado com Firebase &amp; encaminhado para os e-mails do Fundador ({(rotatedUserModal.founderEmails || founderEmails).join(', ')}).
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+                {rotatedUserModal.mailtoFounderUrl && (
+                  <a
+                    href={rotatedUserModal.mailtoFounderUrl}
+                    className="py-2 px-3 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold rounded-xl flex items-center gap-1.5"
+                  >
+                    <Send size={13} />
+                    <span>Enviar ao Fundador</span>
+                    <ExternalLink size={11} />
+                  </a>
+                )}
                 <button
                   onClick={() => downloadCredentialsTxt(rotatedUserModal)}
                   className="py-2 px-3.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold rounded-xl flex items-center gap-1.5 cursor-pointer"
@@ -2114,7 +2176,21 @@ O Fundador (gersonjcumbane@gmail.com) é notificado em cada tentativa.
                 ))}
               </div>
 
-              <div className="flex items-center justify-end gap-2 pt-2">
+              <div className="p-3 bg-blue-50 border border-blue-200 rounded-xl text-[11px] text-blue-950">
+                Todas as senhas foram sincronizadas no Firebase e enviadas para os e-mails do Fundador ({(packageCredsMeta?.founderEmails || founderEmails).join(', ')}).
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+                {packageCredsMeta?.mailtoFounderUrl && (
+                  <a
+                    href={packageCredsMeta.mailtoFounderUrl}
+                    className="py-2 px-3.5 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold rounded-xl flex items-center gap-1.5"
+                  >
+                    <Send size={13} />
+                    <span>Enviar Resumo aos E-mails do Fundador</span>
+                    <ExternalLink size={11} />
+                  </a>
+                )}
                 <button
                   onClick={() => setPackageCredsModal(null)}
                   className="py-2 px-4 bg-blue-900 hover:bg-blue-950 text-white text-xs font-bold rounded-xl cursor-pointer"

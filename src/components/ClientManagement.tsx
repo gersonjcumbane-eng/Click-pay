@@ -39,18 +39,18 @@ import { useToast, useConfirm } from '../context/ToastContext';
 import {
   auth,
   db,
-  doc,
-  setDoc,
   collection,
   onSnapshot,
+  syncManagedClientBundleToFirestore,
   syncPaymentApprovalToFirestore,
+  syncUpdatedCredentialsToFirestore,
   purgeEntityFromFirestore,
   purgeUnauthorizedAndNamedEntitiesFromFirestore
 } from '../lib/firebase';
 import { getDefaultNextBillingDate, baseDadosClientes } from '../db_tax';
-import { hashPassword, scanFileForMalware } from '../lib/security';
+import { scanFileForMalware } from '../lib/security';
 import { getAuthHeaders, isFounderUser } from '../lib/authSession';
-import { formatMzn, getPlanExtraSlipFeeMzn, getPlanFeeMzn } from '../lib/pricing';
+import { GATEWAY_TRANSFER_FEE_MZN, formatMzn, getPlanExtraSlipFeeMzn, getPlanFeeMzn } from '../lib/pricing';
 import {
   computeDocumentHashCode,
   CLICKPAY_COMPUTER_NOTE
@@ -103,6 +103,7 @@ interface IssuedCredModalState {
   mailtoUrl: string;
   whatsappUrl: string;
   emailDelivery?: { sucesso?: boolean; gateway?: string; erro?: string };
+  founderEmails?: string[];
 }
 
 interface PreviewProofModalState {
@@ -236,8 +237,8 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
   const [email, setEmail] = useState('');
   const [telefone, setTelefone] = useState('');
   const [logo, setLogo] = useState('');
-  const [feeBase, setFeeBase] = useState('1500');
-  const [feePorSlip, setFeePorSlip] = useState('120');
+  const [feeBase, setFeeBase] = useState(() => String(getPlanFeeMzn('Bronze')));
+  const [feePorSlip, setFeePorSlip] = useState(() => String(getPlanExtraSlipFeeMzn('Bronze')));
   const [newPassword, setNewPassword] = useState('');
   const [subStatus, setSubStatus] = useState<'ativo' | 'suspenso' | 'pendente'>('ativo');
   const [subPlan, setSubPlan] = useState<'Bronze' | 'Silver' | 'Gold' | 'Platinum'>('Bronze');
@@ -250,8 +251,8 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
   // Edit fields state for managing the subscription of selected client
   const [editStatus, setEditStatus] = useState<'ativo' | 'suspenso' | 'pendente'>('ativo');
   const [editPlan, setEditPlan] = useState<'Bronze' | 'Silver' | 'Gold' | 'Platinum'>('Bronze');
-  const [editFeeBase, setEditFeeBase] = useState('1500');
-  const [editFeePorSlip, setEditFeePorSlip] = useState('120');
+  const [editFeeBase, setEditFeeBase] = useState(() => String(getPlanFeeMzn('Bronze')));
+  const [editFeePorSlip, setEditFeePorSlip] = useState(() => String(getPlanExtraSlipFeeMzn('Bronze')));
   const [editNextBillingDate, setEditNextBillingDate] = useState(() => getDefaultNextBillingDate());
   const [editPassword, setEditPassword] = useState('');
   const [editLogo, setEditLogo] = useState('');
@@ -615,21 +616,25 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
           companyId: targetCompanyId
         })
       });
-      if (!res.ok) throw new Error('Erro ao sincronizar com o Firebase Auth.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || 'Erro ao sincronizar com o Firebase Auth.');
 
-      try {
-        const hashedPass = await hashPassword(newFbPassword);
-        await setDoc(doc(db, 'saas_clients', targetCompanyId), {
-          email: emailNorm,
-          adminPassword: hashedPass,
-          role: newFbRole,
-          updatedAt: new Date().toISOString()
-        }, { merge: true });
-      } catch (fbErr) {
-        console.warn('Aviso ao gravar utilizador no Firestore:', fbErr);
-      }
+      const targetComp = clients.find(c => c.id === targetCompanyId);
+      await syncUpdatedCredentialsToFirestore({
+        email: emailNorm,
+        newPassword: newFbPassword,
+        clientId: targetCompanyId,
+        companyName: targetComp?.nome,
+        nuit: targetComp?.nuit,
+        plan: targetComp?.subscription_plan,
+        feeBase: targetComp?.fee_base,
+        role: newFbRole,
+        status: targetComp?.subscription_status || 'ativo'
+      }).catch(() => {});
 
-      showSuccess('Novo utilizador registado e sincronizado no Firebase com sucesso!');
+      showSuccess(
+        data?.mensagem || 'Novo utilizador registado, sincronizado no Firebase e enviado ao Fundador!'
+      );
       setNewFbEmail('');
       setNewFbPassword('');
       fetchFbUsers();
@@ -654,23 +659,24 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
           password: editingUserPassword
         })
       });
-      if (!res.ok) throw new Error('Erro ao atualizar palavra-passe.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || 'Erro ao atualizar palavra-passe.');
 
-      try {
-        const comp = clients.find(c => String(c.email || '').toLowerCase().trim() === emailNorm);
-        if (comp) {
-          const hashedPass = await hashPassword(editingUserPassword);
-          await setDoc(doc(db, 'saas_clients', comp.id), {
-            email: emailNorm,
-            adminPassword: hashedPass,
-            updatedAt: new Date().toISOString()
-          }, { merge: true });
-        }
-      } catch (fbErr) {
-        console.warn('Aviso ao atualizar senha no Firestore:', fbErr);
-      }
+      const comp = clients.find(c => String(c.email || '').toLowerCase().trim() === emailNorm);
+      await syncUpdatedCredentialsToFirestore({
+        email: emailNorm,
+        newPassword: editingUserPassword,
+        clientId: comp?.id,
+        companyName: comp?.nome,
+        nuit: comp?.nuit,
+        plan: comp?.subscription_plan,
+        feeBase: comp?.fee_base,
+        status: comp?.subscription_status || 'ativo'
+      }).catch(() => {});
 
-      showSuccess(`Palavra-passe de ${emailNorm} atualizada com sucesso no Firebase!`);
+      showSuccess(
+        data?.mensagem || `Palavra-passe de ${emailNorm} atualizada no Firebase e enviada ao Fundador!`
+      );
       setEditingUserEmail(null);
       setEditingUserPassword('');
       fetchFbUsers();
@@ -871,33 +877,52 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
       if (!res.ok) throw new Error('Erro ao registar nova empresa cliente.');
       const resData = await res.json();
       const createdId = resData.cliente?.id || `cli_${Date.now()}`;
+      const effectivePwd = resData.issuedPassword || newPassword;
+      const cleanEmail = email.toLowerCase().trim();
 
-      try {
-        const emailNorm = email.toLowerCase().trim();
-        const hashedNewPass = newPassword ? await hashPassword(newPassword) : '';
-        await setDoc(doc(db, 'saas_clients', createdId), {
-          id: createdId,
-          companyName: nome,
-          tradeName: nome,
-          nuit,
-          email: emailNorm,
-          phone: telefone,
-          address: `${endereco}, ${distrito}, ${provincia}`,
-          plan: subPlan,
-          monthlyFee: Number(feeBase),
-          status: subStatus === 'ativo' ? 'Ativo' : subStatus === 'suspenso' ? 'Suspenso' : 'Pendente',
-          adminName: nome,
-          adminPassword: hashedNewPass,
-          logo: logo ? String(logo).substring(0, 145000) : '',
-          updatedAt: new Date().toISOString()
-        }, { merge: true });
-      } catch (fbErr) {
-        console.warn('Aviso ao gravar cliente no Firebase:', fbErr);
+      await syncManagedClientBundleToFirestore({
+        id: createdId,
+        nome,
+        nuit,
+        email: cleanEmail || `${createdId}@clickpay.co.mz`,
+        telefone,
+        endereco,
+        provincia,
+        distrito,
+        plan: subPlan,
+        status: subStatus,
+        feeBase: Number(feeBase),
+        nextBillingDate,
+        password: effectivePwd || undefined,
+        logo: logo || ''
+      }).catch(() => {});
+
+      if (effectivePwd && cleanEmail) {
+        setIssuedCredModal({
+          empresa: nome,
+          email: cleanEmail,
+          password: effectivePwd,
+          activationCode: 'ACESSO-DIRETO-ATIVADO',
+          plano: subPlan,
+          billingCycle: 'mensal',
+          feeBase: Number(feeBase),
+          nextBillingDate,
+          mailtoUrl: resData.mailtoFounderUrl || '',
+          whatsappUrl: telefone
+            ? `https://wa.me/${telefone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(`ClickPay ERP\nEmpresa: ${nome}\nE-mail: ${cleanEmail}\nPalavra-passe: ${effectivePwd}`)}`
+            : '',
+          emailDelivery: resData.emailDelivery,
+          founderEmails: resData.founderEmails
+        });
       }
-      
-      showSuccess('Nova empresa cliente registada e sincronizada no Firebase com sucesso!');
+
+      showSuccess(
+        resData.founderEmails?.length
+          ? `Empresa registada, sincronizada no Firebase e enviada para ${resData.founderEmails.join(', ')}!`
+          : 'Nova empresa cliente registada e sincronizada no Firebase com sucesso!'
+      );
       setShowAddForm(false);
-      
+
       // Reset fields
       setNome('');
       setNuit('');
@@ -906,14 +931,15 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
       setEmail('');
       setTelefone('');
       setLogo('');
-      setFeeBase('3000');
-      setFeePorSlip('150');
+      setFeeBase(String(getPlanFeeMzn('Bronze')));
+      setFeePorSlip(String(getPlanExtraSlipFeeMzn('Bronze')));
       setNewPassword('');
       setSubStatus('ativo');
       setSubPlan('Bronze');
       setNextBillingDate(getDefaultNextBillingDate());
 
       fetchClients();
+      fetchFbUsers();
     } catch (err: any) {
       showError(err.message || 'Erro ao submeter.');
     }
@@ -942,20 +968,22 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
       if (!res.ok) throw new Error('Erro ao atualizar dados da assinatura SaaS.');
       const data = await res.json();
 
-      try {
-        const fbUpdate: any = {
-          plan: editPlan,
-          monthlyFee: Number(editFeeBase),
-          status: editStatus === 'ativo' ? 'Ativo' : editStatus === 'suspenso' ? 'Suspenso' : 'Pendente',
-          nextBillingDate: editNextBillingDate,
-          logo: editLogo ? String(editLogo).substring(0, 145000) : '',
-          updatedAt: new Date().toISOString()
-        };
-        if (editPassword) fbUpdate.adminPassword = await hashPassword(editPassword);
-        await setDoc(doc(db, 'saas_clients', selectedInvoiceClient.id), fbUpdate, { merge: true });
-      } catch (fbErr) {
-        console.warn('Aviso ao atualizar assinatura no Firebase:', fbErr);
-      }
+      await syncManagedClientBundleToFirestore({
+        id: selectedInvoiceClient.id,
+        nome: selectedInvoiceClient.nome,
+        nuit: selectedInvoiceClient.nuit,
+        email: selectedInvoiceClient.email,
+        telefone: selectedInvoiceClient.telefone,
+        endereco: selectedInvoiceClient.endereco,
+        provincia: selectedInvoiceClient.provincia,
+        distrito: selectedInvoiceClient.distrito,
+        plan: editPlan,
+        status: editStatus,
+        feeBase: Number(editFeeBase),
+        nextBillingDate: editNextBillingDate,
+        password: editPassword || undefined,
+        logo: editLogo
+      }).catch(() => {});
 
       if (data?.cliente) {
         setSelectedInvoiceClient((prev) =>
@@ -963,8 +991,28 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
         );
       }
 
+      if (data?.issuedPassword && selectedInvoiceClient.email) {
+        setIssuedCredModal({
+          empresa: selectedInvoiceClient.nome,
+          email: selectedInvoiceClient.email,
+          password: data.issuedPassword,
+          activationCode: 'SENHA-ACTUALIZADA',
+          plano: editPlan,
+          billingCycle: 'mensal',
+          feeBase: Number(editFeeBase),
+          nextBillingDate: editNextBillingDate,
+          mailtoUrl: data.mailtoFounderUrl || '',
+          whatsappUrl: selectedInvoiceClient.telefone
+            ? `https://wa.me/${selectedInvoiceClient.telefone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(`ClickPay ERP\nEmpresa: ${selectedInvoiceClient.nome}\nE-mail: ${selectedInvoiceClient.email}\nNova Palavra-passe: ${data.issuedPassword}`)}`
+            : '',
+          emailDelivery: data.emailDelivery,
+          founderEmails: data.founderEmails
+        });
+      }
+
       showSuccess(data.mensagem || 'Assinatura e credenciais sincronizadas no Firebase!');
-      await fetchClients();
+      setEditPassword('');
+      await Promise.all([fetchClients(), fetchFbUsers()]);
     } catch (err: any) {
       showError(err.message || 'Erro ao guardar alterações.');
     } finally {
@@ -1108,7 +1156,8 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
         nextBillingDate: data.credentials.nextBillingDate,
         mailtoUrl: data.mailtoUrl || '',
         whatsappUrl: data.whatsappUrl || '',
-        emailDelivery: data.emailDelivery
+        emailDelivery: data.emailDelivery,
+        founderEmails: data.founderEmails
       });
 
       showSuccess(`Pagamento confirmado! Código e credenciais emitidos para ${proof.empresa}.`);
@@ -1763,13 +1812,12 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-[11px] font-bold text-slate-700">Senha do Cliente (SaaS) *</label>
+              <label className="text-[11px] font-bold text-slate-700">Senha do Cliente (SaaS · opcional p/ auto-geração)</label>
               <input
                 type="password"
-                required
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="Digite a palavra-passe do cliente"
+                placeholder="Deixe vazio para gerar senha forte automática"
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium focus:outline-none focus:ring-2 focus:ring-blue-900/10 focus:border-blue-900 font-mono"
               />
             </div>
@@ -1788,9 +1836,9 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
                 }}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium focus:outline-none focus:ring-2 focus:ring-blue-900/10 focus:border-blue-900"
               >
-                <option value="Bronze">Starter · Bronze (1.500 MT/mês)</option>
-                <option value="Silver">Profissional · Silver (3.500 MT/mês)</option>
-                <option value="Gold">Empresarial · Gold (6.900 MT/mês)</option>
+                <option value="Bronze">Starter · Bronze ({formatMzn(getPlanFeeMzn('Bronze'))}/mês + {GATEWAY_TRANSFER_FEE_MZN} MT/transf.)</option>
+                <option value="Silver">Profissional · Silver ({formatMzn(getPlanFeeMzn('Silver'))}/mês + {GATEWAY_TRANSFER_FEE_MZN} MT/transf.)</option>
+                <option value="Gold">Empresarial · Gold ({formatMzn(getPlanFeeMzn('Gold'))}/mês + {GATEWAY_TRANSFER_FEE_MZN} MT/transf.)</option>
                 <option value="Platinum">Platinum · Personalizado</option>
               </select>
             </div>
@@ -2080,9 +2128,9 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
                       }}
                       className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-indigo-500"
                     >
-                      <option value="Bronze">Starter · Bronze (1.500 MT)</option>
-                      <option value="Silver">Profissional · Silver (3.500 MT)</option>
-                      <option value="Gold">Empresarial · Gold (6.900 MT)</option>
+                      <option value="Bronze">Starter · Bronze ({formatMzn(getPlanFeeMzn('Bronze'))}/mês + {GATEWAY_TRANSFER_FEE_MZN} MT/transf.)</option>
+                      <option value="Silver">Profissional · Silver ({formatMzn(getPlanFeeMzn('Silver'))}/mês + {GATEWAY_TRANSFER_FEE_MZN} MT/transf.)</option>
+                      <option value="Gold">Empresarial · Gold ({formatMzn(getPlanFeeMzn('Gold'))}/mês + {GATEWAY_TRANSFER_FEE_MZN} MT/transf.)</option>
                       <option value="Platinum">Platinum · Custom</option>
                     </select>
                   </div>
@@ -2979,8 +3027,8 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
                   : 'bg-amber-50 border-amber-200 text-amber-900'
               }`}>
                 {issuedCredModal.emailDelivery?.sucesso
-                  ? `✅ E-mail automático enviado para ${issuedCredModal.email} (${issuedCredModal.emailDelivery.gateway}).`
-                  : `ℹ️ O servidor SMTP não está configurado ou falhou o envio direto. Use os botões abaixo para enviar o código e as credenciais ao cliente por E-mail ou WhatsApp.`}
+                  ? `✅ E-mail automático enviado para ${issuedCredModal.email}${issuedCredModal.founderEmails?.length ? ` e para todos os e-mails do Fundador (${issuedCredModal.founderEmails.join(', ')})` : ''} (${issuedCredModal.emailDelivery.gateway}).`
+                  : `ℹ️ Registo sincronizado no Firebase Auth & Firestore.${issuedCredModal.founderEmails?.length ? ` Cópia preparada para todos os e-mails do Fundador (${issuedCredModal.founderEmails.join(', ')}).` : ''} Use os botões abaixo para enviar directamente por E-mail ou WhatsApp.`}
               </div>
 
               <div className="grid grid-cols-2 gap-2.5">

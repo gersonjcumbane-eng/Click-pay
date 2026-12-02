@@ -371,7 +371,7 @@ export async function syncUpdatedCredentialsToFirestore(params: {
   email: string;
   newEmail?: string;
   newPassword?: string;
-  status?: 'ativo' | 'inativo' | 'suspenso';
+  status?: 'ativo' | 'inativo' | 'suspenso' | 'pendente';
   companyName?: string;
   plan?: string;
   clientId?: string;
@@ -380,6 +380,12 @@ export async function syncUpdatedCredentialsToFirestore(params: {
   phone?: string;
   nuit?: string;
   feeBase?: number;
+  feePorSlip?: number;
+  nextBillingDate?: string;
+  logo?: string;
+  endereco?: string;
+  provincia?: string;
+  distrito?: string;
 }): Promise<{ ok: boolean; updatedDocs: number }> {
   const emailNorm = String(params.email || '').toLowerCase().trim();
   const nextEmail = params.newEmail ? String(params.newEmail).toLowerCase().trim() : emailNorm;
@@ -390,6 +396,21 @@ export async function syncUpdatedCredentialsToFirestore(params: {
   let updatedDocs = 0;
   const now = new Date().toISOString();
   const hashedPass = params.newPassword ? await hashPassword(String(params.newPassword).trim()) : '';
+  const targetId = getKnownTargetDocId(nextEmail, params.clientId);
+  const safePlan = String(params.plan || 'Bronze').substring(0, 64);
+  const normErpPlan = normalizeFirebasePlan(params.plan);
+  const saasStatus =
+    params.status === 'pendente'
+      ? 'Pendente'
+      : params.status === 'inativo' || params.status === 'suspenso'
+      ? 'Suspenso'
+      : 'Ativo';
+  const erpStatus =
+    params.status === 'pendente'
+      ? 'pendente'
+      : params.status === 'inativo' || params.status === 'suspenso'
+      ? 'suspenso'
+      : 'ativo';
 
   try {
     const qSaas = query(collection(db, 'saas_clients'), where('email', '==', emailNorm));
@@ -401,22 +422,20 @@ export async function syncUpdatedCredentialsToFirestore(params: {
           updatedAt: now
         };
         if (hashedPass) payload.adminPassword = hashedPass.substring(0, 256);
-        if (params.status) {
-          payload.status = params.status === 'ativo' ? 'Ativo' : 'Suspenso';
-        }
+        if (params.status) payload.status = saasStatus;
         if (params.companyName) payload.companyName = String(params.companyName).substring(0, 256);
         if (params.name) payload.adminName = String(params.name).substring(0, 256);
-        if (params.plan) payload.plan = String(params.plan).substring(0, 64);
+        if (params.plan) payload.plan = safePlan;
         if (params.role) payload.role = String(params.role).substring(0, 64);
         if (params.phone) payload.phone = String(params.phone).substring(0, 64);
         if (params.feeBase !== undefined) payload.monthlyFee = Number(params.feeBase);
+        if (params.nextBillingDate) payload.nextBillingDate = String(params.nextBillingDate).substring(0, 32);
+        if (typeof params.logo === 'string') payload.logo = params.logo.substring(0, 145000);
 
         await setDoc(doc(db, 'saas_clients', d.id), payload, { merge: true });
         updatedDocs += 1;
       }
     } else {
-      const targetId = getKnownTargetDocId(nextEmail, params.clientId);
-      const safePlan = String(params.plan || 'Bronze').substring(0, 64);
       const upsertSaas: Record<string, any> = {
         id: targetId,
         email: nextEmail,
@@ -424,11 +443,16 @@ export async function syncUpdatedCredentialsToFirestore(params: {
         tradeName: String(params.companyName || params.name || 'Empresa ClickPay').substring(0, 256),
         nuit: String(params.nuit || '400000000').substring(0, 32),
         phone: String(params.phone || '+258 84 000 0000').substring(0, 64),
+        ...(params.endereco || params.provincia
+          ? { address: `${params.endereco || 'Maputo'}, ${params.distrito || 'KaMpfumo'}, ${params.provincia || 'Maputo Cidade'}` }
+          : {}),
         plan: safePlan,
         monthlyFee: Number(params.feeBase ?? getPlanFeeMzn(safePlan)),
-        status: params.status === 'inativo' || params.status === 'suspenso' ? 'Suspenso' : 'Ativo',
+        status: saasStatus,
         adminName: String(params.name || params.companyName || nextEmail).substring(0, 256),
         ...(params.role ? { role: String(params.role).substring(0, 64) } : {}),
+        ...(params.nextBillingDate ? { nextBillingDate: String(params.nextBillingDate).substring(0, 32) } : {}),
+        ...(typeof params.logo === 'string' ? { logo: params.logo.substring(0, 145000) } : {}),
         ...(hashedPass ? { adminPassword: hashedPass.substring(0, 256) } : {}),
         createdAt: now,
         updatedAt: now
@@ -446,19 +470,17 @@ export async function syncUpdatedCredentialsToFirestore(params: {
           updatedAt: now
         };
         if (hashedPass) payload.passwordHash = hashedPass.substring(0, 256);
-        if (params.status) {
-          payload.subscription_status = params.status === 'ativo' ? 'ativo' : 'suspenso';
-        }
+        if (params.status) payload.subscription_status = erpStatus;
         if (params.companyName) payload.nome = String(params.companyName).substring(0, 256);
-        if (params.plan) payload.subscription_plan = String(params.plan).substring(0, 64);
+        if (params.plan) payload.subscription_plan = normErpPlan;
         if (params.phone) payload.telefone = String(params.phone).substring(0, 64);
+        if (params.feeBase !== undefined) payload.fee_base = Number(params.feeBase);
+        if (typeof params.logo === 'string') payload.logo = params.logo.substring(0, 145000);
 
         await setDoc(doc(db, 'erp_clients', d.id), payload, { merge: true });
         updatedDocs += 1;
       }
     } else if (!params.role || params.role === 'CLIENTE_EMPRESA' || params.clientId) {
-      const targetId = getKnownTargetDocId(nextEmail, params.clientId);
-      const safePlan = normalizeFirebasePlan(params.plan);
       const upsertErp: Record<string, any> = {
         id: targetId,
         nome: String(params.companyName || params.name || 'Empresa ClickPay').substring(0, 256),
@@ -466,12 +488,34 @@ export async function syncUpdatedCredentialsToFirestore(params: {
         email: nextEmail,
         telefone: String(params.phone || '+258 84 000 0000').substring(0, 64),
         ...(hashedPass ? { passwordHash: hashedPass.substring(0, 256) } : {}),
-        subscription_plan: safePlan,
-        subscription_status: params.status === 'inativo' || params.status === 'suspenso' ? 'suspenso' : 'ativo',
-        fee_base: Number(params.feeBase ?? getPlanFeeMzn(safePlan)),
+        subscription_plan: normErpPlan,
+        subscription_status: erpStatus,
+        fee_base: Number(params.feeBase ?? getPlanFeeMzn(normErpPlan)),
+        ...(typeof params.logo === 'string' ? { logo: params.logo.substring(0, 145000) } : {}),
         updatedAt: now
       };
       await setDoc(doc(db, 'erp_clients', targetId), upsertErp, { merge: true }).catch(() => {});
+      updatedDocs += 1;
+    }
+
+    if (!params.role || params.role === 'CLIENTE_EMPRESA' || params.clientId) {
+      const companyPatch: Record<string, any> = {
+        id: targetId,
+        email: nextEmail,
+        plano: safePlan,
+        status: erpStatus,
+        updatedAt: now
+      };
+      if (params.companyName || params.name) {
+        companyPatch.nome = String(params.companyName || params.name).substring(0, 256);
+      }
+      if (params.nuit) {
+        companyPatch.nuit = String(params.nuit).substring(0, 32);
+      }
+      if (typeof params.logo === 'string') {
+        companyPatch.logo = params.logo.substring(0, 145000);
+      }
+      await setDoc(doc(db, 'companies', targetId), companyPatch, { merge: true }).catch(() => {});
       updatedDocs += 1;
     }
 
@@ -480,6 +524,46 @@ export async function syncUpdatedCredentialsToFirestore(params: {
     console.warn('Firestore credential sync warning:', err instanceof Error ? err.message : String(err));
     return { ok: false, updatedDocs };
   }
+}
+
+export async function syncManagedClientBundleToFirestore(params: {
+  id: string;
+  nome: string;
+  nuit: string;
+  email: string;
+  telefone?: string;
+  endereco?: string;
+  provincia?: string;
+  distrito?: string;
+  plan: string;
+  status: 'ativo' | 'suspenso' | 'pendente';
+  feeBase: number;
+  nextBillingDate?: string;
+  password?: string;
+  logo?: string;
+}): Promise<{ ok: boolean; updatedDocs: number }> {
+  const emailNorm = String(params.email || '').toLowerCase().trim();
+  if (params.password && emailNorm) {
+    await updateLocalVaultPassword(emailNorm, params.password, params.nome, params.id, params.status).catch(() => {});
+  }
+  return syncUpdatedCredentialsToFirestore({
+    email: emailNorm || `${params.id}@clickpay.co.mz`,
+    clientId: params.id,
+    companyName: params.nome,
+    name: params.nome,
+    nuit: params.nuit,
+    phone: params.telefone,
+    endereco: params.endereco,
+    provincia: params.provincia,
+    distrito: params.distrito,
+    plan: params.plan,
+    status: params.status,
+    feeBase: params.feeBase,
+    nextBillingDate: params.nextBillingDate,
+    newPassword: params.password,
+    logo: params.logo,
+    role: 'CLIENTE_EMPRESA'
+  });
 }
 
 // Registar e sincronizar conta recém-criada em estado PENDENTE até confirmação do comprovativo pelo Fundador

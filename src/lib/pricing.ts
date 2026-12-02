@@ -20,6 +20,7 @@ export interface ClickPayPlanSpec {
 }
 
 export const ANNUAL_DISCOUNT_RATE = 0.2;
+export const GATEWAY_TRANSFER_FEE_MZN = 35;
 
 export const CLICKPAY_PLANS: ClickPayPlanSpec[] = [
   {
@@ -28,16 +29,17 @@ export const CLICKPAY_PLANS: ClickPayPlanSpec[] = [
     name: 'Starter',
     segment: 'Microempresa',
     tagline: 'Para negócios em início de atividade e prestadores de serviços.',
-    monthlyPriceMzn: 1500,
-    annualMonthlyEquivalentMzn: 1200,
-    annualTotalMzn: 14400,
-    annualSavingsMzn: 3600,
+    monthlyPriceMzn: 5000,
+    annualMonthlyEquivalentMzn: 4000,
+    annualTotalMzn: 48000,
+    annualSavingsMzn: 12000,
     includedEmployees: 5,
     includedUsersLabel: '1 utilizador',
     extraSlipFeeMzn: 120,
     features: [
       'Até 5 colaboradores (+ 120 MT/recibo extra)',
       '1 utilizador incluído',
+      'Taxa de gateway: 35,00 MT por transferência de salário',
       'Faturação e vendas em MZN (IVA / ISPC)',
       'Recibos de salário, IRPS (Lei 11/2025) & INSS',
       'Suporte técnico via WhatsApp e E-mail'
@@ -49,10 +51,10 @@ export const CLICKPAY_PLANS: ClickPayPlanSpec[] = [
     name: 'Profissional',
     segment: 'Pequena Empresa',
     tagline: 'Para equipas ativas com gestão de stocks, CRM e obrigações ao SISSMO.',
-    monthlyPriceMzn: 3500,
-    annualMonthlyEquivalentMzn: 2800,
-    annualTotalMzn: 33600,
-    annualSavingsMzn: 8400,
+    monthlyPriceMzn: 8500,
+    annualMonthlyEquivalentMzn: 6800,
+    annualTotalMzn: 81600,
+    annualSavingsMzn: 20400,
     includedEmployees: 20,
     includedUsersLabel: 'Até 5 utilizadores',
     extraSlipFeeMzn: 100,
@@ -60,6 +62,7 @@ export const CLICKPAY_PLANS: ClickPayPlanSpec[] = [
     features: [
       'Até 20 colaboradores (+ 100 MT/recibo extra)',
       'Até 5 utilizadores simultâneos',
+      'Taxa de gateway: 35,00 MT por transferência de salário',
       'Ficheiros SISSMO, guias INSS & Contratos (Lei 13/2023)',
       'Compras, fornecedores, stocks e CRM comercial',
       'Facturação A4 avançada & gestão de clientes e faturas'
@@ -71,16 +74,17 @@ export const CLICKPAY_PLANS: ClickPayPlanSpec[] = [
     name: 'Empresarial',
     segment: 'Média Empresa',
     tagline: 'Contabilidade PGC-NIRF completa, múltiplos armazéns e tesouraria.',
-    monthlyPriceMzn: 6900,
-    annualMonthlyEquivalentMzn: 5520,
-    annualTotalMzn: 66240,
-    annualSavingsMzn: 16560,
+    monthlyPriceMzn: 13000,
+    annualMonthlyEquivalentMzn: 10400,
+    annualTotalMzn: 124800,
+    annualSavingsMzn: 31200,
     includedEmployees: 50,
     includedUsersLabel: 'Utilizadores ilimitados',
     extraSlipFeeMzn: 95,
     features: [
       'Até 50 colaboradores (+ 95 MT/recibo extra)',
       'Utilizadores ilimitados',
+      'Taxa de gateway: 35,00 MT por transferência de salário',
       'Contabilidade PGC-NIRF: DRE, Balanço, IVA Modelo A / ISPC e Fluxo de Caixa',
       'Gestão multi-armazém & reconciliação bancária',
       'Acompanhamento executivo prioritário VIP'

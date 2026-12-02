@@ -279,7 +279,7 @@ export default function LandingPage({
         </div>
 
         <p className="mt-6 text-xs text-slate-500 leading-relaxed">
-          Modelo híbrido transparente em Meticais (MZN): cada plano inclui o pacote de módulos, utilizadores e base de colaboradores; recibos salariais adicionais acima do limite são cobrados apenas pelos processamentos emitidos no mês.
+          Modelo transparente em Meticais (MZN): cada plano inclui o pacote de módulos, utilizadores e base de colaboradores; recibos adicionais acima do limite são faturados por processamento emitido e cada transferência de salário via gateway móvel (M-Pesa, e-Mola, mKesh) possui uma taxa fixa de 35,00 MT por transferência.
         </p>
       </section>
 

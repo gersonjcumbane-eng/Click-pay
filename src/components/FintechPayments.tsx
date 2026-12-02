@@ -42,6 +42,7 @@ import { sendBrowserNotification } from '../utils/notifications';
 import { configuracaoFiscal, matrizFiscaisMoçambique } from '../db_tax';
 import { useToast, useConfirm } from '../context/ToastContext';
 import { getAuthHeaders, PAYMENTS_MODULE_LOCKED, PAYMENTS_LOCKED_MESSAGE } from '../lib/authSession';
+import { GATEWAY_TRANSFER_FEE_MZN, formatMzn } from '../lib/pricing';
 import {
   downloadOrFallbackPdf,
   generateExtratoFintechPdfBlob,
@@ -826,7 +827,7 @@ export default function FintechPayments({
     .filter(emp => selectedEmpIds.includes(emp.id))
     .reduce((soma, emp) => soma + calcularSalarioNet(emp).liquidoFinal, 0);
 
-  const taxaConvenienciaTotal = selectedEmpIds.length * 35.00;
+  const taxaConvenienciaTotal = selectedEmpIds.length * GATEWAY_TRANSFER_FEE_MZN;
   const totalDebitoUnificado = totalLiquidoSelecionado + taxaConvenienciaTotal;
 
   // Selected employee for advances details
@@ -1033,7 +1034,7 @@ export default function FintechPayments({
                 </div>
                 <div>
                   <span className="text-[11px] text-slate-400 block font-medium">
-                    Taxa de Conveniência Fintech (35 MT × {selectedEmpIds.length}):
+                    Taxa de Conveniência Fintech ({GATEWAY_TRANSFER_FEE_MZN} MT × {selectedEmpIds.length}):
                   </span>
                   <b className="text-base text-emerald-600 font-extrabold font-mono">
                     {taxaConvenienciaTotal.toLocaleString('pt-MZ')} MT
@@ -1206,7 +1207,7 @@ export default function FintechPayments({
                   <div>
                     <p className="font-bold text-slate-800">Taxas e Encargos Simplificados</p>
                     <p className="text-[11px] text-slate-500 leading-relaxed mt-0.5">
-                      Faturação consolidada automática com taxa única fixa de 35,00 MT por transferência. Sem custos ocultos nem comissões sobre os valores transferidos.
+                      Faturação consolidada automática com taxa única fixa de {formatMzn(GATEWAY_TRANSFER_FEE_MZN)} por transferência. Sem custos ocultos nem comissões sobre os valores transferidos.
                     </p>
                   </div>
                 </div>
@@ -2049,7 +2050,7 @@ export default function FintechPayments({
                     step="0.01"
                     value={c2bAmount}
                     onChange={(e) => setC2bAmount(e.target.value)}
-                    placeholder="Ex: 3500"
+                    placeholder="Ex: 5000"
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold focus:bg-white focus:outline-none focus:border-blue-900"
                   />
                 </div>

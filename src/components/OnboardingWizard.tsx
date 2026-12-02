@@ -1408,7 +1408,7 @@ export default function OnboardingWizard({ onCancel, onEnterLogin, onSuccess }: 
                         {selectedPlanSpec.name} · {billingCycle === 'anual' ? 'Subscrição Anual (-20%)' : 'Subscrição Mensal'}
                       </span>
                       <p className="text-[11px] text-slate-300 mt-0.5">
-                        {selectedPlanSpec.includedUsersLabel} · Até {selectedPlanSpec.includedEmployees} colaboradores
+                        {selectedPlanSpec.includedUsersLabel} · Até {selectedPlanSpec.includedEmployees} colaboradores · Taxa de gateway: 35,00 MT/transferência salarial
                       </p>
                     </div>
                     <div className="sm:text-right">

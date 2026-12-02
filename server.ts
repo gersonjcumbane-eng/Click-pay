@@ -17,7 +17,7 @@ import {
   queryMobileTransactionStatus,
   processOperatorWebhook
 } from './src/services/mobileMoneyService';
-import { formatMzn, getPlanExtraSlipFeeMzn, getPlanFeeMzn, getPlanSpec } from './src/lib/pricing';
+import { GATEWAY_TRANSFER_FEE_MZN, formatMzn, getPlanExtraSlipFeeMzn, getPlanFeeMzn, getPlanSpec } from './src/lib/pricing';
 import { Employee } from './src/types';
 import { 
   employees, 
@@ -841,7 +841,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       details,
       userEmail: meta?.userEmail || 'sistema@clickpay.co.mz',
       status: (meta?.status || 'sucesso') as 'sucesso' | 'pendente' | 'bloqueado' | 'aviso',
-      notifiedTo: "gersonjcumbane@gmail.com (+258 86 139 0061 / +258 84 201 4173)",
+      notifiedTo: `${CREDENCIAIS_FOUNDERS.emails.join(', ')} (+258 86 139 0061 / +258 84 201 4173)`,
       meta: meta || {}
     };
     accessAuditLogs.unshift(logEntry);
@@ -1041,7 +1041,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       phone: "+258 85 555 6677",
       status: "ativo",
       createdAt: "2026-06-22",
-      lastLogin: "Aguardando definição de senha",
+      lastLogin: rotatedPasswordHashes["servicos@payrolltech.co.mz"] || ENV_PACKAGE_PASSWORDS["servicos@payrolltech.co.mz"] ? "Ativo (Pronto a entrar)" : "Aguardando definição de senha",
       apiTokenPrefix: "cp_live_gold_••••••••"
     }
   ];
@@ -1654,6 +1654,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         salariesZeroedV1: true,
         purgedDressCodeAndTestV1: true,
         purgedPostcodeAndUnauthorizedV1: true,
+        pricingUpdated5000V1: true,
         founderActiveCompanyId,
         founderEmails: CREDENCIAIS_FOUNDERS.emails,
         deletedSeedEmployeeIds: Array.from(deletedSeedEmployeeIds),
@@ -1839,6 +1840,21 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         ['emp-gerson', 'emp-miguel', 'emp-cleton'].forEach(id => deletedSeedEmployeeIds.add(id));
       }
 
+      if (!parsed.pricingUpdated5000V1) {
+        const defaultOldFees: Record<string, number> = { cli_bronze: 1500, cli_silver: 3500, cli_gold: 6900 };
+        baseDadosClientes.forEach((c: any) => {
+          const oldPlanFee = c.subscription_plan === 'Bronze' ? 1500 : c.subscription_plan === 'Silver' ? 3500 : c.subscription_plan === 'Gold' ? 6900 : -1;
+          if (c.id === 'cli_bronze' || c.id === 'cli_silver' || c.id === 'cli_gold') {
+            c.fee_base = getPlanFeeMzn(c.subscription_plan);
+            c.fee_por_slip = getPlanExtraSlipFeeMzn(c.subscription_plan);
+          } else if (oldPlanFee > 0 && Number(c.fee_base) === oldPlanFee) {
+            c.fee_base = getPlanFeeMzn(c.subscription_plan);
+          } else if (defaultOldFees[c.id] && Number(c.fee_base) === defaultOldFees[c.id]) {
+            c.fee_base = getPlanFeeMzn(c.subscription_plan);
+          }
+        });
+      }
+
       selecionarClienteEmpresa(founderActiveCompanyId);
       ensureTenantContainers(founderActiveCompanyId);
       syncCompanyGlobalsIfActive(founderActiveCompanyId);
@@ -1849,6 +1865,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         !parsed.salariesZeroedV1 ||
         !parsed.purgedDressCodeAndTestV1 ||
         !parsed.purgedPostcodeAndUnauthorizedV1 ||
+        !parsed.pricingUpdated5000V1 ||
         fullCleanup.removedUsers > 0 ||
         fullCleanup.removedClients > 0 ||
         fullCleanup.removedRequests > 0 ||
@@ -1951,7 +1968,8 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       return res.json({
         ok: true,
         pagamentos_bloqueados: PAYMENTS_MODULE_LOCKED,
-        modo_sistema: PAYMENTS_MODULE_LOCKED ? 'apenas_facturacao' : 'completo'
+        modo_sistema: PAYMENTS_MODULE_LOCKED ? 'apenas_facturacao' : 'completo',
+        transferFeeMzn: GATEWAY_TRANSFER_FEE_MZN
       });
     } catch (err) {
       console.error('[Bootstrap Status Error]:', err);
@@ -1971,6 +1989,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       }
 
       let isFirebaseAuthed = false;
+      let capturedFirebaseIdToken = '';
       let firebaseErrorMsg = '';
 
       // Tentar autenticar o utilizador via Firebase Auth REST API apenas se o provedor Email/Password não estiver desativado
@@ -1997,6 +2016,9 @@ export async function createApp(options?: { skipStatic?: boolean }) {
           const fbData: any = await fbRes.json().catch(() => ({}));
           if (fbRes.ok) {
             isFirebaseAuthed = true;
+            if (typeof fbData?.idToken === 'string') {
+              capturedFirebaseIdToken = fbData.idToken;
+            }
             console.log(`[Firebase Login Success] Autenticado com sucesso via Firebase Auth: ${emailNorm}`);
           } else {
             firebaseErrorMsg = fbData?.error?.message || 'Falha na autenticação do Firebase.';
@@ -2241,8 +2263,11 @@ export async function createApp(options?: { skipStatic?: boolean }) {
           const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
           const queryUrl = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${dbId}/documents:runQuery?key=${firebaseConfig.apiKey}`;
           const fsHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
-          if (typeof firebaseIdToken === 'string' && firebaseIdToken.length >= 20) {
-            fsHeaders.Authorization = `Bearer ${firebaseIdToken}`;
+          const effectiveFsToken =
+            capturedFirebaseIdToken ||
+            (typeof firebaseIdToken === 'string' ? firebaseIdToken.trim() : '');
+          if (effectiveFsToken.length >= 20) {
+            fsHeaders.Authorization = `Bearer ${effectiveFsToken}`;
           }
           const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
           const timer = controller ? setTimeout(() => controller.abort(), 5000) : null;
@@ -3073,7 +3098,10 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         users: sanitizedUsers,
         tokens: sanitizedTokens,
         auditLogs: sanitizedLogs,
-        securityConfig: otpSecurityConfig,
+        securityConfig: {
+          ...otpSecurityConfig,
+          founderEmails: getFounderSystemEmails()
+        },
         pagamentosBloqueados: PAYMENTS_MODULE_LOCKED,
         nuitNuel: {
           nuit: empresaAtual.nuit,
@@ -3210,25 +3238,66 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     saveRuntimeState();
 
     if (!isEmailPasswordProviderDisabled && firebaseConfig && firebaseConfig.apiKey) {
-      syncUserToFirebase(emailNorm, generatedPassword);
+      await syncUserToFirebase(emailNorm, generatedPassword).catch(() => {});
     }
+
+    const syncedComp = baseDadosClientes.find((c) => c.id === assignedCompanyId);
+    await syncClientRecordsToFirestoreRest(req, [
+      {
+        id: assignedCompanyId,
+        email: emailNorm,
+        companyName: compName,
+        name: nome,
+        role: selectedRole,
+        plan: selectedPlan,
+        phone: userPhone,
+        nuit: syncedComp?.nuit || '400000000',
+        feeBase: getPlanFeeMzn(selectedPlan),
+        status: 'ativo',
+        passwordHash: hashedPwd
+      }
+    ]);
+
+    const founderDispatch = await dispatchCredentialEmailToFounders({
+      actionTitle: 'Novas Credenciais Geradas Automaticamente',
+      accounts: [
+        {
+          name: nome,
+          companyName: compName,
+          email: emailNorm,
+          rawPassword: generatedPassword,
+          role: safeUserRecord.roleLabel,
+          plan: selectedPlan,
+          priceLabel:
+            selectedRole === 'CLIENTE_EMPRESA'
+              ? `${formatMzn(getPlanFeeMzn(selectedPlan))}/mês (+ ${formatMzn(GATEWAY_TRANSFER_FEE_MZN)}/transf.)`
+              : 'Equipa Interna ERP',
+          apiToken: generatedApiToken
+        }
+      ]
+    });
 
     notifyFounder(
       'Novas Credenciais Geradas Automaticamente',
-      `Credenciais criadas para ${nome} (${emailNorm}). Função: ${safeUserRecord.roleLabel}, Plano: ${selectedPlan}. Senha inicial e Token de API emitidos com segurança.`,
+      `Credenciais criadas para ${nome} (${emailNorm}). Função: ${safeUserRecord.roleLabel}, Plano: ${selectedPlan}. Senha inicial e Token de API emitidos e encaminhados para ${founderDispatch.founderEmails.join(', ')}.`,
       { userEmail: emailNorm, plan: selectedPlan, status: 'sucesso' }
     );
 
     const { passwordHash: _ph, ...publicUser } = safeUserRecord;
     return res.json({
       sucesso: true,
-      mensagem: "Credenciais geradas e ativadas com sucesso! Fundador notificado.",
+      companyId: assignedCompanyId,
+      mensagem: "Credenciais geradas, sincronizadas no Firebase e enviadas aos e-mails do Fundador!",
       usuario: {
         ...publicUser,
+        companyId: assignedCompanyId,
         rawPassword: generatedPassword,
         apiToken: generatedApiToken
       },
-      notificadoA: "gersonjcumbane@gmail.com (+258 86 139 0061)"
+      founderEmails: founderDispatch.founderEmails,
+      emailDelivery: founderDispatch.emailDelivery,
+      mailtoFounderUrl: founderDispatch.mailtoFounderUrl,
+      notificadoA: `${founderDispatch.founderEmails.join(', ')} (+258 86 139 0061)`
     });
   });
 
@@ -3399,9 +3468,44 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       await syncUserToFirebase(emailNorm, newPassword);
     }
 
+    const matchedComp = baseDadosClientes.find((c) => String(c.email || '').toLowerCase().trim() === emailNorm);
+    await syncClientRecordsToFirestoreRest(req, [
+      {
+        id: matchedComp?.id || (target.plan === 'Bronze' ? 'cli_bronze' : target.plan === 'Silver' ? 'cli_silver' : target.plan === 'Gold' ? 'cli_gold' : 'cli_founders'),
+        email: emailNorm,
+        companyName: target.companyName || matchedComp?.nome,
+        name: target.name,
+        role: target.role,
+        plan: target.plan,
+        phone: target.phone,
+        nuit: matchedComp?.nuit,
+        feeBase: matchedComp?.fee_base ?? getPlanFeeMzn(target.plan),
+        status: target.status || 'ativo',
+        passwordHash: hashed
+      }
+    ]);
+
+    const founderDispatch = await dispatchCredentialEmailToFounders({
+      actionTitle: 'Palavra-Passe Rodada / Actualizada',
+      accounts: [
+        {
+          name: target.name,
+          companyName: target.companyName || matchedComp?.nome || 'ClickPay ERP',
+          email: emailNorm,
+          rawPassword: newPassword,
+          role: target.roleLabel || target.role,
+          plan: target.plan,
+          priceLabel:
+            target.role === 'CLIENTE_EMPRESA'
+              ? `${formatMzn(matchedComp?.fee_base ?? getPlanFeeMzn(target.plan))}/mês (+ ${formatMzn(GATEWAY_TRANSFER_FEE_MZN)}/transf.)`
+              : 'Interno ERP'
+        }
+      ]
+    });
+
     notifyFounder(
       'Palavra-Passe Rodada com Segurança',
-      `Nova palavra-passe aleatória emitida para "${emailNorm}" pelo Fundador.`,
+      `Nova palavra-passe aleatória emitida para "${emailNorm}" e enviada aos e-mails do Fundador (${founderDispatch.founderEmails.join(', ')}).`,
       { userEmail: emailNorm, status: 'sucesso' }
     );
 
@@ -3414,23 +3518,51 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       plan: target.plan,
       companyName: target.companyName,
       rawPassword: newPassword,
-      mensagem: `Nova palavra-passe gerada e activada para ${emailNorm}!`
+      founderEmails: founderDispatch.founderEmails,
+      emailDelivery: founderDispatch.emailDelivery,
+      mailtoFounderUrl: founderDispatch.mailtoFounderUrl,
+      mensagem: `Nova palavra-passe gerada, sincronizada no Firebase e enviada para os e-mails do Fundador!`
     });
   });
 
   // Gerar / Renovar Credenciais para os 3 Pacotes (Starter/Bronze, Profissional/Silver, Empresarial/Gold) e Equipa Interna
-  app.post('/api/access/provision-package-credentials', requireSuperAdmin, async (_req: Request, res: Response) => {
+  app.post('/api/access/provision-package-credentials', requireSuperAdmin, async (req: Request, res: Response) => {
     try {
       const accountSpecs = [
-        { group: 'package', userId: 'usr_cli_bronze_04', clientId: 'cli_bronze', email: 'construcao@payrolltech.co.mz', packageLabel: 'Starter (Bronze)', priceLabel: '1.500 MT/mês' },
-        { group: 'package', userId: 'usr_cli_silver_05', clientId: 'cli_silver', email: 'educacao@payrolltech.co.mz', packageLabel: 'Profissional (Silver)', priceLabel: '3.500 MT/mês' },
-        { group: 'package', userId: 'usr_cli_gold_06', clientId: 'cli_gold', email: 'servicos@payrolltech.co.mz', packageLabel: 'Empresarial (Gold)', priceLabel: '6.900 MT/mês' },
-        { group: 'team', userId: 'usr_rh_02', clientId: 'cli_founders', email: 'rh@clickpay.co.mz', packageLabel: 'Equipa RH (Gestão de Folha)', priceLabel: 'Interno ERP' },
-        { group: 'team', userId: 'usr_contab_03', clientId: 'cli_founders', email: 'contabilidade@clickpay.co.mz', packageLabel: 'Contabilidade (PGC & AT)', priceLabel: 'Interno ERP' }
+        {
+          group: 'package',
+          userId: 'usr_cli_bronze_04',
+          clientId: 'cli_bronze',
+          plan: 'Bronze',
+          email: 'construcao@payrolltech.co.mz',
+          packageLabel: '1º Plano · Starter (Bronze)',
+          priceLabel: `${formatMzn(getPlanFeeMzn('Bronze'))}/mês (+ ${formatMzn(GATEWAY_TRANSFER_FEE_MZN)}/transf.)`
+        },
+        {
+          group: 'package',
+          userId: 'usr_cli_silver_05',
+          clientId: 'cli_silver',
+          plan: 'Silver',
+          email: 'educacao@payrolltech.co.mz',
+          packageLabel: '2º Plano · Profissional (Silver)',
+          priceLabel: `${formatMzn(getPlanFeeMzn('Silver'))}/mês (+ ${formatMzn(GATEWAY_TRANSFER_FEE_MZN)}/transf.)`
+        },
+        {
+          group: 'package',
+          userId: 'usr_cli_gold_06',
+          clientId: 'cli_gold',
+          plan: 'Gold',
+          email: 'servicos@payrolltech.co.mz',
+          packageLabel: '3º Plano · Empresarial (Gold)',
+          priceLabel: `${formatMzn(getPlanFeeMzn('Gold'))}/mês (+ ${formatMzn(GATEWAY_TRANSFER_FEE_MZN)}/transf.)`
+        },
+        { group: 'team', userId: 'usr_rh_02', clientId: 'cli_founders', plan: 'Gold', email: 'rh@clickpay.co.mz', packageLabel: 'Equipa RH (Gestão de Folha)', priceLabel: 'Interno ERP' },
+        { group: 'team', userId: 'usr_contab_03', clientId: 'cli_founders', plan: 'Gold', email: 'contabilidade@clickpay.co.mz', packageLabel: 'Contabilidade (PGC & AT)', priceLabel: 'Interno ERP' }
       ];
 
       const packages: any[] = [];
       const team: any[] = [];
+      const fsSyncDocs: Parameters<typeof syncClientRecordsToFirestoreRest>[1] = [];
 
       for (const spec of accountSpecs) {
         const target = systemUsersList.find(
@@ -3453,6 +3585,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
             u.password = hashed;
           }
         });
+        let matchedComp: any = null;
         baseDadosClientes.forEach((c) => {
           if (
             String(c.email || '').toLowerCase().trim() === emailNorm ||
@@ -3461,11 +3594,33 @@ export async function createApp(options?: { skipStatic?: boolean }) {
             if (!c.email) c.email = emailNorm;
             c.password = hashed;
             c.subscription_status = 'ativo';
+            if (spec.group === 'package') {
+              c.subscription_plan = spec.plan as any;
+              c.fee_base = getPlanFeeMzn(spec.plan);
+              c.fee_por_slip = getPlanExtraSlipFeeMzn(spec.plan);
+            }
+            matchedComp = c;
           }
         });
 
         if (!isEmailPasswordProviderDisabled && firebaseConfig && firebaseConfig.apiKey) {
           await syncUserToFirebase(emailNorm, newPassword).catch(() => {});
+        }
+
+        if (spec.group === 'package') {
+          fsSyncDocs.push({
+            id: spec.clientId,
+            email: emailNorm,
+            companyName: matchedComp?.nome || target.companyName,
+            name: target.name,
+            role: target.role,
+            plan: spec.plan,
+            phone: matchedComp?.telefone || target.phone,
+            nuit: matchedComp?.nuit,
+            feeBase: getPlanFeeMzn(spec.plan),
+            status: 'ativo',
+            passwordHash: hashed
+          });
         }
 
         const entry = {
@@ -3489,9 +3644,25 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       }
 
       saveRuntimeState();
+      await syncClientRecordsToFirestoreRest(req, fsSyncDocs);
+
+      const allAccounts = [...packages, ...team];
+      const founderDispatch = await dispatchCredentialEmailToFounders({
+        actionTitle: 'Credenciais dos 3 Pacotes (5.000 / 8.500 / 13.000 MT) e Equipa Renovadas',
+        accounts: allAccounts.map((acc) => ({
+          name: acc.name,
+          companyName: acc.companyName,
+          email: acc.email,
+          rawPassword: acc.rawPassword,
+          role: acc.packageLabel,
+          plan: acc.plan,
+          priceLabel: acc.priceLabel
+        }))
+      });
+
       notifyFounder(
         'Credenciais dos 3 Pacotes e Equipa Renovadas',
-        `Foram geradas novas credenciais PBKDF2-SHA256 para Starter, Profissional, Empresarial, RH e Contabilidade.`,
+        `Foram geradas novas credenciais PBKDF2-SHA256 para Starter (${formatMzn(getPlanFeeMzn('Bronze'))}), Profissional (${formatMzn(getPlanFeeMzn('Silver'))}), Empresarial (${formatMzn(getPlanFeeMzn('Gold'))}), RH e Contabilidade, e enviadas para ${founderDispatch.founderEmails.join(', ')}.`,
         { userEmail: CREDENCIAIS_FOUNDERS.email, status: 'sucesso' }
       );
 
@@ -3499,8 +3670,11 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         sucesso: true,
         packages,
         team,
-        allAccounts: [...packages, ...team],
-        mensagem: 'Novas credenciais geradas e activadas para os 3 pacotes e equipa de gestão!'
+        allAccounts,
+        founderEmails: founderDispatch.founderEmails,
+        emailDelivery: founderDispatch.emailDelivery,
+        mailtoFounderUrl: founderDispatch.mailtoFounderUrl,
+        mensagem: `Novas credenciais geradas, Firebase sincronizado e enviadas para ${founderDispatch.founderEmails.join(', ')}!`
       });
     } catch (err: any) {
       console.error('[Provision Package Credentials Error]:', err);
@@ -3774,7 +3948,42 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       });
 
       saveRuntimeState();
-      res.status(201).json({ success: true, mensagem: `Conta ${emailNorm} registada no Firebase com sucesso!` });
+      const matchedComp = baseDadosClientes.find(c => c.id === (companyId || 'cli_bronze') || String(c.email || '').toLowerCase().trim() === emailNorm);
+      await syncClientRecordsToFirestoreRest(req, [
+        {
+          id: matchedComp?.id || companyId || 'cli_bronze',
+          email: emailNorm,
+          companyName: matchedComp?.nome || 'Empresa ClickPay',
+          role,
+          plan: matchedComp?.subscription_plan || 'Bronze',
+          feeBase: matchedComp?.fee_base ?? getPlanFeeMzn(matchedComp?.subscription_plan || 'Bronze'),
+          status: matchedComp?.subscription_status || 'ativo',
+          passwordHash: hashedPass
+        }
+      ]);
+
+      const founderDispatch = await dispatchCredentialEmailToFounders({
+        actionTitle: 'Nova Conta Firebase Auth & ERP Criada',
+        accounts: [
+          {
+            name: matchedComp?.nome || emailNorm,
+            companyName: matchedComp?.nome || 'ClickPay ERP',
+            email: emailNorm,
+            rawPassword: cleanPass,
+            role,
+            plan: matchedComp?.subscription_plan || 'Bronze',
+            priceLabel: `${formatMzn(matchedComp?.fee_base ?? getPlanFeeMzn(matchedComp?.subscription_plan || 'Bronze'))}/mês (+ ${formatMzn(GATEWAY_TRANSFER_FEE_MZN)}/transf.)`
+          }
+        ]
+      });
+
+      res.status(201).json({
+        success: true,
+        founderEmails: founderDispatch.founderEmails,
+        emailDelivery: founderDispatch.emailDelivery,
+        mailtoFounderUrl: founderDispatch.mailtoFounderUrl,
+        mensagem: `Conta ${emailNorm} registada no Firebase e enviada aos e-mails do Fundador!`
+      });
     } catch (err: any) {
       res.status(500).json({ error: 'Erro ao criar conta no Firebase.' });
     }
@@ -3839,16 +4048,53 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       await syncUserToFirebase(effectiveEmail, cleanNewPass);
     }
 
+    const matchedComp = baseDadosClientes.find(c => String(c.email || '').toLowerCase().trim() === effectiveEmail);
+    const matchedSys = systemUsersList.find(u => String(u.email || '').toLowerCase().trim() === effectiveEmail);
+    await syncClientRecordsToFirestoreRest(req, [
+      {
+        id: matchedComp?.id || (isFounderTarget ? 'cli_founders' : undefined),
+        email: effectiveEmail,
+        companyName: matchedComp?.nome || matchedSys?.companyName,
+        name: matchedSys?.name,
+        role: matchedSys?.role || (isFounderTarget ? 'SUPER_ADMIN_PAYROLL' : 'CLIENTE_EMPRESA'),
+        plan: matchedComp?.subscription_plan || matchedSys?.plan,
+        feeBase: matchedComp?.fee_base ?? getPlanFeeMzn(matchedComp?.subscription_plan || matchedSys?.plan || 'Bronze'),
+        status: matchedSys?.status || matchedComp?.subscription_status || 'ativo',
+        passwordHash: hashed
+      }
+    ]);
+
+    const founderDispatch = await dispatchCredentialEmailToFounders({
+      actionTitle: isFounderTarget ? 'Palavra-Passe do Fundador Actualizada' : 'Credenciais de Acesso Actualizadas',
+      accounts: [
+        {
+          name: matchedSys?.name || (isFounderTarget ? 'Gerson Cumbane (Fundador)' : effectiveEmail),
+          companyName: matchedComp?.nome || matchedSys?.companyName || 'ClickPay Moçambique Lda',
+          email: effectiveEmail,
+          rawPassword: cleanNewPass,
+          role: matchedSys?.roleLabel || matchedSys?.role || (isFounderTarget ? 'SUPER_ADMIN_PAYROLL' : 'CLIENTE_EMPRESA'),
+          plan: matchedComp?.subscription_plan || matchedSys?.plan || 'Platinum',
+          priceLabel: matchedComp?.fee_base
+            ? `${formatMzn(matchedComp.fee_base)}/mês (+ ${formatMzn(GATEWAY_TRANSFER_FEE_MZN)}/transf.)`
+            : 'Mestre / Interno'
+        }
+      ]
+    });
+
     notifyFounder(
       'Credenciais de Acesso Atualizadas',
-      `A palavra-passe da conta "${emailNorm}" foi atualizada com sucesso pelo Fundador.`,
+      `A palavra-passe da conta "${emailNorm}" foi atualizada e enviada para ${founderDispatch.founderEmails.join(', ')}.`,
       { userEmail: effectiveEmail, status: 'sucesso' }
     );
 
     return res.json({
       sucesso: true,
       email: effectiveEmail,
-      mensagem: `Credenciais de acesso para ${effectiveEmail} atualizadas com sucesso!`
+      companyId: matchedComp?.id,
+      founderEmails: founderDispatch.founderEmails,
+      emailDelivery: founderDispatch.emailDelivery,
+      mailtoFounderUrl: founderDispatch.mailtoFounderUrl,
+      mensagem: `Credenciais para ${effectiveEmail} atualizadas, sincronizadas e enviadas aos e-mails do Fundador!`
     });
   });
 
@@ -3882,7 +4128,46 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       saveRuntimeState();
       await syncUserToFirebase(emailNorm, cleanPass);
 
-      res.json({ success: true, mensagem: `Senha do utilizador ${emailNorm} atualizada com sucesso!` });
+      const matchedComp = baseDadosClientes.find(c => String(c.email || '').toLowerCase().trim() === emailNorm);
+      const matchedSys = systemUsersList.find(u => String(u.email || '').toLowerCase().trim() === emailNorm);
+      await syncClientRecordsToFirestoreRest(req, [
+        {
+          id: matchedComp?.id || (isFounderEmail(emailNorm) ? 'cli_founders' : undefined),
+          email: emailNorm,
+          companyName: matchedComp?.nome || matchedSys?.companyName,
+          name: matchedSys?.name,
+          role: matchedSys?.role || 'CLIENTE_EMPRESA',
+          plan: matchedComp?.subscription_plan || matchedSys?.plan,
+          feeBase: matchedComp?.fee_base,
+          status: matchedComp?.subscription_status || 'ativo',
+          passwordHash: hashed
+        }
+      ]);
+
+      const founderDispatch = await dispatchCredentialEmailToFounders({
+        actionTitle: 'Palavra-Passe Firebase Auth Actualizada',
+        accounts: [
+          {
+            name: matchedSys?.name || matchedComp?.nome || emailNorm,
+            companyName: matchedComp?.nome || matchedSys?.companyName || 'ClickPay ERP',
+            email: emailNorm,
+            rawPassword: cleanPass,
+            role: matchedSys?.role || 'CLIENTE_EMPRESA',
+            plan: matchedComp?.subscription_plan || matchedSys?.plan || 'Bronze',
+            priceLabel: matchedComp?.fee_base
+              ? `${formatMzn(matchedComp.fee_base)}/mês (+ ${formatMzn(GATEWAY_TRANSFER_FEE_MZN)}/transf.)`
+              : 'Mestre / Interno'
+          }
+        ]
+      });
+
+      res.json({
+        success: true,
+        founderEmails: founderDispatch.founderEmails,
+        emailDelivery: founderDispatch.emailDelivery,
+        mailtoFounderUrl: founderDispatch.mailtoFounderUrl,
+        mensagem: `Senha de ${emailNorm} atualizada no Firebase e enviada para os e-mails do Fundador!`
+      });
     } catch (err: any) {
       res.status(500).json({ error: 'Erro ao atualizar senha.' });
     }
@@ -3923,7 +4208,42 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     });
     saveRuntimeState();
 
-    res.json({ sucesso: true, mensagem: `Cliente ${emailNorm} registado manualmente no ERP!` });
+    const matchedComp = baseDadosClientes.find(c => c.id === idNovaEmpresa);
+    await syncClientRecordsToFirestoreRest(req, [
+      {
+        id: idNovaEmpresa,
+        email: emailNorm,
+        companyName: matchedComp?.nome || idNovaEmpresa,
+        role: 'CLIENTE_EMPRESA',
+        plan: matchedComp?.subscription_plan || 'Bronze',
+        feeBase: matchedComp?.fee_base ?? getPlanFeeMzn(matchedComp?.subscription_plan || 'Bronze'),
+        status: matchedComp?.subscription_status || 'ativo',
+        passwordHash: hashed
+      }
+    ]);
+
+    const founderDispatch = await dispatchCredentialEmailToFounders({
+      actionTitle: 'Cliente Registado Manualmente pelo Fundador',
+      accounts: [
+        {
+          name: matchedComp?.nome || emailNorm,
+          companyName: matchedComp?.nome || idNovaEmpresa,
+          email: emailNorm,
+          rawPassword: cleanPass,
+          role: 'CLIENTE_EMPRESA',
+          plan: matchedComp?.subscription_plan || 'Bronze',
+          priceLabel: `${formatMzn(matchedComp?.fee_base ?? getPlanFeeMzn(matchedComp?.subscription_plan || 'Bronze'))}/mês (+ ${formatMzn(GATEWAY_TRANSFER_FEE_MZN)}/transf.)`
+        }
+      ]
+    });
+
+    res.json({
+      sucesso: true,
+      founderEmails: founderDispatch.founderEmails,
+      emailDelivery: founderDispatch.emailDelivery,
+      mailtoFounderUrl: founderDispatch.mailtoFounderUrl,
+      mensagem: `Cliente ${emailNorm} registado no ERP e credenciais enviadas aos e-mails do Fundador!`
+    });
   });
 
   // CONSULTA DE NUEL (REGISTO DE EMPRESAS DE MOÇAMBIQUE)
@@ -4300,8 +4620,9 @@ export async function createApp(options?: { skipStatic?: boolean }) {
 
       saveRuntimeState();
 
-      // Envio automático para o e-mail do Fundador (gersonjcumbane@gmail.com)
-      const founderEmail = 'gersonjcumbane@gmail.com';
+      // Envio automático para todos os e-mails do Fundador no sistema
+      const founderEmails = getFounderSystemEmails();
+      const founderEmail = founderEmails[0] || 'gersonjcumbane@gmail.com';
       const founderWhatsApp = (process.env.SUPPORT_WHATSAPP_PRIMARY || '258842014173').replace(/[^0-9]/g, '') || '258842014173';
       const assunto = `💳 [COMPROVATIVO #${reqId}] ${cleanEmpresa} — Pacote ${planSpec.name} (${formatMzn(numericAmount)})`;
       const corpoHtml = `<div style="font-family: Inter, -apple-system, sans-serif; color: #0f172a; max-width: 640px; border: 1px solid #e2e8f0; border-radius: 14px; overflow: hidden; margin: 0 auto; background: #ffffff;">
@@ -4319,7 +4640,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
               <tr><td style="padding: 5px 0; color: #64748b;"><strong>E-mail do Cliente:</strong></td><td style="padding: 5px 0; color: #1e3a8a; font-weight: 700;">${escapeHtmlForSupport(cleanEmail)}</td></tr>
               <tr><td style="padding: 5px 0; color: #64748b;"><strong>Contacto / WhatsApp:</strong></td><td style="padding: 5px 0; color: #0f172a;">${escapeHtmlForSupport(cleanContacto)}</td></tr>
               <tr><td style="padding: 5px 0; color: #64748b;"><strong>Pacote Escolhido:</strong></td><td style="padding: 5px 0; color: #059669; font-weight: 800;">${escapeHtmlForSupport(planSpec.name)} (${cycle === 'anual' ? 'Ciclo Anual' : 'Ciclo Mensal'})</td></tr>
-              <tr><td style="padding: 5px 0; color: #64748b;"><strong>Valor do Pacote:</strong></td><td style="padding: 5px 0; color: #0f172a; font-weight: 700;">${escapeHtmlForSupport(formatMzn(expectedFee))}</td></tr>
+              <tr><td style="padding: 5px 0; color: #64748b;"><strong>Valor do Pacote:</strong></td><td style="padding: 5px 0; color: #0f172a; font-weight: 700;">${escapeHtmlForSupport(formatMzn(expectedFee))} (+ ${escapeHtmlForSupport(formatMzn(GATEWAY_TRANSFER_FEE_MZN))}/transf. salário)</td></tr>
               <tr><td style="padding: 5px 0; color: #64748b;"><strong>Canal de Transferência:</strong></td><td style="padding: 5px 0; color: #0f172a; font-weight: 700;">${escapeHtmlForSupport(cleanMethod)}</td></tr>
               <tr><td style="padding: 5px 0; color: #64748b;"><strong>Referência / Talão:</strong></td><td style="padding: 5px 0; color: #0f172a; font-family: monospace; font-weight: 700;">${escapeHtmlForSupport(cleanRef)}</td></tr>
               <tr><td style="padding: 5px 0; color: #64748b;"><strong>Valor Transferido:</strong></td><td style="padding: 5px 0; color: #059669; font-weight: 800;">${escapeHtmlForSupport(formatMzn(numericAmount))}</td></tr>
@@ -4334,7 +4655,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       const waMsg = `💳 *COMPROVATIVO CLICKPAY #${reqId}*\nEmpresa: ${cleanEmpresa}\nNUIT: ${cleanNuit}\nE-mail: ${cleanEmail}\nPacote: ${planSpec.name} (${cycle})\nValor: ${formatMzn(numericAmount)}\nCanal: ${cleanMethod}\nRef: ${cleanRef}\nData: ${cleanDate}\nFicheiro: ${cleanFileName}`;
 
       const [emailDelivery, waDelivery] = await Promise.all([
-        enviarEmailServicoExterno(founderEmail, assunto, corpoHtml),
+        enviarEmailServicoExterno(founderEmails, assunto, corpoHtml),
         enviarWhatsAppServicoExterno(founderWhatsApp, waMsg, { requestId: reqId })
       ]);
 
@@ -4343,7 +4664,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
           id: `al_proof_${Date.now()}`,
           data_envio: nowIso,
           tipo_alerta: 'COMPROVATIVO_TRANSFERENCIA',
-          destinatario: founderEmail,
+          destinatario: founderEmails.join(', '),
           assunto,
           status: emailDelivery.sucesso ? 'ENVIADO' : 'FALHA',
           conteudo_html: corpoHtml,
@@ -4362,31 +4683,33 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         `Empresa: ${cleanEmpresa} (NUIT: ${cleanNuit})`,
         `Responsável: ${nomeCompletoUsuario}`,
         `E-mail: ${cleanEmail} | Tel: ${cleanContacto}`,
-        `Pacote Escolhido: ${planSpec.name} (${cycle}) - ${formatMzn(expectedFee)}`,
+        `Pacote Escolhido: ${planSpec.name} (${cycle}) - ${formatMzn(expectedFee)} (+ ${formatMzn(GATEWAY_TRANSFER_FEE_MZN)}/transf. salário)`,
         `Canal de Transferência: ${cleanMethod}`,
         `Referência: ${cleanRef}`,
         `Valor Transferido: ${formatMzn(numericAmount)}`,
         `Data: ${cleanDate}`,
         `Comprovativo: ${cleanFileName}`
       ].join('\n');
-      const mailtoUrl = `mailto:${founderEmail}?subject=${encodeURIComponent(assunto)}&body=${encodeURIComponent(plainMailBody)}`;
+      const mailtoUrl = `mailto:${founderEmails.join(',')}?subject=${encodeURIComponent(assunto)}&body=${encodeURIComponent(plainMailBody)}`;
 
       return res.status(201).json({
         sucesso: true,
         pendingApproval: true,
         pagamentos_bloqueados: PAYMENTS_MODULE_LOCKED,
         modo_sistema: PAYMENTS_MODULE_LOCKED ? 'apenas_facturacao' : 'completo',
-        mensagem: `Comprovativo de transferência validado e enviado automaticamente para ${founderEmail}. A sua conta permanece bloqueada até à confirmação do pagamento e emissão do código/credenciais.`,
+        mensagem: `Comprovativo de transferência validado e enviado automaticamente para os e-mails do Fundador (${founderEmails.join(', ')}). A sua conta permanece bloqueada até à confirmação do pagamento e emissão do código/credenciais.`,
         requestId: reqId,
         status: 'PENDENTE_PAGAMENTO',
         emailTarget: founderEmail,
+        founderEmails,
         plan: {
           id: planSpec.id,
           name: planSpec.name,
           internalCode: mappedPlan,
           billingCycle: cycle,
           expectedFee,
-          feePorSlip
+          feePorSlip,
+          transferFeeMzn: GATEWAY_TRANSFER_FEE_MZN
         },
         emailDelivery,
         mailtoUrl,
@@ -4717,6 +5040,22 @@ export async function createApp(options?: { skipStatic?: boolean }) {
 
       saveRuntimeState();
       await syncUserToFirebase(reqRecord.email, issuedPassword);
+      await syncClientRecordsToFirestoreRest(req, [
+        {
+          id: company.id,
+          email: reqRecord.email,
+          companyName: company.nome,
+          name: reqRecord.responsavel,
+          role: 'CLIENTE_EMPRESA',
+          plan: planSpec.internalCode,
+          phone: reqRecord.telefone,
+          nuit: company.nuit,
+          feeBase: reqRecord.valorEsperado,
+          nextBillingDate,
+          status: 'ativo',
+          passwordHash: hashedPassword
+        }
+      ]);
 
       const assunto = `✅ Pagamento Confirmado · Código e Credenciais ClickPay ERP (${planSpec.name})`;
       const corpoHtml = `<div style="font-family: Inter, -apple-system, sans-serif; color: #0f172a; max-width: 620px; border: 1px solid #e2e8f0; border-radius: 14px; overflow: hidden; margin: 0 auto; background: #ffffff;">
@@ -4733,14 +5072,16 @@ export async function createApp(options?: { skipStatic?: boolean }) {
               <tr><td style="padding: 5px 0; color: #047857;"><strong>E-mail de Acesso:</strong></td><td style="padding: 5px 0; color: #0f172a; font-weight: 700;">${escapeHtmlForSupport(reqRecord.email)}</td></tr>
               <tr><td style="padding: 5px 0; color: #047857;"><strong>Palavra-passe Emitida:</strong></td><td style="padding: 5px 0; color: #0f172a; font-family: monospace; font-weight: 700;">${escapeHtmlForSupport(issuedPassword)}</td></tr>
               <tr><td style="padding: 5px 0; color: #047857;"><strong>Pacote Ativado:</strong></td><td style="padding: 5px 0; color: #0f172a; font-weight: 700;">${escapeHtmlForSupport(planSpec.name)} (${cycle === 'anual' ? 'Anual' : 'Mensal'}) · Próx. renovação ${escapeHtmlForSupport(nextBillingDate)}</td></tr>
+              <tr><td style="padding: 5px 0; color: #047857;"><strong>Taxa Gateway Salários:</strong></td><td style="padding: 5px 0; color: #0f172a;">${escapeHtmlForSupport(formatMzn(GATEWAY_TRANSFER_FEE_MZN))} por transferência salarial</td></tr>
             </table>
           </div>
           <p style="font-size: 12.5px; color: #475569; margin-bottom: 0;">Utilize o Código de Ativação acima no portal ClickPay ou inicie sessão diretamente com o seu e-mail e palavra-passe.</p>
         </div>
       </div>`;
 
+      const founderEmails = getFounderSystemEmails();
       const [emailDelivery] = await Promise.all([
-        enviarEmailServicoExterno(reqRecord.email, assunto, corpoHtml, ['gersonjcumbane@gmail.com'])
+        enviarEmailServicoExterno(reqRecord.email, assunto, corpoHtml, founderEmails)
       ]);
 
       if (Array.isArray(alertHistory)) {
@@ -4748,7 +5089,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
           id: `al_appr_${Date.now()}`,
           data_envio: nowIso,
           tipo_alerta: 'PAGAMENTO_CONFIRMADO_CREDENCIAIS',
-          destinatario: reqRecord.email,
+          destinatario: `${reqRecord.email} (CC: ${founderEmails.join(', ')})`,
           assunto,
           status: emailDelivery.sucesso ? 'ENVIADO' : 'FALHA',
           conteudo_html: corpoHtml,
@@ -4758,7 +5099,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
 
       notifyFounder(
         'Pagamento Confirmado & Credenciais Emitidas',
-        `Confirmado pagamento de ${reqRecord.empresa} (${reqRecord.email}) para o pacote ${planSpec.name}. Código ${activationCodePrefix} emitido.`,
+        `Confirmado pagamento de ${reqRecord.empresa} (${reqRecord.email}) para o pacote ${planSpec.name}. Código ${activationCodePrefix} emitido e enviado para cliente e Fundador (${founderEmails.join(', ')}).`,
         { userEmail: reqRecord.email, requestId: reqRecord.id, status: 'sucesso' }
       );
 
@@ -4767,6 +5108,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         ``,
         `Confirmamos a receção da sua transferência no ClickPay ERP!`,
         `Pacote Ativado: ${planSpec.name} (${cycle === 'anual' ? 'Anual' : 'Mensal'})`,
+        `Taxa de Gateway por Transferência Salarial: ${formatMzn(GATEWAY_TRANSFER_FEE_MZN)}`,
         ``,
         `Código de Ativação: ${activationCode}`,
         `E-mail de Acesso: ${reqRecord.email}`,
@@ -4776,7 +5118,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         `Aceda ao sistema e clique em "Activar com Código Recebido" ou inicie sessão com as credenciais acima.`
       ].join('\n');
 
-      const mailtoUrl = `mailto:${reqRecord.email}?subject=${encodeURIComponent(assunto)}&body=${encodeURIComponent(plainBody)}`;
+      const mailtoUrl = `mailto:${reqRecord.email}?cc=${encodeURIComponent(founderEmails.join(','))}&subject=${encodeURIComponent(assunto)}&body=${encodeURIComponent(plainBody)}`;
       const clientPhoneDigits = String(reqRecord.telefone || '').replace(/[^0-9]/g, '');
       const whatsappUrl = clientPhoneDigits
         ? `https://wa.me/${clientPhoneDigits}?text=${encodeURIComponent(plainBody)}`
@@ -4797,6 +5139,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
           feeBase: reqRecord.valorEsperado,
           nextBillingDate
         },
+        founderEmails,
         emailDelivery,
         mailtoUrl,
         whatsappUrl
@@ -5032,8 +5375,55 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       ensureTenantContainers(novoCliente.id);
       saveRuntimeState();
       enviarEmailAlertaAssinatura(novoCliente);
+
+      await syncClientRecordsToFirestoreRest(req, [
+        {
+          id: novoCliente.id,
+          email: emailNorm || `${novoCliente.id}@clickpay.co.mz`,
+          companyName: novoCliente.nome,
+          name: novoCliente.nome,
+          role: 'CLIENTE_EMPRESA',
+          plan: novoCliente.subscription_plan,
+          phone: novoCliente.telefone,
+          nuit: novoCliente.nuit,
+          feeBase: novoCliente.fee_base,
+          nextBillingDate: novoCliente.next_billing_date,
+          logo: novoCliente.logo,
+          status: novoCliente.subscription_status,
+          passwordHash: hashedPassword
+        }
+      ]);
+
+      const founderDispatch = emailNorm
+        ? await dispatchCredentialEmailToFounders({
+            actionTitle: 'Nova Empresa Cliente & Credenciais Criadas',
+            accounts: [
+              {
+                name: novoCliente.nome,
+                companyName: novoCliente.nome,
+                email: emailNorm,
+                rawPassword: effectiveRawPass,
+                role: 'CLIENTE_EMPRESA',
+                plan: novoCliente.subscription_plan,
+                priceLabel: `${formatMzn(novoCliente.fee_base)}/mês (+ ${formatMzn(GATEWAY_TRANSFER_FEE_MZN)}/transf.)`
+              }
+            ]
+          })
+        : {
+            founderEmails: getFounderSystemEmails(),
+            emailDelivery: null,
+            mailtoFounderUrl: ''
+          };
+
       const { password: _pwd, ...safeCliente } = novoCliente as any;
-      res.status(201).json({ success: true, cliente: safeCliente });
+      res.status(201).json({
+        success: true,
+        cliente: safeCliente,
+        issuedPassword: emailNorm ? effectiveRawPass : undefined,
+        founderEmails: founderDispatch.founderEmails,
+        emailDelivery: founderDispatch.emailDelivery,
+        mailtoFounderUrl: founderDispatch.mailtoFounderUrl
+      });
     } catch (err: any) {
       res.status(500).json({ error: 'Erro ao criar registo de empresa cliente.' });
     }
@@ -5076,10 +5466,14 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       if (fee_base !== undefined) cliente.fee_base = Number(fee_base);
       if (fee_por_slip !== undefined) cliente.fee_por_slip = Number(fee_por_slip);
       if (next_billing_date !== undefined) cliente.next_billing_date = next_billing_date;
+      let issuedPassword: string | undefined;
+      let hashedUpdatePwd: string | undefined;
       if (password !== undefined && String(password).trim() !== '') {
         const cleanPwd = String(password).trim();
+        issuedPassword = cleanPwd;
         const emailNorm = String(cliente.email || '').toLowerCase().trim();
         const hashed = emailNorm ? await persistRotatedCredential(emailNorm, cleanPwd) : await hashPassword(cleanPwd);
+        hashedUpdatePwd = hashed;
         cliente.password = hashed;
         if (emailNorm) {
           systemUsersList.forEach(u => {
@@ -5101,8 +5495,57 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       syncCompanyGlobalsIfActive(cliente.id);
       saveRuntimeState();
       enviarEmailAlertaAssinatura(cliente);
+
+      await syncClientRecordsToFirestoreRest(req, [
+        {
+          id: cliente.id,
+          email: String(cliente.email || `${cliente.id}@clickpay.co.mz`).toLowerCase().trim(),
+          companyName: cliente.nome,
+          name: cliente.nome,
+          role: cliente.id === 'cli_founders' ? 'SUPER_ADMIN_PAYROLL' : 'CLIENTE_EMPRESA',
+          plan: cliente.subscription_plan,
+          phone: cliente.telefone,
+          nuit: cliente.nuit,
+          feeBase: cliente.fee_base,
+          nextBillingDate: cliente.next_billing_date,
+          logo: cliente.logo,
+          status: cliente.subscription_status,
+          ...(hashedUpdatePwd ? { passwordHash: hashedUpdatePwd } : {})
+        }
+      ]);
+
+      let founderDispatch: { founderEmails: string[]; emailDelivery: any; mailtoFounderUrl: string } | null = null;
+      if (issuedPassword && cliente.email) {
+        founderDispatch = await dispatchCredentialEmailToFounders({
+          actionTitle: 'Credenciais e Subscrição de Cliente Actualizadas',
+          accounts: [
+            {
+              name: cliente.nome,
+              companyName: cliente.nome,
+              email: String(cliente.email).toLowerCase().trim(),
+              rawPassword: issuedPassword,
+              role: 'CLIENTE_EMPRESA',
+              plan: cliente.subscription_plan,
+              priceLabel: `${formatMzn(cliente.fee_base)}/mês (+ ${formatMzn(GATEWAY_TRANSFER_FEE_MZN)}/transf.)`
+            }
+          ]
+        });
+      }
+
       const { password: _pwd, ...safeCliente } = cliente as any;
-      res.json({ success: true, mensagem: `Assinatura de ${cliente.nome} atualizada com sucesso!`, cliente: safeCliente });
+      res.json({
+        success: true,
+        mensagem: issuedPassword
+          ? `Assinatura de ${cliente.nome} atualizada e credenciais enviadas aos e-mails do Fundador!`
+          : `Assinatura de ${cliente.nome} atualizada com sucesso!`,
+        cliente: safeCliente,
+        ...(issuedPassword ? { issuedPassword } : {}),
+        ...(founderDispatch ? {
+          founderEmails: founderDispatch.founderEmails,
+          emailDelivery: founderDispatch.emailDelivery,
+          mailtoFounderUrl: founderDispatch.mailtoFounderUrl
+        } : {})
+      });
     } catch (err: any) {
       res.status(500).json({ error: 'Erro ao atualizar dados da assinatura do cliente.' });
     }
@@ -7755,7 +8198,7 @@ Host: https://clickpay.co.mz
     try {
       const ctx = resolveTenantContext(req);
       const { listaTrabalhadores, banco_origem } = req.body;
-      const taxaPorTrabalhador = 35.00;
+      const taxaPorTrabalhador = GATEWAY_TRANSFER_FEE_MZN;
 
       if (!listaTrabalhadores || listaTrabalhadores.length === 0) {
         return res.status(400).json({ erro: 'Lista de transferência em lote vazia.' });
@@ -7952,7 +8395,7 @@ Host: https://clickpay.co.mz
         }
       });
 
-      const taxaPorTrabalhador = 35.00;
+      const taxaPorTrabalhador = GATEWAY_TRANSFER_FEE_MZN;
       const totalTaxasPlataforma = ctx.company.employees.length * taxaPorTrabalhador;
       const custoTotalOperacao = totalSalariosLiquidos + totalTaxasPlataforma;
 
@@ -8094,7 +8537,7 @@ Host: https://clickpay.co.mz
       let totalFinanciado = 0;
 
       for (const trabalhador of listaTrabalhadores) {
-        const taxaConveniencia = 15.00;
+        const taxaConveniencia = GATEWAY_TRANSFER_FEE_MZN;
         const valorLiquido = Number(trabalhador.salarioLiquido) || 0;
         totalFinanciado += valorLiquido + taxaConveniencia;
         const phone = trabalhador.telefone || trabalhador.carteira_movel || '841234567';
@@ -8117,12 +8560,14 @@ Host: https://clickpay.co.mz
         });
       }
 
+      const totalTaxasGateway = listaTrabalhadores.length * GATEWAY_TRANSFER_FEE_MZN;
       return res.json({
         sucesso: true,
         mensagem: `Lote de salários processado via Mobile Money Gateway! Total de ${listaTrabalhadores.length} trabalhadores.`,
+        transferFeeMzn: GATEWAY_TRANSFER_FEE_MZN,
         resumoFinanceiro: {
-          totalLiquidoDisparado: totalFinanciado - (listaTrabalhadores.length * 15),
-          totalTaxasGanhasStartup: listaTrabalhadores.length * 15,
+          totalLiquidoDisparado: totalFinanciado - totalTaxasGateway,
+          totalTaxasGanhasStartup: totalTaxasGateway,
           debitoTotalContaEmpresa: totalFinanciado
         },
         detalheTransacoes: logsTransacoes
@@ -8148,6 +8593,7 @@ Host: https://clickpay.co.mz
     return res.json({
       sucesso: true,
       baseUrl,
+      transferFeeMzn: GATEWAY_TRANSFER_FEE_MZN,
       gateways,
       transactions: listMobileTransactions(50)
     });
@@ -8954,6 +9400,248 @@ Host: https://clickpay.co.mz
     }
   }
 
+  function getFounderSystemEmails(): string[] {
+    const candidates = [
+      ...CREDENCIAIS_FOUNDERS.emails,
+      otpSecurityConfig?.founderEmail,
+      alertConfig?.email_destino,
+      process.env.SUPPORT_EMAIL_PRIMARY,
+      process.env.SUPPORT_EMAIL_CC
+    ];
+    return Array.from(
+      new Set(
+        candidates
+          .map((e) => String(e || '').toLowerCase().trim())
+          .filter((e) => e && e.includes('@'))
+      )
+    );
+  }
+
+  async function dispatchCredentialEmailToFounders(params: {
+    actionTitle: string;
+    accounts: Array<{
+      name?: string;
+      companyName?: string;
+      email: string;
+      rawPassword: string;
+      role?: string;
+      plan?: string;
+      priceLabel?: string;
+      apiToken?: string;
+    }>;
+  }) {
+    const founderEmails = getFounderSystemEmails();
+    const nowIso = new Date().toISOString();
+    const assunto = `🔐 [ClickPay ERP] ${params.actionTitle} (${params.accounts.length === 1 ? params.accounts[0].email : `${params.accounts.length} contas`})`;
+
+    const rowsHtml = params.accounts
+      .map(
+        (acc) => `
+          <tr>
+            <td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: 700; color: #0f172a;">${escapeHtmlForSupport(acc.companyName || acc.name || 'ClickPay ERP')}</td>
+            <td style="padding: 8px; border: 1px solid #e2e8f0; font-family: monospace; color: #1e3a8a; font-weight: 700;">${escapeHtmlForSupport(acc.email)}</td>
+            <td style="padding: 8px; border: 1px solid #e2e8f0; font-family: monospace; font-weight: 800; color: #065f46; background: #ecfdf5;">${escapeHtmlForSupport(acc.rawPassword)}</td>
+            <td style="padding: 8px; border: 1px solid #e2e8f0; color: #334155;">${escapeHtmlForSupport(acc.role || 'CLIENTE_EMPRESA')} · ${escapeHtmlForSupport(acc.plan || 'Starter')}</td>
+            <td style="padding: 8px; border: 1px solid #e2e8f0; color: #0f172a;">${escapeHtmlForSupport(acc.priceLabel || '—')}</td>
+          </tr>
+        `
+      )
+      .join('');
+
+    const corpoHtml = `<div style="font-family: Inter, -apple-system, sans-serif; color: #0f172a; max-width: 760px; border: 1px solid #e2e8f0; border-radius: 14px; overflow: hidden; margin: 0 auto; background: #ffffff;">
+      <div style="background: linear-gradient(135deg, #0f172a, #1e3a8a); padding: 22px; color: #ffffff;">
+        <p style="margin: 0; font-size: 11px; color: #93c5fd; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;">ClickPay ERP Moçambique · Cofre de Credenciais do Fundador</p>
+        <h2 style="margin: 6px 0 0 0; font-size: 18px; font-weight: 800;">${escapeHtmlForSupport(params.actionTitle)}</h2>
+      </div>
+      <div style="padding: 22px; line-height: 1.55;">
+        <p style="margin-top: 0; font-size: 13px; color: #334155;">Registo automático despachado para todos os e-mails administrativos do Fundador (<b>${escapeHtmlForSupport(founderEmails.join(', '))}</b>). Taxa de gateway por transferência de salário ativa: <b>${escapeHtmlForSupport(formatMzn(GATEWAY_TRANSFER_FEE_MZN))}</b>.</p>
+        <table style="width: 100%; border-collapse: collapse; font-size: 12px; margin: 16px 0;">
+          <thead>
+            <tr style="background: #f1f5f9; text-align: left;">
+              <th style="padding: 8px; border: 1px solid #e2e8f0;">Empresa / Titular</th>
+              <th style="padding: 8px; border: 1px solid #e2e8f0;">E-mail de Acesso</th>
+              <th style="padding: 8px; border: 1px solid #e2e8f0;">Palavra-passe</th>
+              <th style="padding: 8px; border: 1px solid #e2e8f0;">Função / Plano</th>
+              <th style="padding: 8px; border: 1px solid #e2e8f0;">Mensalidade &amp; Taxa</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+        <p style="font-size: 11px; color: #64748b; margin-bottom: 0;">Emitido em ${escapeHtmlForSupport(nowIso)} · Todas as palavras-passe são armazenadas em hash PBKDF2-SHA256 no servidor e sincronizadas com o Firebase.</p>
+      </div>
+    </div>`;
+
+    const emailDelivery = await enviarEmailServicoExterno(founderEmails, assunto, corpoHtml);
+
+    if (Array.isArray(alertHistory)) {
+      const sanitizedHtml = corpoHtml.replace(
+        /<td style="padding: 8px; border: 1px solid #e2e8f0; font-family: monospace; font-weight: 800; color: #065f46; background: #ecfdf5;">.*?<\/td>/g,
+        '<td style="padding: 8px; border: 1px solid #e2e8f0; font-family: monospace;">••••••••••••</td>'
+      );
+      alertHistory.unshift({
+        id: `al_cred_${Date.now()}`,
+        data_envio: nowIso,
+        tipo_alerta: 'CREDENCIAL_EMITIDA_FUNDADOR',
+        destinatario: founderEmails.join(', '),
+        assunto,
+        status: emailDelivery.sucesso ? 'ENVIADO' : 'FALHA',
+        conteudo_html: sanitizedHtml,
+        detalhes_sucesso: `Credenciais encaminhadas para ${founderEmails.join(', ')} (${emailDelivery.gateway}).`
+      });
+    }
+
+    const plainLines = [
+      `ClickPay ERP — ${params.actionTitle}`,
+      `Destinatários Fundador: ${founderEmails.join(', ')}`,
+      `Taxa Gateway por Transferência Salarial: ${formatMzn(GATEWAY_TRANSFER_FEE_MZN)}`,
+      '',
+      ...params.accounts.map((acc, idx) =>
+        [
+          `${idx + 1}. ${acc.companyName || acc.name || acc.email}`,
+          `   E-mail: ${acc.email}`,
+          `   Palavra-passe: ${acc.rawPassword}`,
+          `   Função / Plano: ${acc.role || 'CLIENTE_EMPRESA'} (${acc.plan || 'Starter'})`,
+          acc.priceLabel ? `   Tarifário: ${acc.priceLabel}` : '',
+          acc.apiToken ? `   Token API: ${acc.apiToken}` : ''
+        ]
+          .filter(Boolean)
+          .join('\n')
+      )
+    ].join('\n');
+
+    const mailtoFounderUrl = `mailto:${founderEmails.join(',')}?subject=${encodeURIComponent(assunto)}&body=${encodeURIComponent(plainLines)}`;
+    return { founderEmails, emailDelivery, mailtoFounderUrl };
+  }
+
+  function toFirestoreFieldValue(val: any): any {
+    if (typeof val === 'boolean') return { booleanValue: val };
+    if (typeof val === 'number') {
+      return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
+    }
+    return { stringValue: String(val ?? '') };
+  }
+
+  async function syncClientRecordsToFirestoreRest(
+    req: Request,
+    records: Array<{
+      id?: string;
+      email: string;
+      companyName?: string;
+      name?: string;
+      role?: string;
+      plan?: string;
+      phone?: string;
+      nuit?: string;
+      feeBase?: number;
+      nextBillingDate?: string;
+      logo?: string;
+      status?: string;
+      passwordHash?: string;
+    }>
+  ): Promise<void> {
+    if (!firebaseConfig?.projectId || !firebaseConfig?.apiKey || !records.length) return;
+    const headerTok = typeof req.headers['x-firebase-id-token'] === 'string' ? req.headers['x-firebase-id-token'].trim() : '';
+    const bodyTok = typeof req.body?.firebaseIdToken === 'string' ? req.body.firebaseIdToken.trim() : '';
+    const idToken = headerTok || bodyTok;
+    if (idToken.length < 20) return;
+
+    const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
+    const baseDocUrl = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${dbId}/documents`;
+    const nowIso = new Date().toISOString();
+
+    const patchDoc = async (colName: string, docId: string, fields: Record<string, any>) => {
+      try {
+        const keys = Object.keys(fields);
+        if (!keys.length) return;
+        const maskQuery = keys.map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
+        const firestoreFields: Record<string, any> = {};
+        keys.forEach((k) => {
+          firestoreFields[k] = toFirestoreFieldValue(fields[k]);
+        });
+        await fetch(`${baseDocUrl}/${colName}/${encodeURIComponent(docId)}?${maskQuery}&key=${firebaseConfig.apiKey}`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`
+          },
+          body: JSON.stringify({ fields: firestoreFields })
+        }).catch(() => {});
+      } catch {
+        // Ignorar falha silenciosa; o SDK cliente também efetua sincronização
+      }
+    };
+
+    for (const rec of records) {
+      const emailNorm = String(rec.email || '').toLowerCase().trim();
+      if (!emailNorm) continue;
+      const docId =
+        rec.id ||
+        (emailNorm === 'construcao@payrolltech.co.mz'
+          ? 'cli_bronze'
+          : emailNorm === 'educacao@payrolltech.co.mz'
+          ? 'cli_silver'
+          : emailNorm === 'servicos@payrolltech.co.mz'
+          ? 'cli_gold'
+          : `cli_${emailNorm.replace(/[^a-z0-9]/g, '_').slice(0, 24)}`);
+
+      const rawSt = String(rec.status || 'ativo').toLowerCase();
+      const saasStatus = rawSt === 'pendente' ? 'Pendente' : rawSt === 'suspenso' || rawSt === 'inativo' ? 'Suspenso' : 'Ativo';
+      const erpStatus = rawSt === 'pendente' ? 'pendente' : rawSt === 'suspenso' || rawSt === 'inativo' ? 'suspenso' : 'ativo';
+      const normPlan = normalizeSubscriptionPlan(rec.plan || 'Bronze');
+
+      const saasFields: Record<string, any> = {
+        id: docId,
+        email: emailNorm,
+        status: saasStatus,
+        plan: String(rec.plan || normPlan).substring(0, 64),
+        updatedAt: nowIso
+      };
+      if (rec.companyName) {
+        saasFields.companyName = String(rec.companyName).substring(0, 256);
+        saasFields.tradeName = String(rec.companyName).substring(0, 256);
+      }
+      if (rec.name) saasFields.adminName = String(rec.name).substring(0, 256);
+      if (rec.role) saasFields.role = String(rec.role).substring(0, 64);
+      if (rec.phone) saasFields.phone = String(rec.phone).substring(0, 64);
+      if (rec.nuit) saasFields.nuit = String(rec.nuit).substring(0, 32);
+      if (rec.feeBase !== undefined) saasFields.monthlyFee = Number(rec.feeBase);
+      if (rec.nextBillingDate) saasFields.nextBillingDate = String(rec.nextBillingDate).substring(0, 32);
+      if (typeof rec.logo === 'string') saasFields.logo = rec.logo.substring(0, 145000);
+      if (rec.passwordHash) saasFields.adminPassword = String(rec.passwordHash).substring(0, 256);
+
+      const erpFields: Record<string, any> = {
+        id: docId,
+        email: emailNorm,
+        subscription_status: erpStatus,
+        subscription_plan: normPlan,
+        updatedAt: nowIso
+      };
+      if (rec.companyName) erpFields.nome = String(rec.companyName).substring(0, 256);
+      if (rec.nuit) erpFields.nuit = String(rec.nuit).substring(0, 32);
+      if (rec.phone) erpFields.telefone = String(rec.phone).substring(0, 64);
+      if (rec.feeBase !== undefined) erpFields.fee_base = Number(rec.feeBase);
+      if (typeof rec.logo === 'string') erpFields.logo = rec.logo.substring(0, 145000);
+      if (rec.passwordHash) erpFields.passwordHash = String(rec.passwordHash).substring(0, 256);
+
+      const compFields: Record<string, any> = {
+        id: docId,
+        email: emailNorm,
+        status: erpStatus,
+        plano: normPlan,
+        updatedAt: nowIso
+      };
+      if (rec.companyName || rec.name) compFields.nome = String(rec.companyName || rec.name).substring(0, 256);
+      if (rec.nuit) compFields.nuit = String(rec.nuit).substring(0, 32);
+      if (typeof rec.logo === 'string') compFields.logo = rec.logo.substring(0, 145000);
+
+      await Promise.all([
+        patchDoc('saas_clients', docId, saasFields),
+        patchDoc('erp_clients', docId, erpFields),
+        patchDoc('companies', docId, compFields)
+      ]);
+    }
+  }
+
   async function enviarWhatsAppServicoExterno(
     telefoneDestino: string,
     mensagemTexto: string,
@@ -9137,6 +9825,7 @@ Host: https://clickpay.co.mz
     const planFormatted = cliente.subscription_plan || 'Bronze';
     const feeBaseMZ = (cliente.fee_base || getPlanFeeMzn(planFormatted)).toLocaleString('pt-MZ', { minimumFractionDigits: 2 });
     const feeSlipMZ = (cliente.fee_por_slip || getPlanExtraSlipFeeMzn(planFormatted)).toLocaleString('pt-MZ', { minimumFractionDigits: 2 });
+    const feeGwMZ = GATEWAY_TRANSFER_FEE_MZN.toLocaleString('pt-MZ', { minimumFractionDigits: 2 });
     const nextBilling = cliente.next_billing_date || 'N/A';
 
     const conteudo_html = `<div style="font-family: sans-serif; color: #1e293b; max-width: 600px; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05); margin: 0 auto; background: #ffffff;">
@@ -9169,6 +9858,10 @@ Host: https://clickpay.co.mz
               <td style="padding: 6px 0; color: #0f172a;">${feeSlipMZ} MT</td>
             </tr>
             <tr>
+              <td style="padding: 6px 0; color: #64748b; font-weight: bold;">Taxa Gateway (Transf. Salário):</td>
+              <td style="padding: 6px 0; color: #0f172a;">${feeGwMZ} MT</td>
+            </tr>
+            <tr>
               <td style="padding: 6px 0; color: #64748b; font-weight: bold;">Próxima Faturação:</td>
               <td style="padding: 6px 0; color: #1e3a8a; font-weight: bold;">${nextBilling}</td>
             </tr>
@@ -9194,7 +9887,7 @@ Host: https://clickpay.co.mz
 
     const assunto = `✅ ASSINATURA ATIVADA - Plano ${planFormatted} (${cliente.nome})`;
 
-    enviarEmailServicoExterno(cliente.email, assunto, conteudo_html).then(resultadoEnvio => {
+    enviarEmailServicoExterno(cliente.email, assunto, conteudo_html, getFounderSystemEmails()).then(resultadoEnvio => {
       const novoAl = {
         id: idAlerta,
         data_envio: dataEnvio,

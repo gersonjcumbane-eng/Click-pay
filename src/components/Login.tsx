@@ -984,7 +984,7 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
                         ? 'bg-amber-100 border-amber-300 text-amber-950 font-black'
                         : 'bg-slate-50 hover:bg-amber-50 border-slate-200 text-slate-700'
                     }`}
-                    title="1.500 MT/mês - Até 5 colaboradores"
+                    title="5.000 MT/mês - Até 5 colaboradores (+ 35 MT/transferência de salário)"
                   >
                     🥉 Starter
                   </button>
@@ -998,7 +998,7 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
                         ? 'bg-blue-100 border-blue-300 text-blue-950 font-black'
                         : 'bg-slate-50 hover:bg-blue-50 border-slate-200 text-slate-700'
                     }`}
-                    title="3.500 MT/mês - Até 20 colaboradores"
+                    title="8.500 MT/mês - Até 20 colaboradores (+ 35 MT/transferência de salário)"
                   >
                     🥈 Profissional
                   </button>
@@ -1012,7 +1012,7 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
                         ? 'bg-emerald-100 border-emerald-300 text-emerald-950 font-black'
                         : 'bg-slate-50 hover:bg-emerald-50 border-slate-200 text-slate-700'
                     }`}
-                    title="6.900 MT/mês - Até 50 colaboradores"
+                    title="13.000 MT/mês - Até 50 colaboradores (+ 35 MT/transferência de salário)"
                   >
                     🥇 Empresarial
                   </button>

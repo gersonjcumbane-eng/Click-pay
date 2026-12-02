@@ -43,6 +43,7 @@ import {
   PAYMENTS_MODULE_LOCKED,
   PAYMENTS_LOCKED_MESSAGE
 } from './lib/authSession';
+import { getPlanFeeMzn } from './lib/pricing';
 import {
   auth,
   consumeGoogleRedirectResult,
@@ -1120,7 +1121,7 @@ export default function App() {
               }</span></div>
               <div>Data de Renovação: <span className="font-bold text-slate-700">{company.next_billing_date || 'N/D'}</span></div>
               <div>NUIT da Empresa: <span className="font-bold text-slate-700">{company.nuit}</span></div>
-              <div>Mensalidade Estimada: <span className="font-bold text-slate-700">{(company.fee_base || 1500).toLocaleString()} MT</span></div>
+              <div>Mensalidade Estimada: <span className="font-bold text-slate-700">{(company.fee_base || getPlanFeeMzn(company.subscription_plan)).toLocaleString('pt-MZ')} MT</span></div>
             </div>
           </div>
 
