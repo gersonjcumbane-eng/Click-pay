@@ -5,11 +5,12 @@
 
 import React, { useState, useEffect } from 'react';
 import { motion } from 'motion/react';
-import { ShieldCheck, Lock, Mail, ChevronRight, AlertCircle, KeyRound, ArrowLeft, RefreshCw, CheckCircle2, MessageCircle, Eye, EyeOff, X, QrCode } from 'lucide-react';
+import { ShieldCheck, Lock, Mail, ChevronRight, AlertCircle, KeyRound, ArrowLeft, RefreshCw, CheckCircle2, MessageCircle, Eye, EyeOff, X, QrCode, ExternalLink, Copy, Download, Send } from 'lucide-react';
 import {
   auth,
   authenticateClientInFirebase,
   signInWithGoogleAccount,
+  signInWithGoogleRedirect,
   consumeGoogleRedirectResult,
   provisionOrLookupGoogleClientInCloud,
   signOutGoogleSession,
@@ -61,8 +62,37 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
   const [resetPassword, setResetPassword] = useState('');
   const [resetConfirmPassword, setResetConfirmPassword] = useState('');
   const [showResetPwd, setShowResetPwd] = useState(false);
+  const [provisionAllPackages, setProvisionAllPackages] = useState(true);
   const [resetLoading, setResetLoading] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
+  const [googleRecoveryMeta, setGoogleRecoveryMeta] = useState<{
+    isInIframe?: boolean;
+    canUseRedirect?: boolean;
+    needsNewTab?: boolean;
+    code?: string;
+  } | null>(null);
+  const [resetRecoveryMeta, setResetRecoveryMeta] = useState<{
+    isInIframe?: boolean;
+    canUseRedirect?: boolean;
+    needsNewTab?: boolean;
+    code?: string;
+  } | null>(null);
+  const [issuedResetBundle, setIssuedResetBundle] = useState<{
+    founderEmail: string;
+    mensagem: string;
+    accounts: Array<{
+      packageLabel?: string;
+      priceLabel?: string;
+      name?: string;
+      companyName?: string;
+      email: string;
+      rawPassword: string;
+      plan?: string;
+    }>;
+    founderEmails: string[];
+    mailtoFounderUrl: string;
+  } | null>(null);
+  const [copiedResetId, setCopiedResetId] = useState<string | null>(null);
 
   // Estados para Verificação de 2 Fatores (OTP)
   const [otpStep, setOtpStep] = useState(false);
@@ -376,9 +406,16 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
       return;
     }
     if (!gRes.ok || (!gRes.googleAccessToken && !gRes.idToken) || !gRes.email) {
+      setGoogleRecoveryMeta({
+        isInIframe: gRes.isInIframe,
+        canUseRedirect: gRes.canUseRedirect,
+        needsNewTab: gRes.needsNewTab,
+        code: gRes.code
+      });
       setError(gRes.error || 'Falha na autenticação com Gmail.');
       return;
     }
+    setGoogleRecoveryMeta(null);
 
     const ensureIsolatedTenantSnapshot = (client: { id: string; companyName: string; email: string; plan: string; status: string }) => {
       try {
@@ -529,6 +566,7 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
 
   const handleGoogleSignIn = async () => {
     setError(null);
+    setGoogleRecoveryMeta(null);
     setGoogleLoading(true);
     try {
       const gRes = await signInWithGoogleAccount();
@@ -538,9 +576,26 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
     }
   };
 
+  const handleGoogleRedirectRecovery = async () => {
+    setError(null);
+    setGoogleLoading(true);
+    const rRes = await signInWithGoogleRedirect();
+    if (!rRes.ok) {
+      setGoogleLoading(false);
+      setGoogleRecoveryMeta({
+        isInIframe: rRes.isInIframe,
+        canUseRedirect: rRes.canUseRedirect,
+        needsNewTab: rRes.needsNewTab,
+        code: rRes.code
+      });
+      setError(rRes.error || 'Não foi possível redirecionar para a Conta Google.');
+    }
+  };
+
   const handleResetPasswordWithGoogle = async (e: React.FormEvent) => {
     e.preventDefault();
     setResetError(null);
+    setResetRecoveryMeta(null);
     const cleanPwd = resetPassword.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
     if (cleanPwd.length < 8) {
       setResetError('A nova palavra-passe deve ter pelo menos 8 caracteres.');
@@ -558,6 +613,12 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
         return;
       }
       if (!gRes.ok || (!gRes.googleAccessToken && !gRes.idToken) || !gRes.email) {
+        setResetRecoveryMeta({
+          isInIframe: gRes.isInIframe,
+          canUseRedirect: gRes.canUseRedirect,
+          needsNewTab: gRes.needsNewTab,
+          code: gRes.code
+        });
         setResetError(gRes.error || 'Confirme a sua identidade com a conta Google para atualizar a senha.');
         return;
       }
@@ -568,7 +629,8 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
         body: JSON.stringify({
           googleAccessToken: gRes.googleAccessToken,
           idToken: gRes.idToken,
-          newPassword: cleanPwd
+          newPassword: cleanPwd,
+          provisionAllPackages
         })
       }).catch(() => null);
 
@@ -593,6 +655,16 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
           setResetModalOpen(false);
           setResetPassword('');
           setResetConfirmPassword('');
+          if (Array.isArray(data.issuedPackageAccounts) && data.issuedPackageAccounts.length > 0) {
+            setIssuedResetBundle({
+              founderEmail: gRes.email,
+              mensagem: data.mensagem || 'Credenciais atualizadas e enviadas para os e-mails do Fundador.',
+              accounts: data.issuedPackageAccounts,
+              founderEmails: Array.isArray(data.founderEmails) ? data.founderEmails : [],
+              mailtoFounderUrl: data.mailtoFounderUrl || ''
+            });
+            return;
+          }
           onLoginSuccess();
           return;
         }
@@ -606,6 +678,14 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
           email: gRes.email,
           displayName: gRes.displayName
         });
+        const isAutoProvisionedId =
+          client.id.startsWith('cli_google_') ||
+          client.id.startsWith('cli_fb_') ||
+          client.id.startsWith('cli_pending_');
+        if (client.unauthorized || isAutoProvisionedId || client.status !== 'ativo') {
+          setResetError('Conta Gmail não autorizada ou pendente de ativação pelo Fundador.');
+          return;
+        }
         await updateLocalVaultPassword(gRes.email, cleanPwd, client.companyName, client.id);
         persistUserSession(
           `token_google_${client.id}`,
@@ -699,10 +779,38 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
             <motion.div 
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
-              className="p-3 bg-rose-50 text-rose-800 border border-rose-100 rounded-xl text-xs font-semibold flex items-center gap-2"
+              className="p-3 bg-rose-50 text-rose-800 border border-rose-100 rounded-xl text-xs font-semibold space-y-2"
             >
-              <AlertCircle size={16} className="shrink-0" />
-              <span>{error}</span>
+              <div className="flex items-start gap-2">
+                <AlertCircle size={16} className="shrink-0 mt-0.5" />
+                <span>{error}</span>
+              </div>
+              {(googleRecoveryMeta?.canUseRedirect || googleRecoveryMeta?.needsNewTab) && (
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {googleRecoveryMeta.canUseRedirect && (
+                    <button
+                      type="button"
+                      onClick={handleGoogleRedirectRecovery}
+                      disabled={googleLoading}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-900 hover:bg-blue-950 text-white text-[11px] font-bold cursor-pointer"
+                    >
+                      <RefreshCw size={12} />
+                      <span>Entrar via Redireccionamento Google</span>
+                    </button>
+                  )}
+                  {googleRecoveryMeta.needsNewTab && (
+                    <a
+                      href={typeof window !== 'undefined' ? window.location.href : '/?login=true'}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-black text-white text-[11px] font-bold"
+                    >
+                      <ExternalLink size={12} />
+                      <span>Abrir Portal num Novo Separador (Google Auth)</span>
+                    </a>
+                  )}
+                </div>
+              )}
             </motion.div>
           )}
 
@@ -1146,9 +1254,36 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
             </div>
 
             {resetError && (
-              <div className="p-3 bg-rose-50 text-rose-800 border border-rose-200 rounded-xl text-xs font-semibold flex items-center gap-2">
-                <AlertCircle size={15} className="shrink-0" />
-                <span>{resetError}</span>
+              <div className="p-3 bg-rose-50 text-rose-800 border border-rose-200 rounded-xl text-xs font-semibold space-y-2">
+                <div className="flex items-start gap-2">
+                  <AlertCircle size={15} className="shrink-0 mt-0.5" />
+                  <span>{resetError}</span>
+                </div>
+                {(resetRecoveryMeta?.canUseRedirect || resetRecoveryMeta?.needsNewTab) && (
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {resetRecoveryMeta.needsNewTab && (
+                      <a
+                        href={typeof window !== 'undefined' ? window.location.href : '/?login=true'}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-black text-white text-[11px] font-bold"
+                      >
+                        <ExternalLink size={12} />
+                        <span>Abrir Portal num Novo Separador (Google Auth)</span>
+                      </a>
+                    )}
+                    {resetRecoveryMeta.canUseRedirect && (
+                      <button
+                        type="button"
+                        onClick={handleGoogleRedirectRecovery}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-900 hover:bg-blue-950 text-white text-[11px] font-bold cursor-pointer"
+                      >
+                        <RefreshCw size={12} />
+                        <span>Autenticar via Redireccionamento</span>
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 
@@ -1188,6 +1323,19 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
                 />
               </div>
 
+              <label className="flex items-start gap-2.5 p-2.5 rounded-xl bg-blue-50/70 border border-blue-200/80 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={provisionAllPackages}
+                  onChange={(e) => setProvisionAllPackages(e.target.checked)}
+                  className="mt-0.5 rounded border-slate-300 text-blue-900 focus:ring-blue-900"
+                />
+                <span className="text-[11px] text-slate-700 leading-snug">
+                  <strong className="text-blue-950 block">Se for Fundador: renovar também os 3 Pacotes (5.000 / 8.500 / 13.000 MT)</strong>
+                  Sincroniza com o Firebase e envia automaticamente para os e-mails do Fundador.
+                </span>
+              </label>
+
               <div className="flex items-center justify-end gap-2 pt-2">
                 <button
                   type="button"
@@ -1212,6 +1360,130 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
                 </button>
               </div>
             </form>
+          </motion.div>
+        </div>
+      )}
+
+      {issuedResetBundle && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <motion.div
+            initial={{ opacity: 0, scale: 0.96 }}
+            animate={{ opacity: 1, scale: 1 }}
+            className="w-full max-w-2xl bg-white rounded-2xl border border-slate-200 shadow-2xl p-6 space-y-4 max-h-[90vh] overflow-y-auto"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="p-2 rounded-xl bg-emerald-700 text-white">
+                  <CheckCircle2 size={18} />
+                </span>
+                <div>
+                  <h3 className="text-sm font-black text-slate-950">
+                    Credenciais Atualizadas &amp; Sincronizadas com o Firebase
+                  </h3>
+                  <p className="text-[11px] text-slate-600">
+                    Fundador autenticado ({issuedResetBundle.founderEmail}). Despacho efetuado para: {issuedResetBundle.founderEmails.join(', ') || 'gersonjcumbane@gmail.com'}.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setIssuedResetBundle(null);
+                  onLoginSuccess();
+                }}
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+                aria-label="Entrar no ERP"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="divide-y divide-slate-200 border border-slate-200 rounded-xl overflow-hidden">
+              {issuedResetBundle.accounts.map((acc) => {
+                const rowKey = acc.email;
+                const isCopied = copiedResetId === rowKey;
+                return (
+                  <div key={rowKey} className="p-3 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                    <div>
+                      <p className="font-bold text-slate-950">{acc.packageLabel || acc.companyName || acc.name}</p>
+                      <p className="text-[11px] text-slate-500">
+                        E-mail: <span className="font-mono font-bold text-blue-900">{acc.email}</span>
+                        {acc.priceLabel ? ` · ${acc.priceLabel}` : ''}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <code className="px-2.5 py-1 bg-white border border-emerald-200 rounded-lg font-mono font-bold text-emerald-800">
+                        {acc.rawPassword}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(`E-mail: ${acc.email}\nPalavra-passe: ${acc.rawPassword}`);
+                          setCopiedResetId(rowKey);
+                          setTimeout(() => setCopiedResetId(null), 2000);
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-[11px] font-bold text-slate-700 flex items-center gap-1 cursor-pointer"
+                      >
+                        <Copy size={12} />
+                        <span>{isCopied ? 'Copiado' : 'Copiar'}</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const text = [
+                      'CLICKPAY ERP MOÇAMBIQUE — NOVAS CREDENCIAIS',
+                      `Fundador: ${issuedResetBundle.founderEmail}`,
+                      `Destinatários: ${issuedResetBundle.founderEmails.join(', ')}`,
+                      '',
+                      ...issuedResetBundle.accounts.map(
+                        (a) => `${a.packageLabel || a.companyName} | E-mail: ${a.email} | Senha: ${a.rawPassword} | ${a.priceLabel || ''}`
+                      )
+                    ].join('\n');
+                    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+                    const url = URL.createObjectURL(blob);
+                    const link = document.createElement('a');
+                    link.href = url;
+                    link.download = `ClickPay_Credenciais_${new Date().toISOString().slice(0, 10)}.txt`;
+                    document.body.appendChild(link);
+                    link.click();
+                    document.body.removeChild(link);
+                    URL.revokeObjectURL(url);
+                  }}
+                  className="px-3 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-bold text-slate-700 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Download size={13} />
+                  <span>Baixar .TXT</span>
+                </button>
+                {issuedResetBundle.mailtoFounderUrl && (
+                  <a
+                    href={issuedResetBundle.mailtoFounderUrl}
+                    className="px-3 py-2 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-xs font-bold text-blue-900 flex items-center gap-1.5"
+                  >
+                    <Send size={13} />
+                    <span>Enviar p/ Todos os E-mails do Fundador</span>
+                  </a>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setIssuedResetBundle(null);
+                  onLoginSuccess();
+                }}
+                className="px-4 py-2 rounded-xl bg-blue-900 hover:bg-blue-950 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <span>Entrar Agora no ERP</span>
+                <ChevronRight size={14} />
+              </button>
+            </div>
           </motion.div>
         </div>
       )}

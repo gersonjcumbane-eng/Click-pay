@@ -5,6 +5,8 @@ import {
   signInWithEmailAndPassword,
   GoogleAuthProvider,
   signInWithPopup,
+  signInWithRedirect,
+  signInWithCredential,
   getRedirectResult,
   onIdTokenChanged,
   signOut
@@ -501,17 +503,13 @@ export async function syncUpdatedCredentialsToFirestore(params: {
     if (!params.role || params.role === 'CLIENTE_EMPRESA' || params.clientId) {
       const companyPatch: Record<string, any> = {
         id: targetId,
+        nome: String(params.companyName || params.name || 'Empresa ClickPay').substring(0, 256),
+        nuit: String(params.nuit || '400000000').substring(0, 32),
         email: nextEmail,
         plano: safePlan,
         status: erpStatus,
         updatedAt: now
       };
-      if (params.companyName || params.name) {
-        companyPatch.nome = String(params.companyName || params.name).substring(0, 256);
-      }
-      if (params.nuit) {
-        companyPatch.nuit = String(params.nuit).substring(0, 32);
-      }
       if (typeof params.logo === 'string') {
         companyPatch.logo = params.logo.substring(0, 145000);
       }
@@ -953,15 +951,178 @@ export interface GoogleAuthResult {
   emailVerified?: boolean;
   displayName?: string;
   error?: string;
+  code?: string;
+  isInIframe?: boolean;
+  canUseRedirect?: boolean;
+  needsNewTab?: boolean;
 }
 
-export async function signInWithGoogleAccount(): Promise<GoogleAuthResult> {
-  // Usar exclusivamente Firebase Authentication signInWithPopup (conforme Política OAuth 2.0 da Google)
-  auth.languageCode = 'pt';
+function isRunningInIframe(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+let gsiScriptPromise: Promise<boolean> | null = null;
+
+function loadGoogleIdentityServicesScript(): Promise<boolean> {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return Promise.resolve(false);
+  }
+  if ((window as any).google?.accounts?.oauth2) {
+    return Promise.resolve(true);
+  }
+  if (gsiScriptPromise) return gsiScriptPromise;
+
+  gsiScriptPromise = new Promise<boolean>((resolve) => {
+    const existing = document.querySelector('script[src="https://accounts.google.com/gsi/client"]') as HTMLScriptElement | null;
+    if (existing) {
+      const timeout = setTimeout(() => resolve(Boolean((window as any).google?.accounts?.oauth2)), 4000);
+      existing.addEventListener('load', () => {
+        clearTimeout(timeout);
+        resolve(Boolean((window as any).google?.accounts?.oauth2));
+      });
+      existing.addEventListener('error', () => {
+        clearTimeout(timeout);
+        resolve(false);
+      });
+      return;
+    }
+
+    const script = document.createElement('script');
+    script.src = 'https://accounts.google.com/gsi/client';
+    script.async = true;
+    script.defer = true;
+    const timer = setTimeout(() => {
+      resolve(Boolean((window as any).google?.accounts?.oauth2));
+    }, 6000);
+    script.onload = () => {
+      clearTimeout(timer);
+      resolve(Boolean((window as any).google?.accounts?.oauth2));
+    };
+    script.onerror = () => {
+      clearTimeout(timer);
+      gsiScriptPromise = null;
+      resolve(false);
+    };
+    document.head.appendChild(script);
+  });
+
+  return gsiScriptPromise;
+}
+
+async function tryGoogleIdentityServicesSignIn(): Promise<GoogleAuthResult | null> {
+  const clientId = String((firebaseConfig as any)?.oAuthClientId || '').trim();
+  if (!clientId || typeof window === 'undefined') return null;
+
+  const loaded = await loadGoogleIdentityServicesScript();
+  const oauth2 = (window as any).google?.accounts?.oauth2;
+  if (!loaded || !oauth2?.initTokenClient) return null;
+
+  return new Promise<GoogleAuthResult | null>((resolve) => {
+    let settled = false;
+    const finish = (val: GoogleAuthResult | null) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+
+    const timer = setTimeout(() => finish(null), 45000);
+
+    try {
+      const tokenClient = oauth2.initTokenClient({
+        client_id: clientId,
+        scope: 'openid email profile',
+        prompt: 'select_account',
+        callback: async (resp: any) => {
+          clearTimeout(timer);
+          if (!resp || resp.error || !resp.access_token) {
+            if (resp?.error === 'popup_closed_by_user' || resp?.error === 'access_denied') {
+              finish({
+                ok: false,
+                cancelled: true,
+                code: String(resp.error),
+                error: 'Janela de autenticação Google fechada antes de concluir.'
+              });
+              return;
+            }
+            finish(null);
+            return;
+          }
+
+          try {
+            const accessToken = String(resp.access_token);
+            const userRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+              headers: { Authorization: `Bearer ${accessToken}` }
+            });
+            const info: any = await userRes.json().catch(() => ({}));
+            if (!userRes.ok || !info?.email) {
+              finish(null);
+              return;
+            }
+
+            let fbIdToken: string | undefined;
+            try {
+              const fbCred = GoogleAuthProvider.credential(null, accessToken);
+              const fbUserCred = await signInWithCredential(auth, fbCred);
+              if (fbUserCred?.user) {
+                fbIdToken = await fbUserCred.user.getIdToken();
+                setMemoryFirebaseToken(fbIdToken);
+              }
+            } catch {
+              // Domínio pode não estar autorizado no Firebase; token Google OAuth2 continua válido no servidor ClickPay
+            }
+
+            finish({
+              ok: true,
+              googleAccessToken: accessToken,
+              idToken: fbIdToken,
+              email: String(info.email).toLowerCase().trim(),
+              emailVerified: Boolean(info.email_verified),
+              displayName: String(info.name || '')
+            });
+          } catch {
+            finish(null);
+          }
+        },
+        error_callback: (err: any) => {
+          clearTimeout(timer);
+          if (err?.type === 'popup_closed') {
+            finish({
+              ok: false,
+              cancelled: true,
+              code: 'popup_closed',
+              error: 'Janela de autenticação Google fechada antes de concluir.'
+            });
+            return;
+          }
+          finish(null);
+        }
+      });
+
+      tokenClient.requestAccessToken({ prompt: 'select_account' });
+    } catch {
+      clearTimeout(timer);
+      finish(null);
+    }
+  });
+}
+
+function buildGoogleProvider(): GoogleAuthProvider {
   const provider = new GoogleAuthProvider();
   provider.addScope('email');
   provider.addScope('profile');
   provider.setCustomParameters({ prompt: 'select_account' });
+  return provider;
+}
+
+export async function signInWithGoogleAccount(): Promise<GoogleAuthResult> {
+  auth.languageCode = 'pt';
+  const provider = buildGoogleProvider();
+  const inIframe = isRunningInIframe();
 
   try {
     const result = await signInWithPopup(auth, provider);
@@ -980,65 +1141,142 @@ export async function signInWithGoogleAccount(): Promise<GoogleAuthResult> {
   } catch (err: any) {
     const code = String(err?.code || '');
     console.warn('Google Auth popup notice:', code || err?.message || err);
+
+    const shouldTryGisFallback =
+      code === 'auth/popup-blocked' ||
+      code === 'auth/operation-not-supported-in-this-environment' ||
+      code === 'auth/web-storage-unsupported' ||
+      code === 'auth/unauthorized-domain' ||
+      code === 'auth/internal-error' ||
+      (inIframe && code === 'auth/popup-closed-by-user');
+
+    if (shouldTryGisFallback) {
+      const gisRes = await tryGoogleIdentityServicesSignIn().catch(() => null);
+      if (gisRes && (gisRes.ok || gisRes.cancelled)) {
+        return gisRes;
+      }
+    }
+
     if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-      return { ok: false, cancelled: true, error: 'Janela de autenticação Google fechada antes de concluir.' };
+      return {
+        ok: false,
+        cancelled: true,
+        code,
+        isInIframe: inIframe,
+        canUseRedirect: !inIframe,
+        needsNewTab: inIframe,
+        error: inIframe
+          ? 'A janela Google fechou antes de concluir (comum dentro de pré-visualizações incorporadas). Abra o portal num novo separador ou tente novamente.'
+          : 'Janela de autenticação Google fechada antes de concluir.'
+      };
     }
     if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
       return {
         ok: false,
-        error:
-          'O navegador bloqueou a janela de início de sessão Google. Permita popups para este site, abra a aplicação num novo separador ou entre com e-mail e palavra-passe.'
+        code,
+        isInIframe: inIframe,
+        canUseRedirect: !inIframe,
+        needsNewTab: inIframe,
+        error: inIframe
+          ? 'O navegador bloqueou a janela Google dentro deste separador incorporado. Clique em "Abrir Portal num Novo Separador" abaixo para entrar com Google.'
+          : 'O navegador bloqueou o popup Google. Clique em "Entrar via Redireccionamento Google" abaixo ou permita popups para este site.'
       };
     }
     if (code === 'auth/web-storage-unsupported') {
       return {
         ok: false,
-        error:
-          'O navegador bloqueou cookies/armazenamento de terceiros para a janela Google. Abra a aplicação num separador independente ou entre com e-mail e palavra-passe.'
+        code,
+        isInIframe: inIframe,
+        canUseRedirect: !inIframe,
+        needsNewTab: inIframe,
+        error: inIframe
+          ? 'O navegador bloqueou cookies/armazenamento de terceiros para a janela Google. Clique em "Abrir Portal num Novo Separador" abaixo.'
+          : 'O navegador bloqueou cookies de terceiros para o popup Google. Tente via Redireccionamento Google abaixo.'
       };
     }
     if (code === 'auth/unauthorized-domain') {
       const host = typeof window !== 'undefined' ? window.location.hostname : '';
       return {
         ok: false,
-        error: `O domínio "${host}" ainda não está autorizado para Login Google na Consola Firebase. Adicione-o em Authentication → Settings → Authorized domains ou entre com e-mail e palavra-passe.`
+        code,
+        isInIframe: inIframe,
+        canUseRedirect: false,
+        needsNewTab: inIframe,
+        error: `O domínio "${host}" precisa de estar autorizado em Firebase Console → Authentication → Settings → Authorized domains (ou utilize o acesso com E-mail e Palavra-passe).`
       };
     }
     if (code === 'auth/operation-not-allowed') {
       return {
         ok: false,
+        code,
         error: 'O provedor Google não está activo no projecto Firebase. Active-o em Authentication → Sign-in method → Google.'
       };
     }
     if (code === 'auth/network-request-failed') {
       return {
         ok: false,
+        code,
         error: 'Falha de ligação ao contactar os serviços Google. Verifique a internet ou utilize e-mail e palavra-passe.'
       };
     }
     return {
       ok: false,
-      error: `Não foi possível concluir a autenticação com a conta Google${code ? ` (${code})` : ''}. Utilize e-mail e palavra-passe.`
+      code,
+      isInIframe: inIframe,
+      canUseRedirect: !inIframe,
+      needsNewTab: inIframe,
+      error: `Não foi possível concluir a autenticação com a conta Google${code ? ` (${code})` : ''}.`
     };
   }
 }
 
-export async function consumeGoogleRedirectResult(): Promise<GoogleAuthResult | null> {
-  try {
-    const result = await getRedirectResult(auth);
-    if (!result?.user) return null;
-    const idToken = await result.user.getIdToken();
-    setMemoryFirebaseToken(idToken);
+export async function signInWithGoogleRedirect(): Promise<GoogleAuthResult> {
+  auth.languageCode = 'pt';
+  if (isRunningInIframe()) {
     return {
-      ok: true,
-      idToken,
-      email: (result.user.email || '').toLowerCase().trim(),
-      emailVerified: Boolean(result.user.emailVerified),
-      displayName: result.user.displayName || ''
+      ok: false,
+      isInIframe: true,
+      needsNewTab: true,
+      error: 'O redireccionamento Google requer que o portal esteja aberto num separador independente.'
     };
-  } catch {
-    return null;
   }
+  try {
+    await signInWithRedirect(auth, buildGoogleProvider());
+    return { ok: true, redirected: true };
+  } catch (err: any) {
+    return {
+      ok: false,
+      code: String(err?.code || ''),
+      error: `Não foi possível iniciar o redireccionamento Google (${err?.code || 'erro'}).`
+    };
+  }
+}
+
+let cachedRedirectResultPromise: Promise<GoogleAuthResult | null> | null = null;
+
+export async function consumeGoogleRedirectResult(): Promise<GoogleAuthResult | null> {
+  if (!cachedRedirectResultPromise) {
+    cachedRedirectResultPromise = (async () => {
+      try {
+        const result = await getRedirectResult(auth);
+        if (!result?.user) return null;
+        const idToken = await result.user.getIdToken();
+        setMemoryFirebaseToken(idToken);
+        const credential = GoogleAuthProvider.credentialFromResult(result);
+        return {
+          ok: true,
+          idToken,
+          googleAccessToken: credential?.accessToken,
+          email: (result.user.email || '').toLowerCase().trim(),
+          emailVerified: Boolean(result.user.emailVerified),
+          displayName: result.user.displayName || ''
+        };
+      } catch {
+        return null;
+      }
+    })();
+  }
+  return cachedRedirectResultPromise;
 }
 
 export async function signOutGoogleSession(): Promise<void> {

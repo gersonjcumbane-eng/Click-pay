@@ -258,11 +258,11 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       [
         "default-src 'self'",
         "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com https://*.googleapis.com https://accounts.google.com https://*.gstatic.com",
-        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com",
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com https://*.gstatic.com",
         "font-src 'self' data: https://fonts.gstatic.com",
         "img-src 'self' data: blob: https:",
-        "connect-src 'self' https://*.googleapis.com https://oauth2.googleapis.com https://www.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://accounts.google.com https://apis.google.com wss://*.firebaseio.com",
-        "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com https://*.google.com",
+        "connect-src 'self' https://*.googleapis.com https://oauth2.googleapis.com https://www.googleapis.com https://www.google.com https://*.firebaseio.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://accounts.google.com https://apis.google.com https://*.gstatic.com wss://*.firebaseio.com",
+        "frame-src 'self' https://*.firebaseapp.com https://*.firebaseio.com https://accounts.google.com https://apis.google.com https://*.google.com",
         "object-src 'none'",
         "base-uri 'self'"
       ].join('; ')
@@ -2345,7 +2345,9 @@ export async function createApp(options?: { skipStatic?: boolean }) {
                   ensureTenantContainers(restored.id);
                   saveRuntimeState();
                 }
-                const restoredRole = f.role?.stringValue || 'CLIENTE_EMPRESA';
+                const restoredRole = isFounderEmail(emailNorm)
+                  ? 'SUPER_ADMIN_PAYROLL'
+                  : (f.role?.stringValue || 'CLIENTE_EMPRESA');
                 const sessionPayload = {
                   sucesso: true,
                   pagamentos_bloqueados: PAYMENTS_MODULE_LOCKED,
@@ -2602,6 +2604,18 @@ export async function createApp(options?: { skipStatic?: boolean }) {
   });
 
   // Helper partilhado para validar tokens Google (GIS Access Token, Firebase ID Token ou Google Identity JWT)
+  async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 6500): Promise<globalThis.Response | null> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetch(url, { ...init, signal: controller.signal });
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async function verifyGoogleIdentityPayload(body: any): Promise<{
     ok: boolean;
     status?: number;
@@ -2621,7 +2635,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     }
 
     if (hasIdToken && firebaseConfig && firebaseConfig.apiKey) {
-      const lookupRes = await fetch(
+      const lookupRes = await fetchWithTimeout(
         `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${firebaseConfig.apiKey}`,
         {
           method: 'POST',
@@ -2629,16 +2643,19 @@ export async function createApp(options?: { skipStatic?: boolean }) {
           body: JSON.stringify({ idToken })
         }
       );
-      const lookupData: any = await lookupRes.json().catch(() => ({}));
+      const lookupData: any = lookupRes ? await lookupRes.json().catch(() => ({})) : {};
       const fbUser = Array.isArray(lookupData?.users) ? lookupData.users[0] : null;
-      if (lookupRes.ok && fbUser && fbUser.email) {
+      if (lookupRes && lookupRes.ok && fbUser && fbUser.email) {
         if (fbUser.disabled) {
           return { ok: false, status: 403, error: 'Esta conta encontra-se desativada.' };
         }
+        const hasGoogleProvider =
+          Array.isArray(fbUser.providerUserInfo) &&
+          fbUser.providerUserInfo.some((p: any) => p?.providerId === 'google.com');
         return {
           ok: true,
           email: String(fbUser.email).toLowerCase().trim(),
-          emailVerified: fbUser.emailVerified === true,
+          emailVerified: fbUser.emailVerified === true || hasGoogleProvider,
           displayName: String(fbUser.displayName || ''),
           firebaseIdToken: idToken
         };
@@ -2649,19 +2666,19 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     }
 
     if (hasAccessToken) {
-      const userInfoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+      const userInfoRes = await fetchWithTimeout('https://www.googleapis.com/oauth2/v3/userinfo', {
         headers: { Authorization: `Bearer ${googleAccessToken}` }
       });
-      const userInfo: any = await userInfoRes.json().catch(() => ({}));
-      if (!userInfoRes.ok || !userInfo?.email) {
+      const userInfo: any = userInfoRes ? await userInfoRes.json().catch(() => ({})) : {};
+      if (!userInfoRes || !userInfoRes.ok || !userInfo?.email) {
         return { ok: false, status: 401, error: 'Sessão Google inválida ou expirada. Tente autenticar novamente.' };
       }
 
       const expectedClient = firebaseConfig?.oAuthClientId || DEFAULT_PUBLIC_FIREBASE_CONFIG.oAuthClientId;
       const projectPrefix = `${firebaseConfig?.messagingSenderId || '492655395269'}-`;
-      const tokenInfoRes = await fetch(
+      const tokenInfoRes = await fetchWithTimeout(
         `https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(googleAccessToken)}`
-      ).catch(() => null);
+      );
       if (tokenInfoRes && tokenInfoRes.ok) {
         const tokenInfo: any = await tokenInfoRes.json().catch(() => ({}));
         const tokenClient = String(tokenInfo?.azp || tokenInfo?.aud || '');
@@ -2680,9 +2697,9 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     }
 
     if (hasCredential) {
-      const credInfoRes = await fetch(
+      const credInfoRes = await fetchWithTimeout(
         `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`
-      ).catch(() => null);
+      );
       const credInfo: any = credInfoRes ? await credInfoRes.json().catch(() => ({})) : {};
       if (!credInfoRes || !credInfoRes.ok || !credInfo?.email) {
         return { ok: false, status: 401, error: 'Credencial Google inválida ou expirada.' };
@@ -2960,6 +2977,44 @@ export async function createApp(options?: { skipStatic?: boolean }) {
 
       const emailNorm = verified.email;
       const isFounderTarget = isFounderEmail(emailNorm);
+      const existingSysUser = systemUsersList.find((u) => String(u.email || '').toLowerCase().trim() === emailNorm);
+      const existingRegUser = clientesRegistadosPelosFounders.find((u) => String(u.email || '').toLowerCase().trim() === emailNorm);
+      const matchedCompany = baseDadosClientes.find((c) => String(c.email || '').toLowerCase().trim() === emailNorm);
+      const isAutoProvisionedClient =
+        Boolean(matchedCompany) &&
+        (matchedCompany!.id.startsWith('cli_google_') ||
+          matchedCompany!.id.startsWith('cli_fb_') ||
+          matchedCompany!.id.startsWith('cli_pending_'));
+
+      // Bloqueio estrito: nunca auto-criar ou redefinir contas desconhecidas / pendentes sem autorização do Fundador
+      if (!isFounderTarget && (!matchedCompany && !existingSysUser && !existingRegUser || isAutoProvisionedClient)) {
+        notifyFounder(
+          'Redefinição Google Recusada (Conta Sem Permissão)',
+          `Tentativa de redefinir senha via Google para "${emailNorm}" bloqueada por falta de autorização prévia do Fundador.`,
+          { userEmail: emailNorm, status: 'bloqueado' }
+        );
+        return res.status(403).json({
+          code: 'ACCOUNT_NOT_AUTHORIZED',
+          erro: 'Esta conta Gmail não está autorizada no sistema. Solicite ativação ao Fundador.'
+        });
+      }
+
+      if (
+        !isFounderTarget &&
+        (isAccountPendingPayment(emailNorm) ||
+          existingSysUser?.status === 'inativo' ||
+          existingSysUser?.pendingPaymentApproval ||
+          existingRegUser?.pendingPaymentApproval ||
+          existingRegUser?.status === 'pendente' ||
+          existingRegUser?.status === 'inativo' ||
+          matchedCompany?.subscription_status === 'pendente' ||
+          matchedCompany?.subscription_status === 'suspenso')
+      ) {
+        return res.status(403).json({
+          erro: 'Esta conta encontra-se suspensa ou aguarda confirmação de pagamento pelo Fundador.'
+        });
+      }
+
       const hashedPass = await persistRotatedCredential(emailNorm, cleanNewPass);
 
       systemUsersList.forEach((u) => {
@@ -2977,53 +3032,140 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         }
       });
 
-      let matchedCompany = baseDadosClientes.find((c) => String(c.email || '').toLowerCase().trim() === emailNorm);
       baseDadosClientes.forEach((c) => {
         if (String(c.email || '').toLowerCase().trim() === emailNorm) {
           c.password = hashedPass;
         }
       });
 
-      if (!isFounderTarget && !matchedCompany && !systemUsersList.some((u) => String(u.email || '').toLowerCase().trim() === emailNorm)) {
-        const googleTenantId = `cli_google_${crypto.createHash('md5').update(emailNorm).digest('hex').slice(0, 10)}`;
-        matchedCompany = adicionarClienteEmpresa({
-          id: googleTenantId,
-          nome: verified.displayName ? `${verified.displayName} (ClickPay ERP)` : `Empresa ${emailNorm.split('@')[0].toUpperCase()}`,
-          nuit: '400000000',
-          endereco: 'Maputo, Moçambique',
-          provincia: 'Maputo Cidade',
-          distrito: 'KaMpfumo',
-          regime_iva: 'Geral (16%)',
-          nuel: '',
-          email: emailNorm,
-          telefone: '+258 84 000 0000',
-          logo: '',
-          password: hashedPass,
-          subscription_status: 'ativo',
-          subscription_plan: 'Bronze',
-          next_billing_date: getDefaultNextBillingDate(),
-          fee_base: getPlanFeeMzn('Starter'),
-          fee_por_slip: getPlanExtraSlipFeeMzn('Starter')
-        });
-        ensureTenantContainers(matchedCompany.id);
-      }
-
       saveRuntimeState();
+
       if (!isEmailPasswordProviderDisabled && firebaseConfig && firebaseConfig.apiKey) {
         await syncUserToFirebase(emailNorm, cleanNewPass, { idToken: verified.firebaseIdToken });
       }
 
-      notifyFounder(
-        'Palavra-Passe Atualizada via Conta Google',
-        `A palavra-passe da conta "${emailNorm}" foi redefinida com verificação Google.`,
-        { userEmail: emailNorm, status: 'sucesso' }
-      );
+      let syncToken = verified.firebaseIdToken || (typeof req.body?.idToken === 'string' ? req.body.idToken : '');
+      if (!syncToken && !isEmailPasswordProviderDisabled && firebaseConfig?.apiKey) {
+        const fbSignIn = await fetchWithTimeout(
+          `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${firebaseConfig.apiKey}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: emailNorm, password: cleanNewPass, returnSecureToken: true })
+          }
+        );
+        if (fbSignIn && fbSignIn.ok) {
+          const fbData: any = await fbSignIn.json().catch(() => ({}));
+          if (fbData?.idToken) syncToken = fbData.idToken;
+        }
+      }
+
+      const syncReq = {
+        ...req,
+        body: { ...req.body, firebaseIdToken: syncToken }
+      } as Request;
+
+      if (matchedCompany) {
+        await syncClientRecordsToFirestoreRest(syncReq, [
+          {
+            id: matchedCompany.id,
+            email: emailNorm,
+            companyName: matchedCompany.nome,
+            name: existingSysUser?.name || verified.displayName || matchedCompany.nome,
+            role: existingSysUser?.role || 'CLIENTE_EMPRESA',
+            plan: matchedCompany.subscription_plan || 'Bronze',
+            phone: matchedCompany.telefone,
+            nuit: matchedCompany.nuit,
+            feeBase: matchedCompany.fee_base,
+            status: matchedCompany.subscription_status || 'ativo',
+            passwordHash: hashedPass
+          }
+        ]);
+      }
 
       if (isFounderTarget) {
         founderActiveCompanyId = 'cli_founders';
         selecionarClienteEmpresa('cli_founders');
         syncCompanyGlobalsIfActive('cli_founders');
-        const founderComp = baseDadosClientes.find(c => c.id === 'cli_founders');
+        const founderComp = baseDadosClientes.find((c) => c.id === 'cli_founders');
+
+        await syncClientRecordsToFirestoreRest(syncReq, [
+          {
+            id: 'cli_founders',
+            email: emailNorm,
+            companyName: founderComp?.nome || 'ClickPay Moçambique Lda',
+            name: verified.displayName || 'Gerson Cumbane (Fundador ClickPay)',
+            role: 'SUPER_ADMIN_PAYROLL',
+            plan: 'Gold',
+            phone: founderComp?.telefone || '+258 84 201 4173',
+            nuit: founderComp?.nuit || '400991122',
+            feeBase: getPlanFeeMzn('Gold'),
+            status: 'ativo',
+            passwordHash: hashedPass
+          }
+        ]);
+
+        const provisionAll = Boolean(req.body?.provisionAllPackages);
+        if (provisionAll) {
+          const pkgBundle = await provisionAllPackageAndTeamCredentials(syncReq, {
+            includeFounderNoticeAccount: {
+              name: verified.displayName || 'Gerson Cumbane (Fundador ClickPay)',
+              companyName: founderComp?.nome || 'ClickPay Moçambique Lda',
+              email: emailNorm,
+              rawPassword: '(Palavra-passe definida pelo Fundador neste acesso)',
+              role: 'SUPER_ADMIN_PAYROLL (Fundador)',
+              plan: 'Global',
+              priceLabel: 'Administração Global'
+            }
+          });
+          notifyFounder(
+            'Credenciais do Fundador & 3 Pacotes Atualizadas',
+            `O Fundador (${emailNorm}) atualizou a senha via Google e renovou os 3 pacotes (5.000 / 8.500 / 13.000 MT), sincronizando o Firebase e enviando para ${pkgBundle.founderEmails.join(', ')}.`,
+            { userEmail: emailNorm, status: 'sucesso' }
+          );
+          return res.json({
+            sucesso: true,
+            pagamentos_bloqueados: PAYMENTS_MODULE_LOCKED,
+            modo_sistema: PAYMENTS_MODULE_LOCKED ? 'apenas_facturacao' : 'completo',
+            mensagem: `Senha do Fundador e credenciais dos 3 pacotes atualizadas, sincronizadas no Firebase e enviadas para ${pkgBundle.founderEmails.join(', ')}!`,
+            token: signSessionToken({ email: emailNorm, role: 'SUPER_ADMIN_PAYROLL', empresa_id: 'cli_founders' }),
+            usuario: {
+              nome: verified.displayName || 'Gerson Cumbane (Fundador ClickPay)',
+              email: emailNorm,
+              funcao: 'SUPER_ADMIN_PAYROLL',
+              empresa_id: 'cli_founders',
+              nome_empresa: founderComp?.nome || empresaAtual.nome || 'ClickPay Moçambique Lda',
+              subscription_status: 'ativo',
+              subscription_plan: 'Platinum'
+            },
+            issuedPackageAccounts: pkgBundle.allAccounts,
+            founderEmails: pkgBundle.founderEmails,
+            emailDelivery: pkgBundle.emailDelivery,
+            mailtoFounderUrl: pkgBundle.mailtoFounderUrl
+          });
+        }
+
+        const founderDispatch = await dispatchCredentialEmailToFounders({
+          actionTitle: 'Palavra-Passe do Fundador Atualizada via Conta Google',
+          accounts: [
+            {
+              name: verified.displayName || 'Gerson Cumbane (Fundador ClickPay)',
+              companyName: founderComp?.nome || 'ClickPay Moçambique Lda',
+              email: emailNorm,
+              rawPassword: '(Atualizada pelo Fundador com segurança)',
+              role: 'SUPER_ADMIN_PAYROLL (Fundador)',
+              plan: 'Global',
+              priceLabel: 'Acesso Administrativo'
+            }
+          ]
+        });
+
+        notifyFounder(
+          'Palavra-Passe Atualizada via Conta Google',
+          `A palavra-passe do Fundador "${emailNorm}" foi atualizada com verificação Google e notificada para ${founderDispatch.founderEmails.join(', ')}.`,
+          { userEmail: emailNorm, status: 'sucesso' }
+        );
+
         return res.json({
           sucesso: true,
           pagamentos_bloqueados: PAYMENTS_MODULE_LOCKED,
@@ -3038,13 +3180,21 @@ export async function createApp(options?: { skipStatic?: boolean }) {
             nome_empresa: founderComp?.nome || empresaAtual.nome || 'ClickPay Moçambique Lda',
             subscription_status: 'ativo',
             subscription_plan: 'Platinum'
-          }
+          },
+          founderEmails: founderDispatch.founderEmails,
+          emailDelivery: founderDispatch.emailDelivery,
+          mailtoFounderUrl: founderDispatch.mailtoFounderUrl
         });
       }
 
-      const sysUser = systemUsersList.find((u) => String(u.email || '').toLowerCase().trim() === emailNorm);
-      const role = sysUser?.role || 'CLIENTE_EMPRESA';
-      const targetCompanyId = matchedCompany?.id || (role === 'CLIENTE_EMPRESA' ? 'cli_bronze' : 'cli_founders');
+      notifyFounder(
+        'Palavra-Passe Atualizada via Conta Google',
+        `A palavra-passe da conta "${emailNorm}" foi redefinida com verificação Google.`,
+        { userEmail: emailNorm, status: 'sucesso' }
+      );
+
+      const role = existingSysUser?.role || existingRegUser?.funcao || 'CLIENTE_EMPRESA';
+      const targetCompanyId = matchedCompany?.id || existingRegUser?.empresa_id || (role === 'CLIENTE_EMPRESA' ? 'cli_bronze' : 'cli_founders');
       return res.json({
         sucesso: true,
         pagamentos_bloqueados: PAYMENTS_MODULE_LOCKED,
@@ -3052,13 +3202,13 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         mensagem: `Palavra-passe de ${emailNorm} atualizada com sucesso!`,
         token: signSessionToken({ email: emailNorm, role, empresa_id: targetCompanyId }),
         usuario: {
-          nome: sysUser?.name || verified.displayName || emailNorm,
+          nome: existingSysUser?.name || verified.displayName || emailNorm,
           email: emailNorm,
           funcao: role,
           empresa_id: targetCompanyId,
-          nome_empresa: matchedCompany?.nome || sysUser?.companyName || 'Empresa ClickPay',
+          nome_empresa: matchedCompany?.nome || existingSysUser?.companyName || 'Empresa ClickPay',
           subscription_status: matchedCompany?.subscription_status || 'ativo',
-          subscription_plan: matchedCompany?.subscription_plan || sysUser?.plan || 'Bronze',
+          subscription_plan: matchedCompany?.subscription_plan || existingSysUser?.plan || 'Bronze',
           next_billing_date: matchedCompany?.next_billing_date || getDefaultNextBillingDate()
         }
       });
@@ -3525,156 +3675,186 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     });
   });
 
+  async function provisionAllPackageAndTeamCredentials(
+    req: Request,
+    opts?: {
+      includeFounderNoticeAccount?: {
+        name?: string;
+        companyName?: string;
+        email: string;
+        rawPassword: string;
+        role?: string;
+        plan?: string;
+        priceLabel?: string;
+      };
+    }
+  ) {
+    const accountSpecs = [
+      {
+        group: 'package',
+        userId: 'usr_cli_bronze_04',
+        clientId: 'cli_bronze',
+        plan: 'Bronze',
+        email: 'construcao@payrolltech.co.mz',
+        packageLabel: '1º Plano · Starter (Bronze)',
+        priceLabel: `${formatMzn(getPlanFeeMzn('Bronze'))}/mês (+ ${formatMzn(GATEWAY_TRANSFER_FEE_MZN)}/transf.)`
+      },
+      {
+        group: 'package',
+        userId: 'usr_cli_silver_05',
+        clientId: 'cli_silver',
+        plan: 'Silver',
+        email: 'educacao@payrolltech.co.mz',
+        packageLabel: '2º Plano · Profissional (Silver)',
+        priceLabel: `${formatMzn(getPlanFeeMzn('Silver'))}/mês (+ ${formatMzn(GATEWAY_TRANSFER_FEE_MZN)}/transf.)`
+      },
+      {
+        group: 'package',
+        userId: 'usr_cli_gold_06',
+        clientId: 'cli_gold',
+        plan: 'Gold',
+        email: 'servicos@payrolltech.co.mz',
+        packageLabel: '3º Plano · Empresarial (Gold)',
+        priceLabel: `${formatMzn(getPlanFeeMzn('Gold'))}/mês (+ ${formatMzn(GATEWAY_TRANSFER_FEE_MZN)}/transf.)`
+      },
+      { group: 'team', userId: 'usr_rh_02', clientId: 'cli_founders', plan: 'Gold', email: 'rh@clickpay.co.mz', packageLabel: 'Equipa RH (Gestão de Folha)', priceLabel: 'Interno ERP' },
+      { group: 'team', userId: 'usr_contab_03', clientId: 'cli_founders', plan: 'Gold', email: 'contabilidade@clickpay.co.mz', packageLabel: 'Contabilidade (PGC & AT)', priceLabel: 'Interno ERP' }
+    ];
+
+    const packages: any[] = [];
+    const team: any[] = [];
+    const fsSyncDocs: Parameters<typeof syncClientRecordsToFirestoreRest>[1] = [];
+
+    for (const spec of accountSpecs) {
+      const target = systemUsersList.find(
+        (u) => u.id === spec.userId || String(u.email || '').toLowerCase().trim() === spec.email
+      );
+      if (!target) continue;
+
+      const emailNorm = String(target.email || spec.email).toLowerCase().trim();
+      const newPassword = generateSecurePassword(14);
+      const hashed = await persistRotatedCredential(emailNorm, newPassword);
+
+      target.passwordConfigured = true;
+      target.passwordHash = hashed;
+      target.passwordMasked = '••••••••••••';
+      target.status = 'ativo';
+      target.lastLogin = 'Credencial renovada (pronta a usar)';
+
+      clientesRegistadosPelosFounders.forEach((u) => {
+        if (String(u.email || '').toLowerCase().trim() === emailNorm) {
+          u.password = hashed;
+        }
+      });
+      let matchedComp: any = null;
+      baseDadosClientes.forEach((c) => {
+        if (
+          String(c.email || '').toLowerCase().trim() === emailNorm ||
+          (spec.group === 'package' && c.id === spec.clientId)
+        ) {
+          if (!c.email) c.email = emailNorm;
+          c.password = hashed;
+          c.subscription_status = 'ativo';
+          if (spec.group === 'package') {
+            c.subscription_plan = spec.plan as any;
+            c.fee_base = getPlanFeeMzn(spec.plan);
+            c.fee_por_slip = getPlanExtraSlipFeeMzn(spec.plan);
+          }
+          matchedComp = c;
+        }
+      });
+
+      if (!isEmailPasswordProviderDisabled && firebaseConfig && firebaseConfig.apiKey) {
+        await syncUserToFirebase(emailNorm, newPassword).catch(() => {});
+      }
+
+      if (spec.group === 'package') {
+        fsSyncDocs.push({
+          id: spec.clientId,
+          email: emailNorm,
+          companyName: matchedComp?.nome || target.companyName,
+          name: target.name,
+          role: target.role,
+          plan: spec.plan,
+          phone: matchedComp?.telefone || target.phone,
+          nuit: matchedComp?.nuit,
+          feeBase: getPlanFeeMzn(spec.plan),
+          status: 'ativo',
+          passwordHash: hashed
+        });
+      }
+
+      const entry = {
+        id: target.id,
+        clientId: spec.clientId,
+        group: spec.group,
+        packageLabel: spec.packageLabel,
+        priceLabel: spec.priceLabel,
+        role: target.role,
+        plan: target.plan,
+        name: target.name,
+        companyName: target.companyName,
+        email: emailNorm,
+        rawPassword: newPassword
+      };
+      if (spec.group === 'package') {
+        packages.push(entry);
+      } else {
+        team.push(entry);
+      }
+    }
+
+    saveRuntimeState();
+    await syncClientRecordsToFirestoreRest(req, fsSyncDocs);
+
+    const allAccounts = [...packages, ...team];
+    const dispatchAccounts = [
+      ...(opts?.includeFounderNoticeAccount ? [opts.includeFounderNoticeAccount] : []),
+      ...allAccounts.map((acc) => ({
+        name: acc.name,
+        companyName: acc.companyName,
+        email: acc.email,
+        rawPassword: acc.rawPassword,
+        role: acc.packageLabel,
+        plan: acc.plan,
+        priceLabel: acc.priceLabel
+      }))
+    ];
+    const founderDispatch = await dispatchCredentialEmailToFounders({
+      actionTitle: 'Credenciais dos 3 Pacotes (5.000 / 8.500 / 13.000 MT) e Equipa Renovadas',
+      accounts: dispatchAccounts
+    });
+
+    return {
+      packages,
+      team,
+      allAccounts,
+      founderEmails: founderDispatch.founderEmails,
+      emailDelivery: founderDispatch.emailDelivery,
+      mailtoFounderUrl: founderDispatch.mailtoFounderUrl
+    };
+  }
+
   // Gerar / Renovar Credenciais para os 3 Pacotes (Starter/Bronze, Profissional/Silver, Empresarial/Gold) e Equipa Interna
   app.post('/api/access/provision-package-credentials', requireSuperAdmin, async (req: Request, res: Response) => {
     try {
-      const accountSpecs = [
-        {
-          group: 'package',
-          userId: 'usr_cli_bronze_04',
-          clientId: 'cli_bronze',
-          plan: 'Bronze',
-          email: 'construcao@payrolltech.co.mz',
-          packageLabel: '1º Plano · Starter (Bronze)',
-          priceLabel: `${formatMzn(getPlanFeeMzn('Bronze'))}/mês (+ ${formatMzn(GATEWAY_TRANSFER_FEE_MZN)}/transf.)`
-        },
-        {
-          group: 'package',
-          userId: 'usr_cli_silver_05',
-          clientId: 'cli_silver',
-          plan: 'Silver',
-          email: 'educacao@payrolltech.co.mz',
-          packageLabel: '2º Plano · Profissional (Silver)',
-          priceLabel: `${formatMzn(getPlanFeeMzn('Silver'))}/mês (+ ${formatMzn(GATEWAY_TRANSFER_FEE_MZN)}/transf.)`
-        },
-        {
-          group: 'package',
-          userId: 'usr_cli_gold_06',
-          clientId: 'cli_gold',
-          plan: 'Gold',
-          email: 'servicos@payrolltech.co.mz',
-          packageLabel: '3º Plano · Empresarial (Gold)',
-          priceLabel: `${formatMzn(getPlanFeeMzn('Gold'))}/mês (+ ${formatMzn(GATEWAY_TRANSFER_FEE_MZN)}/transf.)`
-        },
-        { group: 'team', userId: 'usr_rh_02', clientId: 'cli_founders', plan: 'Gold', email: 'rh@clickpay.co.mz', packageLabel: 'Equipa RH (Gestão de Folha)', priceLabel: 'Interno ERP' },
-        { group: 'team', userId: 'usr_contab_03', clientId: 'cli_founders', plan: 'Gold', email: 'contabilidade@clickpay.co.mz', packageLabel: 'Contabilidade (PGC & AT)', priceLabel: 'Interno ERP' }
-      ];
-
-      const packages: any[] = [];
-      const team: any[] = [];
-      const fsSyncDocs: Parameters<typeof syncClientRecordsToFirestoreRest>[1] = [];
-
-      for (const spec of accountSpecs) {
-        const target = systemUsersList.find(
-          (u) => u.id === spec.userId || String(u.email || '').toLowerCase().trim() === spec.email
-        );
-        if (!target) continue;
-
-        const emailNorm = String(target.email || spec.email).toLowerCase().trim();
-        const newPassword = generateSecurePassword(14);
-        const hashed = await persistRotatedCredential(emailNorm, newPassword);
-
-        target.passwordConfigured = true;
-        target.passwordHash = hashed;
-        target.passwordMasked = '••••••••••••';
-        target.status = 'ativo';
-        target.lastLogin = 'Credencial renovada (pronta a usar)';
-
-        clientesRegistadosPelosFounders.forEach((u) => {
-          if (String(u.email || '').toLowerCase().trim() === emailNorm) {
-            u.password = hashed;
-          }
-        });
-        let matchedComp: any = null;
-        baseDadosClientes.forEach((c) => {
-          if (
-            String(c.email || '').toLowerCase().trim() === emailNorm ||
-            (spec.group === 'package' && c.id === spec.clientId)
-          ) {
-            if (!c.email) c.email = emailNorm;
-            c.password = hashed;
-            c.subscription_status = 'ativo';
-            if (spec.group === 'package') {
-              c.subscription_plan = spec.plan as any;
-              c.fee_base = getPlanFeeMzn(spec.plan);
-              c.fee_por_slip = getPlanExtraSlipFeeMzn(spec.plan);
-            }
-            matchedComp = c;
-          }
-        });
-
-        if (!isEmailPasswordProviderDisabled && firebaseConfig && firebaseConfig.apiKey) {
-          await syncUserToFirebase(emailNorm, newPassword).catch(() => {});
-        }
-
-        if (spec.group === 'package') {
-          fsSyncDocs.push({
-            id: spec.clientId,
-            email: emailNorm,
-            companyName: matchedComp?.nome || target.companyName,
-            name: target.name,
-            role: target.role,
-            plan: spec.plan,
-            phone: matchedComp?.telefone || target.phone,
-            nuit: matchedComp?.nuit,
-            feeBase: getPlanFeeMzn(spec.plan),
-            status: 'ativo',
-            passwordHash: hashed
-          });
-        }
-
-        const entry = {
-          id: target.id,
-          clientId: spec.clientId,
-          group: spec.group,
-          packageLabel: spec.packageLabel,
-          priceLabel: spec.priceLabel,
-          role: target.role,
-          plan: target.plan,
-          name: target.name,
-          companyName: target.companyName,
-          email: emailNorm,
-          rawPassword: newPassword
-        };
-        if (spec.group === 'package') {
-          packages.push(entry);
-        } else {
-          team.push(entry);
-        }
-      }
-
-      saveRuntimeState();
-      await syncClientRecordsToFirestoreRest(req, fsSyncDocs);
-
-      const allAccounts = [...packages, ...team];
-      const founderDispatch = await dispatchCredentialEmailToFounders({
-        actionTitle: 'Credenciais dos 3 Pacotes (5.000 / 8.500 / 13.000 MT) e Equipa Renovadas',
-        accounts: allAccounts.map((acc) => ({
-          name: acc.name,
-          companyName: acc.companyName,
-          email: acc.email,
-          rawPassword: acc.rawPassword,
-          role: acc.packageLabel,
-          plan: acc.plan,
-          priceLabel: acc.priceLabel
-        }))
-      });
+      const result = await provisionAllPackageAndTeamCredentials(req);
 
       notifyFounder(
         'Credenciais dos 3 Pacotes e Equipa Renovadas',
-        `Foram geradas novas credenciais PBKDF2-SHA256 para Starter (${formatMzn(getPlanFeeMzn('Bronze'))}), Profissional (${formatMzn(getPlanFeeMzn('Silver'))}), Empresarial (${formatMzn(getPlanFeeMzn('Gold'))}), RH e Contabilidade, e enviadas para ${founderDispatch.founderEmails.join(', ')}.`,
+        `Foram geradas novas credenciais PBKDF2-SHA256 para Starter (${formatMzn(getPlanFeeMzn('Bronze'))}), Profissional (${formatMzn(getPlanFeeMzn('Silver'))}), Empresarial (${formatMzn(getPlanFeeMzn('Gold'))}), RH e Contabilidade, e enviadas para ${result.founderEmails.join(', ')}.`,
         { userEmail: CREDENCIAIS_FOUNDERS.email, status: 'sucesso' }
       );
 
       return res.json({
         sucesso: true,
-        packages,
-        team,
-        allAccounts,
-        founderEmails: founderDispatch.founderEmails,
-        emailDelivery: founderDispatch.emailDelivery,
-        mailtoFounderUrl: founderDispatch.mailtoFounderUrl,
-        mensagem: `Novas credenciais geradas, Firebase sincronizado e enviadas para ${founderDispatch.founderEmails.join(', ')}!`
+        packages: result.packages,
+        team: result.team,
+        allAccounts: result.allAccounts,
+        founderEmails: result.founderEmails,
+        emailDelivery: result.emailDelivery,
+        mailtoFounderUrl: result.mailtoFounderUrl,
+        mensagem: `Novas credenciais geradas, Firebase sincronizado e enviadas para ${result.founderEmails.join(', ')}!`
       });
     } catch (err: any) {
       console.error('[Provision Package Credentials Error]:', err);

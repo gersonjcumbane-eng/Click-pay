@@ -700,6 +700,13 @@ export default function App() {
         localStorage.setItem('paytek_sub_plan', usuario?.subscription_plan || 'Bronze');
         localStorage.setItem('paytek_company_name', usuario?.nome_empresa || '');
         localStorage.setItem('paytek_payments_locked', 'false');
+        try {
+          if (typeof window !== 'undefined') {
+            window.history.replaceState({}, document.title, window.location.pathname || '/');
+          }
+        } catch {
+          // ignore history errors
+        }
         setUserRole(resolvedRole);
         setAuthenticated(true);
         setShowLogin(false);
@@ -1077,6 +1084,13 @@ export default function App() {
               setShowOnboarding(true);
             }}
             onLoginSuccess={async () => {
+              try {
+                if (typeof window !== 'undefined') {
+                  window.history.replaceState({}, document.title, window.location.pathname || '/');
+                }
+              } catch {
+                // ignore history errors
+              }
               setUserRole(localStorage.getItem('paytek_role'));
               setAuthenticated(true);
               setShowLogin(false);
