@@ -973,6 +973,7 @@ export default function App() {
       const cid = resolveActiveTenantId();
       saveTenantSnapshot(cid, { employees: [], logs: [], contracts: [] });
       resetDbTotal();
+      setFinancialRevision(v => v + 1);
       showSuccess("ERP Pronto! Base de dados e cálculos zerados com sucesso.");
       await loadData();
     }
@@ -994,6 +995,7 @@ export default function App() {
       const cid = resolveActiveTenantId();
       saveTenantSnapshot(cid, { logs: [] });
       zerarCalculosEResetFinanceiro();
+      setFinancialRevision(v => v + 1);
       showSuccess("Cálculos e histórico financeiro zerados com sucesso!");
       await loadData();
     }

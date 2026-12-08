@@ -2277,6 +2277,13 @@ export function criarRelatorioAgrupadoERPPDF(
         doc.fontSize(9).font('Helvetica-Bold').fillColor('#1e3a8a').text('ACTIVO', 40, yLinha);
         yLinha += 15;
 
+        doc.fontSize(8).font('Helvetica-Bold').fillColor('#334155').text('Activo Não Corrente', 50, yLinha);
+        yLinha += 12;
+
+        doc.fontSize(8).font('Helvetica').text('Activos Tangíveis (Equipamentos e Instalações - 3.2.2)', 60, yLinha);
+        doc.text(Number(dados.activo?.naoCorrente?.equipamentosEInstalacoes || 0).toFixed(2), 440, yLinha, { align: 'right', width: 100 });
+        yLinha += 14;
+
         doc.fontSize(8).font('Helvetica-Bold').fillColor('#334155').text('Activo Corrente', 50, yLinha);
         yLinha += 12;
 
@@ -2290,7 +2297,14 @@ export function criarRelatorioAgrupadoERPPDF(
 
         doc.text('Estado - IVA a Recuperar', 60, yLinha);
         doc.text(Number(dados.activo?.corrente?.ivaARecuperar || 0).toFixed(2), 440, yLinha, { align: 'right', width: 100 });
-        yLinha += 15;
+        yLinha += 12;
+
+        if (Number(dados.activo?.corrente?.outrosCreditosEstado || 0) > 0) {
+          doc.text('Estado - Outros Créditos Fiscais', 60, yLinha);
+          doc.text(Number(dados.activo?.corrente?.outrosCreditosEstado || 0).toFixed(2), 440, yLinha, { align: 'right', width: 100 });
+          yLinha += 12;
+        }
+        yLinha += 3;
 
         doc.rect(40, yLinha, 515, 18).fill('#dbeafe');
         doc.fontSize(8).font('Helvetica-Bold').fillColor('#1e3a8a');
@@ -2310,6 +2324,10 @@ export function criarRelatorioAgrupadoERPPDF(
 
         doc.text('Impostos & Retenções a Pagar (IRPS/INSS/IVA)', 60, yLinha);
         doc.text(Number((dados.passivo?.corrente?.ivaAPagar || 0) + (dados.passivo?.corrente?.impostosRetidosAPagar || 0)).toFixed(2), 440, yLinha, { align: 'right', width: 100 });
+        yLinha += 12;
+
+        doc.text('Pessoal - Remunerações a Pagar (4.5.2.1)', 60, yLinha);
+        doc.text(Number(dados.passivo?.corrente?.pessoalAPagar || 0).toFixed(2), 440, yLinha, { align: 'right', width: 100 });
         yLinha += 15;
 
         doc.fontSize(8).font('Helvetica-Bold').fillColor('#334155').text('Capital Próprio', 50, yLinha);
@@ -2330,12 +2348,12 @@ export function criarRelatorioAgrupadoERPPDF(
 
         doc.rect(40, yLinha, 515, 18).fill('#f8fafc');
         doc.fontSize(8).font('Helvetica').fillColor('#334155');
-        doc.text('(+) Vendas e Prestação de Serviços (Rendimentos)', 50, yLinha + 4);
+        doc.text('(+) Vendas e Prestação de Serviços (Rendimentos - Classe 7)', 50, yLinha + 4);
         doc.text(Number(dados.vendasLiquidas || 0).toFixed(2), 440, yLinha + 4, { align: 'right', width: 100 });
         yLinha += 18;
 
         doc.rect(40, yLinha, 515, 18).fill('#ffffff');
-        doc.text('(-) Custos das Mercadorias Vendidas e Matérias Consumidas', 50, yLinha + 4);
+        doc.text('(-) Custos das Mercadorias Vendidas e Matérias Consumidas (6.1)', 50, yLinha + 4);
         doc.text(`-${Number(dados.custoMercadorias || 0).toFixed(2)}`, 440, yLinha + 4, { align: 'right', width: 100 });
         yLinha += 18;
 
@@ -2345,9 +2363,15 @@ export function criarRelatorioAgrupadoERPPDF(
         doc.text(Number(dados.margemBruta || 0).toFixed(2), 440, yLinha + 4, { align: 'right', width: 100 });
         yLinha += 18;
 
+        doc.rect(40, yLinha, 515, 18).fill('#f8fafc');
+        doc.fontSize(8).font('Helvetica').fillColor('#334155');
+        doc.text('(-) Fornecimentos e Serviços de Terceiros (FST - Conta 6.3)', 50, yLinha + 4);
+        doc.text(`-${Number(dados.gastosFst || 0).toFixed(2)}`, 440, yLinha + 4, { align: 'right', width: 100 });
+        yLinha += 18;
+
         doc.rect(40, yLinha, 515, 18).fill('#ffffff');
         doc.fontSize(8).font('Helvetica').fillColor('#334155');
-        doc.text('(-) Gastos com Pessoal (Salários + INSS Patronal 4%)', 50, yLinha + 4);
+        doc.text('(-) Gastos com Pessoal (Salários + INSS Patronal 4% - Conta 6.2)', 50, yLinha + 4);
         doc.text(`-${Number(dados.gastosPessoal || 0).toFixed(2)}`, 440, yLinha + 4, { align: 'right', width: 100 });
         yLinha += 18;
 
@@ -2359,7 +2383,7 @@ export function criarRelatorioAgrupadoERPPDF(
 
         doc.rect(40, yLinha, 515, 18).fill('#ffffff');
         doc.fontSize(8).font('Helvetica').fillColor('#334155');
-        doc.text('(-) Estimativa do Imposto sobre Rendimento (IRPC 32%)', 50, yLinha + 4);
+        doc.text(`(-) Estimativa Imposto sobre Rendimento (${dados.regimeImpostoLabel || 'IRPC 32%'})`, 50, yLinha + 4);
         doc.text(`-${Number(dados.impostoRendimentoEstimado || 0).toFixed(2)}`, 440, yLinha + 4, { align: 'right', width: 100 });
         yLinha += 18;
 

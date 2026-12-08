@@ -25,6 +25,7 @@ import {
   Printer
 } from 'lucide-react';
 import { CompanyData, CompraItem, VendaItem, LivroCaixaItem } from '../types';
+import { getBalanceteVerificacao, getBalancoPatrimonial } from '../db_tax';
 import { useToast } from '../context/ToastContext';
 import { getAuthHeaders } from '../lib/authSession';
 
@@ -84,8 +85,14 @@ export const ComplianceAssist: React.FC<ComplianceAssistProps> = ({
   // Verificação de pagamentos em dinheiro acima de 250k MT (Limite legal de prevenção)
   const pagamentosDinheiroAltos = activeCompras.filter(c => c.metodo_pagamento === 'Caixa' && c.total_com_iva > 250000);
 
+  // Verificação real do equilíbrio contabilístico PGC-NIRF (Balancete e Balanço)
+  const balanceteAudit = getBalanceteVerificacao(selectedPeriod);
+  const balancoAudit = getBalancoPatrimonial(selectedPeriod);
+  const isContabilidadeEquilibrada = Boolean(balanceteAudit.balanceteEquilibrado && balancoAudit.balancoEquilibrado);
+
   // Score de Conformidade (0 a 100%)
   let complianceScore = 100;
+  if (!isContabilidadeEquilibrada) complianceScore -= 25;
   if (comprasSemNuit.length > 0) complianceScore -= 15;
   if (vendasSemNuit.length > 0) complianceScore -= 15;
   if (pagamentosDinheiroAltos.length > 0) complianceScore -= 20;
@@ -308,17 +315,31 @@ export const ComplianceAssist: React.FC<ComplianceAssistProps> = ({
 
             <div className="space-y-3">
               {/* Check 1: Equação do Balanço */}
-              <div className="p-3.5 rounded-xl border border-emerald-200 bg-emerald-50/50 flex items-start justify-between gap-3">
+              <div className={`p-3.5 rounded-xl border flex items-start justify-between gap-3 ${
+                isContabilidadeEquilibrada
+                  ? 'border-emerald-200 bg-emerald-50/50'
+                  : 'border-rose-200 bg-rose-50/50'
+              }`}>
                 <div className="flex items-start gap-3">
-                  <CheckCircle2 size={18} className="text-emerald-600 shrink-0 mt-0.5" />
+                  {isContabilidadeEquilibrada ? (
+                    <CheckCircle2 size={18} className="text-emerald-600 shrink-0 mt-0.5" />
+                  ) : (
+                    <AlertTriangle size={18} className="text-rose-600 shrink-0 mt-0.5" />
+                  )}
                   <div>
                     <h4 className="text-xs font-black text-slate-900">Equação do Balanço Patrimonial Integrada (Activo = Passivo + Capital Próprio)</h4>
                     <p className="text-[11px] text-slate-600 leading-relaxed mt-0.5">
-                      Todos os lançamentos do Livro de Caixa, Faturas e Compras estão balançados. Nenhuma discrepância de débitos e créditos detetada.
+                      {isContabilidadeEquilibrada
+                        ? `Balancete (D: ${balanceteAudit.totalDebito.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT = C: ${balanceteAudit.totalCredito.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT) e Balanço Patrimonial verificados sem discrepâncias.`
+                        : `Atenção: Detetada divergência contabilística entre Débitos (${balanceteAudit.totalDebito.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT) e Créditos (${balanceteAudit.totalCredito.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT). Verifique os lançamentos do período.`}
                     </p>
                   </div>
                 </div>
-                <span className="text-[10px] bg-emerald-100 text-emerald-800 font-black px-2 py-0.5 rounded uppercase">100% Validado</span>
+                <span className={`text-[10px] font-black px-2 py-0.5 rounded uppercase ${
+                  isContabilidadeEquilibrada ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-900'
+                }`}>
+                  {isContabilidadeEquilibrada ? '100% Equilibrado' : 'Verificar Saldos'}
+                </span>
               </div>
 
               {/* Check 2: Validação de NUITs */}
@@ -659,7 +680,7 @@ export const ComplianceAssist: React.FC<ComplianceAssistProps> = ({
                       Relatório de Conformidade Fiscal PGC-NIRF & IVA
                     </h3>
                     <span className="bg-emerald-500/20 text-emerald-300 text-[10px] font-extrabold uppercase px-2.5 py-0.5 rounded-full border border-emerald-400/30 flex items-center gap-1">
-                      <Sparkles size={10} /> Gemini 3.6 Flash
+                      <Sparkles size={10} /> Auditor Fiscal PGC
                     </span>
                   </div>
                   <p className="text-xs text-slate-300 font-medium mt-0.5">
@@ -690,7 +711,7 @@ export const ComplianceAssist: React.FC<ComplianceAssistProps> = ({
 
                   <div className="space-y-2">
                     <h4 className="text-sm font-black text-slate-900">
-                      O Gemini IA está a analisar a sua contabilidade...
+                      O Auditor Fiscal PGC está a analisar a sua contabilidade...
                     </h4>
                     <p className="text-xs text-slate-500 leading-relaxed">
                       Cruzando dados das faturas de venda, compras, NUITs de terceiros e apuramento do IVA Modelo M/10 da Autoridade Tributária.

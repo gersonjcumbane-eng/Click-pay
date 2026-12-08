@@ -89,7 +89,18 @@ import {
   deleteArtigo,
   liquidarCompra,
   liquidarVenda,
-  getApuramentoISPC
+  getApuramentoISPC,
+  comprasStore,
+  vendasStore,
+  caixaStore,
+  terceirosStore,
+  artigosStore,
+  leadsStore,
+  propostasStore,
+  contratosComerciaisStore,
+  syncFinancialStores,
+  syncCrmStores,
+  zerarCalculosEResetFinanceiro
 } from './src/db_tax';
 import { criarReciboSalarioPDF, criarAvisoPrevioPDF, criarExtratoFintechPDF, criarRelatorioAuditoriaPDF, criarReciboValePDF, criarRelatorioValesPDF, criarMapaSalariosPDF, criarRelatorioHistoricoPDF, criarGuiaRecolhimentoInssPDF, criarGuiaIrpsPDF, criarRelatorioAgrupadoERPPDF } from './src/pdfService';
 import { gerarCartaApoioDocx } from './src/docxService';
@@ -1133,6 +1144,14 @@ export async function createApp(options?: { skipStatic?: boolean }) {
   const bankAccountsByCompany: Record<string, any[]> = { cli_founders: makeDefaultBankAccounts() };
   const historicoByCompany: Record<string, any[]> = { cli_founders: makeDefaultHistorico() };
   const auditLogsByCompany: Record<string, any[]> = { cli_founders: [] };
+  const comprasByCompany: Record<string, any[]> = { cli_founders: [] };
+  const vendasByCompany: Record<string, any[]> = { cli_founders: [] };
+  const caixaByCompany: Record<string, any[]> = { cli_founders: [] };
+  const terceirosByCompany: Record<string, any[]> = { cli_founders: [] };
+  const artigosByCompany: Record<string, any[]> = { cli_founders: [] };
+  const leadsByCompany: Record<string, any[]> = { cli_founders: [] };
+  const propostasByCompany: Record<string, any[]> = { cli_founders: [] };
+  const contratosComerciaisByCompany: Record<string, any[]> = { cli_founders: [] };
 
   let carteiraEmpresaFintech = {
     empresa_id: "cli_founders",
@@ -1275,6 +1294,47 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     if (!Array.isArray(bankAccountsByCompany[companyId])) bankAccountsByCompany[companyId] = makeDefaultBankAccounts();
     if (!Array.isArray(historicoByCompany[companyId])) historicoByCompany[companyId] = makeDefaultHistorico();
     if (!Array.isArray(auditLogsByCompany[companyId])) auditLogsByCompany[companyId] = [];
+    if (!Array.isArray(comprasByCompany[companyId])) comprasByCompany[companyId] = [];
+    if (!Array.isArray(vendasByCompany[companyId])) vendasByCompany[companyId] = [];
+    if (!Array.isArray(caixaByCompany[companyId])) caixaByCompany[companyId] = [];
+    if (!Array.isArray(terceirosByCompany[companyId])) terceirosByCompany[companyId] = [];
+    if (!Array.isArray(artigosByCompany[companyId])) artigosByCompany[companyId] = [];
+    if (!Array.isArray(leadsByCompany[companyId])) leadsByCompany[companyId] = [];
+    if (!Array.isArray(propostasByCompany[companyId])) propostasByCompany[companyId] = [];
+    if (!Array.isArray(contratosComerciaisByCompany[companyId])) contratosComerciaisByCompany[companyId] = [];
+  }
+
+  function loadFinancialAndCrmForCompany(companyId: string) {
+    ensureTenantContainers(companyId);
+    const active = baseDadosClientes.find(c => c.id === companyId);
+    if (active) {
+      Object.assign(empresaAtual, buildCompanyDataView(active));
+      employees.length = 0;
+      employees.push(...(Array.isArray(active.employees) ? active.employees : []));
+    }
+    syncFinancialStores({
+      compras: comprasByCompany[companyId],
+      vendas: vendasByCompany[companyId],
+      caixa: caixaByCompany[companyId],
+      terceiros: terceirosByCompany[companyId],
+      artigos: artigosByCompany[companyId]
+    });
+    syncCrmStores({
+      leads: leadsByCompany[companyId],
+      propostas: propostasByCompany[companyId],
+      contratosComerciais: contratosComerciaisByCompany[companyId]
+    });
+  }
+
+  function snapshotFinancialAndCrmForCompany(companyId: string) {
+    comprasByCompany[companyId] = [...comprasStore];
+    vendasByCompany[companyId] = [...vendasStore];
+    caixaByCompany[companyId] = [...caixaStore];
+    terceirosByCompany[companyId] = [...terceirosStore];
+    artigosByCompany[companyId] = [...artigosStore];
+    leadsByCompany[companyId] = [...leadsStore];
+    propostasByCompany[companyId] = [...propostasStore];
+    contratosComerciaisByCompany[companyId] = [...contratosComerciaisStore];
   }
 
   function buildCompanyDataView(company: any) {
@@ -1304,6 +1364,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     if (companyId !== founderActiveCompanyId) return;
     const active = baseDadosClientes.find(c => c.id === companyId);
     if (!active) return;
+    ensureTenantContainers(companyId);
     active.employees = Array.isArray(active.employees) ? active.employees : [];
     active.contratos = Array.isArray(active.contratos) ? active.contratos : [];
     active.paymentLogs = Array.isArray(active.paymentLogs) ? active.paymentLogs : [];
@@ -1322,6 +1383,18 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     contasBancariasEmpresa = bankAccountsByCompany[companyId] || makeDefaultBankAccounts();
     historicoOperacoesEmpresa = historicoByCompany[companyId] || makeDefaultHistorico();
     logsPagamentosGlobais = auditLogsByCompany[companyId] || [];
+    syncFinancialStores({
+      compras: comprasByCompany[companyId],
+      vendas: vendasByCompany[companyId],
+      caixa: caixaByCompany[companyId],
+      terceiros: terceirosByCompany[companyId],
+      artigos: artigosByCompany[companyId]
+    });
+    syncCrmStores({
+      leads: leadsByCompany[companyId],
+      propostas: propostasByCompany[companyId],
+      contratosComerciais: contratosComerciaisByCompany[companyId]
+    });
   }
 
   function removeRotatedCredentialKeys(emailsToDelete: string[]) {
@@ -1453,6 +1526,14 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         delete bankAccountsByCompany[c.id];
         delete historicoByCompany[c.id];
         delete auditLogsByCompany[c.id];
+        delete comprasByCompany[c.id];
+        delete vendasByCompany[c.id];
+        delete caixaByCompany[c.id];
+        delete terceirosByCompany[c.id];
+        delete artigosByCompany[c.id];
+        delete leadsByCompany[c.id];
+        delete propostasByCompany[c.id];
+        delete contratosComerciaisByCompany[c.id];
       } else if (isSeedPackageClient && cEmail && matchedEmails.has(cEmail) && targetUserId && !targetClientId) {
         c.password = '';
       }
@@ -1669,7 +1750,15 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         walletsByCompany,
         bankAccountsByCompany,
         historicoByCompany,
-        auditLogsByCompany
+        auditLogsByCompany,
+        comprasByCompany,
+        vendasByCompany,
+        caixaByCompany,
+        terceirosByCompany,
+        artigosByCompany,
+        leadsByCompany,
+        propostasByCompany,
+        contratosComerciaisByCompany
       };
       fs.writeFileSync(RUNTIME_STATE_PATH, JSON.stringify(state), { encoding: 'utf8', mode: 0o600 });
     } catch (err) {
@@ -1799,6 +1888,30 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       }
       if (parsed.auditLogsByCompany && typeof parsed.auditLogsByCompany === 'object') {
         Object.assign(auditLogsByCompany, parsed.auditLogsByCompany);
+      }
+      if (parsed.comprasByCompany && typeof parsed.comprasByCompany === 'object') {
+        Object.assign(comprasByCompany, parsed.comprasByCompany);
+      }
+      if (parsed.vendasByCompany && typeof parsed.vendasByCompany === 'object') {
+        Object.assign(vendasByCompany, parsed.vendasByCompany);
+      }
+      if (parsed.caixaByCompany && typeof parsed.caixaByCompany === 'object') {
+        Object.assign(caixaByCompany, parsed.caixaByCompany);
+      }
+      if (parsed.terceirosByCompany && typeof parsed.terceirosByCompany === 'object') {
+        Object.assign(terceirosByCompany, parsed.terceirosByCompany);
+      }
+      if (parsed.artigosByCompany && typeof parsed.artigosByCompany === 'object') {
+        Object.assign(artigosByCompany, parsed.artigosByCompany);
+      }
+      if (parsed.leadsByCompany && typeof parsed.leadsByCompany === 'object') {
+        Object.assign(leadsByCompany, parsed.leadsByCompany);
+      }
+      if (parsed.propostasByCompany && typeof parsed.propostasByCompany === 'object') {
+        Object.assign(propostasByCompany, parsed.propostasByCompany);
+      }
+      if (parsed.contratosComerciaisByCompany && typeof parsed.contratosComerciaisByCompany === 'object') {
+        Object.assign(contratosComerciaisByCompany, parsed.contratosComerciaisByCompany);
       }
 
       // Enforce deleted seed employees stay removed on cli_founders
@@ -1934,6 +2047,27 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       historico: historicoByCompany[company.id],
       auditLogs: auditLogsByCompany[company.id]
     };
+  }
+
+  function withTenantFinancialContext<T>(
+    req: Request,
+    persistAfterMutation: boolean,
+    fn: (ctx: ReturnType<typeof resolveTenantContext>) => T
+  ): T {
+    const ctx = resolveTenantContext(req);
+    loadFinancialAndCrmForCompany(ctx.companyId);
+    try {
+      const result = fn(ctx);
+      if (persistAfterMutation) {
+        snapshotFinancialAndCrmForCompany(ctx.companyId);
+        saveRuntimeState();
+      }
+      return result;
+    } finally {
+      if (ctx.companyId !== founderActiveCompanyId) {
+        loadFinancialAndCrmForCompany(founderActiveCompanyId);
+      }
+    }
   }
 
   // Middleware de autorização sob demanda (usa sessão HMAC primeiro)
@@ -6035,6 +6169,14 @@ export async function createApp(options?: { skipStatic?: boolean }) {
           bankAccountsByCompany[c.id] = makeDefaultBankAccounts();
           historicoByCompany[c.id] = makeDefaultHistorico();
           auditLogsByCompany[c.id] = [];
+          comprasByCompany[c.id] = [];
+          vendasByCompany[c.id] = [];
+          caixaByCompany[c.id] = [];
+          terceirosByCompany[c.id] = [];
+          artigosByCompany[c.id] = [];
+          leadsByCompany[c.id] = [];
+          propostasByCompany[c.id] = [];
+          contratosComerciaisByCompany[c.id] = [];
         });
         founderActiveCompanyId = 'cli_founders';
         syncCompanyGlobalsIfActive('cli_founders');
@@ -6047,6 +6189,14 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         bankAccountsByCompany[ctx.companyId] = makeDefaultBankAccounts();
         historicoByCompany[ctx.companyId] = makeDefaultHistorico();
         auditLogsByCompany[ctx.companyId] = [];
+        comprasByCompany[ctx.companyId] = [];
+        vendasByCompany[ctx.companyId] = [];
+        caixaByCompany[ctx.companyId] = [];
+        terceirosByCompany[ctx.companyId] = [];
+        artigosByCompany[ctx.companyId] = [];
+        leadsByCompany[ctx.companyId] = [];
+        propostasByCompany[ctx.companyId] = [];
+        contratosComerciaisByCompany[ctx.companyId] = [];
         syncCompanyGlobalsIfActive(ctx.companyId);
       }
 
@@ -6071,14 +6221,21 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       ctx.company.paymentLogs = [];
       ctx.company.vales = [];
       walletsByCompany[ctx.companyId] = 0;
+      comprasByCompany[ctx.companyId] = [];
+      vendasByCompany[ctx.companyId] = [];
+      caixaByCompany[ctx.companyId] = [];
 
       if (ctx.companyId === 'cli_founders' && (!ctx.session || ctx.session.role === 'SUPER_ADMIN_PAYROLL')) {
+        zerarCalculosEResetFinanceiro();
         baseDadosClientes.forEach(client => {
           client.paymentLogs = [];
           client.vales = [];
           walletsByCompany[client.id] = 0;
           historicoByCompany[client.id] = makeDefaultHistorico();
           auditLogsByCompany[client.id] = [];
+          comprasByCompany[client.id] = [];
+          vendasByCompany[client.id] = [];
+          caixaByCompany[client.id] = [];
         });
       }
 
@@ -6687,13 +6844,15 @@ Fórmula da hora normal: (Salário Base * 12 meses) / (52 semanas * Horas Semana
   // API: GERADOR DE RELATÓRIO DE CONFORMIDADE FISCAL COM GEMINI IA
   app.post('/api/compliance/relatorio-ia', async (req: Request, res: Response) => {
     try {
-      const ctx = resolveTenantContext(req);
       const { periodo, company, totalIvaLiquidado, totalIvaDedutivel, totalVendasComIVA, totalComprasComIVA, comprasSemNuit, vendasSemNuit } = req.body;
 
       const mes = periodo || 'Atual';
-      const apuramentoIVA = getApuramentoIVA(mes);
-      const compras = getCompras(mes);
-      const vendas = getVendas(mes);
+      const { ctx, apuramentoIVA, compras, vendas } = withTenantFinancialContext(req, false, (tenantCtx) => ({
+        ctx: tenantCtx,
+        apuramentoIVA: getApuramentoIVA(mes),
+        compras: getCompras(mes),
+        vendas: getVendas(mes)
+      }));
 
       const nomeEmpresa = company?.nome || company?.nome_empresa || ctx.company.nome || 'Empresa';
       const nuitEmpresa = company?.nuit || ctx.company.nuit || '';
@@ -7033,7 +7192,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
   app.get('/api/compras', (req: Request, res: Response) => {
     try {
       const periodo = req.query.periodo as string;
-      const data = getCompras(periodo);
+      const data = withTenantFinancialContext(req, false, () => getCompras(periodo));
       res.json(data);
     } catch (err: any) {
       res.status(500).json({ error: 'Erro ao listar compras.' });
@@ -7046,7 +7205,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
         return sendPaymentsBlocked(res, 'Pagamentos a fornecedores estão bloqueados. Registe a compra no estado Pendente.');
       }
       const payload = PAYMENTS_MODULE_LOCKED ? { ...req.body, estado: req.body?.estado || 'Pendente' } : req.body;
-      const nova = addCompra(payload);
+      const nova = withTenantFinancialContext(req, true, () => addCompra(payload));
       res.json(nova);
     } catch (err: any) {
       res.status(400).json({ error: err.message || 'Erro ao registar compra.' });
@@ -7058,7 +7217,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
       if (PAYMENTS_MODULE_LOCKED && String(req.body?.estado || '').toLowerCase() === 'pago') {
         return sendPaymentsBlocked(res, 'Pagamentos a fornecedores estão bloqueados.');
       }
-      const updated = updateCompra(req.params.id, req.body);
+      const updated = withTenantFinancialContext(req, true, () => updateCompra(req.params.id, req.body));
       if (!updated) return res.status(404).json({ error: 'Compra não encontrada.' });
       res.json(updated);
     } catch (err: any) {
@@ -7068,7 +7227,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
 
   app.delete('/api/compras/:id', (req: Request, res: Response) => {
     try {
-      const ok = deleteCompra(req.params.id);
+      const ok = withTenantFinancialContext(req, true, () => deleteCompra(req.params.id));
       if (!ok) return res.status(404).json({ error: 'Compra não encontrada.' });
       res.json({ sucesso: true });
     } catch (err: any) {
@@ -7080,7 +7239,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
   app.get('/api/vendas', (req: Request, res: Response) => {
     try {
       const periodo = req.query.periodo as string;
-      const data = getVendas(periodo);
+      const data = withTenantFinancialContext(req, false, () => getVendas(periodo));
       res.json(data);
     } catch (err: any) {
       res.status(500).json({ error: 'Erro ao listar vendas.' });
@@ -7093,7 +7252,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
         return sendPaymentsBlocked(res, 'Cobranças/pagamentos diretos estão bloqueados. Emita a factura no estado Pendente (Apenas Facturação).');
       }
       const payload = PAYMENTS_MODULE_LOCKED ? { ...req.body, estado: req.body?.estado || 'Pendente' } : req.body;
-      const nova = addVenda(payload);
+      const nova = withTenantFinancialContext(req, true, () => addVenda(payload));
       res.json(nova);
     } catch (err: any) {
       res.status(400).json({ error: err.message || 'Erro ao registar venda.' });
@@ -7105,7 +7264,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
       if (PAYMENTS_MODULE_LOCKED && String(req.body?.estado || '').toLowerCase() === 'cobrado') {
         return sendPaymentsBlocked(res, 'Pagamentos e liquidações de facturas estão bloqueados.');
       }
-      const updated = updateVenda(req.params.id, req.body);
+      const updated = withTenantFinancialContext(req, true, () => updateVenda(req.params.id, req.body));
       if (!updated) return res.status(404).json({ error: 'Venda não encontrada.' });
       res.json(updated);
     } catch (err: any) {
@@ -7115,7 +7274,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
 
   app.delete('/api/vendas/:id', (req: Request, res: Response) => {
     try {
-      const ok = deleteVenda(req.params.id);
+      const ok = withTenantFinancialContext(req, true, () => deleteVenda(req.params.id));
       if (!ok) return res.status(404).json({ error: 'Venda não encontrada.' });
       res.json({ sucesso: true });
     } catch (err: any) {
@@ -7127,7 +7286,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
   app.get('/api/caixa', (req: Request, res: Response) => {
     try {
       const periodo = req.query.periodo as string;
-      const data = getCaixa(periodo);
+      const data = withTenantFinancialContext(req, false, () => getCaixa(periodo));
       res.json(data);
     } catch (err: any) {
       res.status(500).json({ error: 'Erro ao listar lançamentos do livro de caixa.' });
@@ -7139,7 +7298,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
       if (PAYMENTS_MODULE_LOCKED && String(req.body?.tipo || '').toLowerCase() === 'saida') {
         return sendPaymentsBlocked(res, 'Pagamentos e saídas de caixa estão bloqueados. Utilize apenas a Facturação.');
       }
-      const novo = addCaixaItem(req.body);
+      const novo = withTenantFinancialContext(req, true, () => addCaixaItem(req.body));
       res.json(novo);
     } catch (err: any) {
       res.status(500).json({ error: 'Erro ao registar movimento no livro de caixa.' });
@@ -7148,7 +7307,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
 
   app.delete('/api/caixa/:id', (req: Request, res: Response) => {
     try {
-      const ok = deleteCaixaItem(req.params.id);
+      const ok = withTenantFinancialContext(req, true, () => deleteCaixaItem(req.params.id));
       if (!ok) return res.status(404).json({ error: 'Lançamento de caixa não encontrado.' });
       res.json({ sucesso: true });
     } catch (err: any) {
@@ -7160,7 +7319,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
   // Leads & Pipeline
   app.get('/api/crm/leads', (req: Request, res: Response) => {
     try {
-      res.json(getLeads());
+      res.json(withTenantFinancialContext(req, false, () => getLeads()));
     } catch (err: any) {
       res.status(500).json({ error: 'Erro ao obter leads CRM.' });
     }
@@ -7168,7 +7327,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
 
   app.post('/api/crm/leads', (req: Request, res: Response) => {
     try {
-      const novo = addLead(req.body);
+      const novo = withTenantFinancialContext(req, true, () => addLead(req.body));
       res.json(novo);
     } catch (err: any) {
       res.status(500).json({ error: 'Erro ao criar lead.' });
@@ -7177,7 +7336,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
 
   app.put('/api/crm/leads/:id', (req: Request, res: Response) => {
     try {
-      const updated = updateLead(req.params.id, req.body);
+      const updated = withTenantFinancialContext(req, true, () => updateLead(req.params.id, req.body));
       if (!updated) return res.status(404).json({ error: 'Lead não encontrado.' });
       res.json(updated);
     } catch (err: any) {
@@ -7187,7 +7346,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
 
   app.delete('/api/crm/leads/:id', (req: Request, res: Response) => {
     try {
-      const ok = deleteLead(req.params.id);
+      const ok = withTenantFinancialContext(req, true, () => deleteLead(req.params.id));
       if (!ok) return res.status(404).json({ error: 'Lead não encontrado.' });
       res.json({ sucesso: true });
     } catch (err: any) {
@@ -7199,7 +7358,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
   app.get('/api/crm/propostas', (req: Request, res: Response) => {
     try {
       const periodo = req.query.periodo as string;
-      res.json(getPropostas(periodo));
+      res.json(withTenantFinancialContext(req, false, () => getPropostas(periodo)));
     } catch (err: any) {
       res.status(500).json({ error: 'Erro ao obter propostas.' });
     }
@@ -7207,7 +7366,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
 
   app.post('/api/crm/propostas', (req: Request, res: Response) => {
     try {
-      const nova = addProposta(req.body);
+      const nova = withTenantFinancialContext(req, true, () => addProposta(req.body));
       res.json(nova);
     } catch (err: any) {
       res.status(500).json({ error: 'Erro ao criar proposta comercial.' });
@@ -7216,7 +7375,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
 
   app.put('/api/crm/propostas/:id', (req: Request, res: Response) => {
     try {
-      const updated = updateProposta(req.params.id, req.body);
+      const updated = withTenantFinancialContext(req, true, () => updateProposta(req.params.id, req.body));
       if (!updated) return res.status(404).json({ error: 'Proposta não encontrada.' });
       res.json(updated);
     } catch (err: any) {
@@ -7226,7 +7385,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
 
   app.delete('/api/crm/propostas/:id', (req: Request, res: Response) => {
     try {
-      const ok = deleteProposta(req.params.id);
+      const ok = withTenantFinancialContext(req, true, () => deleteProposta(req.params.id));
       if (!ok) return res.status(404).json({ error: 'Proposta não encontrada.' });
       res.json({ sucesso: true });
     } catch (err: any) {
@@ -7237,7 +7396,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
   // Conversão Directa de Proposta em Fatura de Tesouraria
   app.post('/api/crm/propostas/:id/converter-venda', (req: Request, res: Response) => {
     try {
-      const venda = converterPropostaEmVenda(req.params.id);
+      const venda = withTenantFinancialContext(req, true, () => converterPropostaEmVenda(req.params.id));
       if (!venda) return res.status(404).json({ error: 'Proposta não encontrada para conversão.' });
       res.json({ sucesso: true, venda });
     } catch (err: any) {
@@ -7248,7 +7407,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
   // Contratos Comerciais
   app.get('/api/crm/contratos', (req: Request, res: Response) => {
     try {
-      res.json(getContratosComerciais());
+      res.json(withTenantFinancialContext(req, false, () => getContratosComerciais()));
     } catch (err: any) {
       res.status(500).json({ error: 'Erro ao obter contratos comerciais.' });
     }
@@ -7256,7 +7415,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
 
   app.post('/api/crm/contratos', (req: Request, res: Response) => {
     try {
-      const novo = addContratoComercial(req.body);
+      const novo = withTenantFinancialContext(req, true, () => addContratoComercial(req.body));
       res.json(novo);
     } catch (err: any) {
       res.status(500).json({ error: 'Erro ao criar contrato comercial.' });
@@ -7265,7 +7424,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
 
   app.put('/api/crm/contratos/:id', (req: Request, res: Response) => {
     try {
-      const updated = updateContratoComercial(req.params.id, req.body);
+      const updated = withTenantFinancialContext(req, true, () => updateContratoComercial(req.params.id, req.body));
       if (!updated) return res.status(404).json({ error: 'Contrato comercial não encontrado.' });
       res.json(updated);
     } catch (err: any) {
@@ -7275,7 +7434,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
 
   app.delete('/api/crm/contratos/:id', (req: Request, res: Response) => {
     try {
-      const ok = deleteContratoComercial(req.params.id);
+      const ok = withTenantFinancialContext(req, true, () => deleteContratoComercial(req.params.id));
       if (!ok) return res.status(404).json({ error: 'Contrato comercial não encontrado.' });
       res.json({ sucesso: true });
     } catch (err: any) {
@@ -7287,7 +7446,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
   app.get('/api/terceiros', (req: Request, res: Response) => {
     try {
       const tipo = req.query.tipo as 'Cliente' | 'Fornecedor' | undefined;
-      res.json(getTerceiros(tipo));
+      res.json(withTenantFinancialContext(req, false, () => getTerceiros(tipo)));
     } catch {
       res.status(500).json({ error: 'Erro ao listar terceiros.' });
     }
@@ -7298,7 +7457,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
       if (!req.body?.nome || !String(req.body.nome).trim()) {
         return res.status(400).json({ error: 'Nome do terceiro é obrigatório.' });
       }
-      const novo = addTerceiro(req.body);
+      const novo = withTenantFinancialContext(req, true, () => addTerceiro(req.body));
       res.json(novo);
     } catch (err: any) {
       res.status(400).json({ error: err.message || 'Erro ao registar terceiro.' });
@@ -7307,7 +7466,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
 
   app.put('/api/terceiros/:id', (req: Request, res: Response) => {
     try {
-      const updated = updateTerceiro(req.params.id, req.body);
+      const updated = withTenantFinancialContext(req, true, () => updateTerceiro(req.params.id, req.body));
       if (!updated) return res.status(404).json({ error: 'Terceiro não encontrado.' });
       res.json(updated);
     } catch (err: any) {
@@ -7317,7 +7476,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
 
   app.delete('/api/terceiros/:id', (req: Request, res: Response) => {
     try {
-      const ok = deleteTerceiro(req.params.id);
+      const ok = withTenantFinancialContext(req, true, () => deleteTerceiro(req.params.id));
       if (!ok) return res.status(404).json({ error: 'Terceiro não encontrado.' });
       res.json({ sucesso: true });
     } catch {
@@ -7325,9 +7484,9 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
     }
   });
 
-  app.get('/api/artigos', (_req: Request, res: Response) => {
+  app.get('/api/artigos', (req: Request, res: Response) => {
     try {
-      res.json(getArtigos());
+      res.json(withTenantFinancialContext(req, false, () => getArtigos()));
     } catch {
       res.status(500).json({ error: 'Erro ao listar artigos e serviços.' });
     }
@@ -7338,7 +7497,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
       if (!req.body?.nome || !String(req.body.nome).trim()) {
         return res.status(400).json({ error: 'Designação do artigo/serviço é obrigatória.' });
       }
-      const novo = addArtigo(req.body);
+      const novo = withTenantFinancialContext(req, true, () => addArtigo(req.body));
       res.json(novo);
     } catch (err: any) {
       res.status(400).json({ error: err.message || 'Erro ao registar artigo.' });
@@ -7347,7 +7506,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
 
   app.put('/api/artigos/:id', (req: Request, res: Response) => {
     try {
-      const updated = updateArtigo(req.params.id, req.body);
+      const updated = withTenantFinancialContext(req, true, () => updateArtigo(req.params.id, req.body));
       if (!updated) return res.status(404).json({ error: 'Artigo não encontrado.' });
       res.json(updated);
     } catch (err: any) {
@@ -7357,7 +7516,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
 
   app.delete('/api/artigos/:id', (req: Request, res: Response) => {
     try {
-      const ok = deleteArtigo(req.params.id);
+      const ok = withTenantFinancialContext(req, true, () => deleteArtigo(req.params.id));
       if (!ok) return res.status(404).json({ error: 'Artigo não encontrado.' });
       res.json({ sucesso: true });
     } catch {
@@ -7370,7 +7529,9 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
       if (PAYMENTS_MODULE_LOCKED) {
         return sendPaymentsBlocked(res, 'Pagamentos e recebimentos diretos estão bloqueados.');
       }
-      const result = liquidarVenda(req.params.id, req.body?.metodo, req.body?.data_liquidacao);
+      const result = withTenantFinancialContext(req, true, () =>
+        liquidarVenda(req.params.id, req.body?.metodo, req.body?.data_liquidacao)
+      );
       if (!result) return res.status(404).json({ error: 'Documento de venda não encontrado.' });
       res.json({ sucesso: true, ...result });
     } catch (err: any) {
@@ -7383,7 +7544,9 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
       if (PAYMENTS_MODULE_LOCKED) {
         return sendPaymentsBlocked(res, 'Pagamentos a fornecedores estão bloqueados.');
       }
-      const result = liquidarCompra(req.params.id, req.body?.metodo, req.body?.data_liquidacao);
+      const result = withTenantFinancialContext(req, true, () =>
+        liquidarCompra(req.params.id, req.body?.metodo, req.body?.data_liquidacao)
+      );
       if (!result) return res.status(404).json({ error: 'Documento de compra não encontrado.' });
       res.json({ sucesso: true, ...result });
     } catch (err: any) {
@@ -7395,7 +7558,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
   app.get('/api/financeiro/apuramento-iva', (req: Request, res: Response) => {
     try {
       const periodo = req.query.periodo as string;
-      const apuramento = getApuramentoIVA(periodo);
+      const apuramento = withTenantFinancialContext(req, false, () => getApuramentoIVA(periodo));
       res.json(apuramento);
     } catch (err: any) {
       res.status(500).json({ error: 'Erro ao obter apuramento do IVA.' });
@@ -7405,7 +7568,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
   app.get('/api/financeiro/apuramento-ispc', (req: Request, res: Response) => {
     try {
       const periodo = req.query.periodo as string;
-      res.json(getApuramentoISPC(periodo));
+      res.json(withTenantFinancialContext(req, false, () => getApuramentoISPC(periodo)));
     } catch {
       res.status(500).json({ error: 'Erro ao obter apuramento ISPC (Modelo 30).' });
     }
@@ -7417,19 +7580,18 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
       const periodo = req.query.periodo as string;
       const tipo = req.query.tipo as string;
 
-      let dados: any = {};
-      if (tipo === 'custos_despesas') dados = getRelatorioCustosEDespesas(periodo);
-      else if (tipo === 'vendas') dados = getRelatorioVendasAgrupadas(periodo);
-      else if (tipo === 'compras') dados = getRelatorioComprasAgrupadas(periodo);
-      else if (tipo === 'clientes') dados = getRelatorioClientes(periodo);
-      else if (tipo === 'fornecedores') dados = getRelatorioFornecedores(periodo);
-      else if (tipo === 'balancete') dados = getBalanceteVerificacao(periodo);
-      else if (tipo === 'diario_caixa') dados = getDiarioCaixa(periodo);
-      else if (tipo === 'fluxo_caixa') dados = getFluxoCaixa(periodo);
-      else if (tipo === 'balanco') dados = getBalancoPatrimonial(periodo);
-      else if (tipo === 'dr' || tipo === 'demonstracao_resultados') dados = getDemonstracaoResultados(periodo);
-      else {
-        dados = {
+      const dados = withTenantFinancialContext(req, false, () => {
+        if (tipo === 'custos_despesas') return getRelatorioCustosEDespesas(periodo);
+        if (tipo === 'vendas') return getRelatorioVendasAgrupadas(periodo);
+        if (tipo === 'compras') return getRelatorioComprasAgrupadas(periodo);
+        if (tipo === 'clientes') return getRelatorioClientes(periodo);
+        if (tipo === 'fornecedores') return getRelatorioFornecedores(periodo);
+        if (tipo === 'balancete') return getBalanceteVerificacao(periodo);
+        if (tipo === 'diario_caixa') return getDiarioCaixa(periodo);
+        if (tipo === 'fluxo_caixa') return getFluxoCaixa(periodo);
+        if (tipo === 'balanco') return getBalancoPatrimonial(periodo);
+        if (tipo === 'dr' || tipo === 'demonstracao_resultados') return getDemonstracaoResultados(periodo);
+        return {
           custos_despesas: getRelatorioCustosEDespesas(periodo),
           vendas: getRelatorioVendasAgrupadas(periodo),
           compras: getRelatorioComprasAgrupadas(periodo),
@@ -7441,7 +7603,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
           balanco: getBalancoPatrimonial(periodo),
           demonstracao_resultados: getDemonstracaoResultados(periodo)
         };
-      }
+      });
 
       res.json(dados);
     } catch (err: any) {
@@ -7562,7 +7724,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
           ? parsedData.categoria
           : 'Servicos') as any;
 
-        compraAdicionada = addCompra({
+        compraAdicionada = withTenantFinancialContext(req, true, () => addCompra({
           data: parsedData.dataEmissao || new Date().toISOString().split('T')[0],
           fornecedor: parsedData.fornecedor,
           nuit_fornecedor: parsedData.nuit || '',
@@ -7576,7 +7738,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
           estado: 'Pendente',
           metodo_pagamento: 'Transferencia_Bancaria',
           periodo: periodoMes
-        });
+        }));
       }
 
       res.json({
@@ -7788,21 +7950,23 @@ Responda de forma direta, prestativa e profissional em português de Moçambique
 
   app.get('/api/relatorios/exportar-pdf', async (req: Request, res: Response) => {
     try {
-      const ctx = resolveTenantContext(req);
       const periodo = (req.query.periodo as string) || 'Geral';
       const tipo = (req.query.tipo as string) || 'custos_despesas';
 
-      let dados: any = {};
-      if (tipo === 'custos_despesas') dados = getRelatorioCustosEDespesas(periodo);
-      else if (tipo === 'vendas') dados = getRelatorioVendasAgrupadas(periodo);
-      else if (tipo === 'compras') dados = getRelatorioComprasAgrupadas(periodo);
-      else if (tipo === 'clientes') dados = getRelatorioClientes(periodo);
-      else if (tipo === 'fornecedores') dados = getRelatorioFornecedores(periodo);
-      else if (tipo === 'balancete') dados = getBalanceteVerificacao(periodo);
-      else if (tipo === 'diario_caixa') dados = getDiarioCaixa(periodo);
-      else if (tipo === 'fluxo_caixa') dados = getFluxoCaixa(periodo);
-      else if (tipo === 'balanco') dados = getBalancoPatrimonial(periodo);
-      else if (tipo === 'dr' || tipo === 'demonstracao_resultados') dados = getDemonstracaoResultados(periodo);
+      const { ctx, dados } = withTenantFinancialContext(req, false, (tenantCtx) => {
+        let reportDados: any = {};
+        if (tipo === 'custos_despesas') reportDados = getRelatorioCustosEDespesas(periodo);
+        else if (tipo === 'vendas') reportDados = getRelatorioVendasAgrupadas(periodo);
+        else if (tipo === 'compras') reportDados = getRelatorioComprasAgrupadas(periodo);
+        else if (tipo === 'clientes') reportDados = getRelatorioClientes(periodo);
+        else if (tipo === 'fornecedores') reportDados = getRelatorioFornecedores(periodo);
+        else if (tipo === 'balancete') reportDados = getBalanceteVerificacao(periodo);
+        else if (tipo === 'diario_caixa') reportDados = getDiarioCaixa(periodo);
+        else if (tipo === 'fluxo_caixa') reportDados = getFluxoCaixa(periodo);
+        else if (tipo === 'balanco') reportDados = getBalancoPatrimonial(periodo);
+        else if (tipo === 'dr' || tipo === 'demonstracao_resultados') reportDados = getDemonstracaoResultados(periodo);
+        return { ctx: tenantCtx, dados: reportDados };
+      });
 
       const tempDir = tmpDir;
       if (!fs.existsSync(tempDir)) fs.mkdirSync(tempDir, { recursive: true });
@@ -7829,46 +7993,87 @@ Responda de forma direta, prestativa e profissional em português de Moçambique
       const periodo = (req.query.periodo as string) || 'Geral';
       const tipo = (req.query.tipo as string) || 'custos_despesas';
 
-      let csvContent = "\uFEFF"; // UTF-8 BOM
+      const csvContent = withTenantFinancialContext(req, false, () => {
+        let out = "\uFEFF"; // UTF-8 BOM
 
-      if (tipo === 'custos_despesas') {
-        const data = getRelatorioCustosEDespesas(periodo);
-        csvContent += "Categoria;Qtd Itens;Valor Base (MZN);IVA 16% (MZN);Total com IVA (MZN);% do Total\n";
-        data.categorias.forEach(c => {
-          csvContent += `"${c.categoria}";${c.qtd};${c.valor_base.toFixed(2)};${c.valor_iva.toFixed(2)};${c.total.toFixed(2)};${c.percentagem}%\n`;
-        });
-        csvContent += `\nTOTAL GERAL;;${data.totalGeralBase.toFixed(2)};${data.totalGeralIva.toFixed(2)};${data.totalGeral.toFixed(2)};100%\n`;
-      } else if (tipo === 'vendas' || tipo === 'clientes') {
-        const data = getRelatorioVendasAgrupadas(periodo);
-        csvContent += "Cliente;NUIT;Qtd Facturas;Valor Base (MZN);IVA Liquidado (MZN);Total Facturado (MZN);Cobrado (MZN);Pendente (MZN)\n";
-        data.clientes.forEach(c => {
-          csvContent += `"${c.cliente}";"${c.nuit}";${c.qtd};${c.valor_base.toFixed(2)};${c.valor_iva.toFixed(2)};${c.total.toFixed(2)};${c.cobrado.toFixed(2)};${c.pendente.toFixed(2)}\n`;
-        });
-        csvContent += `\nTOTAL VENDAS;;;${data.totalVendas.toFixed(2)};${data.totalIvaLiquidado.toFixed(2)};${data.totalVendas.toFixed(2)};${data.totalCobrado.toFixed(2)};${data.totalPendente.toFixed(2)}\n`;
-      } else if (tipo === 'compras' || tipo === 'fornecedores') {
-        const data = getRelatorioComprasAgrupadas(periodo);
-        csvContent += "Fornecedor;NUIT;Qtd Facturas;Valor Base (MZN);IVA Dedutível (MZN);Total Compras (MZN);Pago (MZN);Pendente (MZN)\n";
-        data.fornecedores.forEach(f => {
-          csvContent += `"${f.fornecedor}";"${f.nuit}";${f.qtd};${f.valor_base.toFixed(2)};${f.valor_iva.toFixed(2)};${f.total.toFixed(2)};${f.pago.toFixed(2)};${f.pendente.toFixed(2)}\n`;
-        });
-        csvContent += `\nTOTAL COMPRAS;;;${data.totalCompras.toFixed(2)};${data.totalIvaDeductivel.toFixed(2)};${data.totalCompras.toFixed(2)};${data.totalPago.toFixed(2)};${data.totalPendente.toFixed(2)}\n`;
-      } else if (tipo === 'balancete') {
-        const data = getBalanceteVerificacao(periodo);
-        csvContent += "Código Conta;Descrição Conta;Débito (MZN);Crédito (MZN);Saldo Devedor (MZN);Saldo Credor (MZN)\n";
-        data.contas.forEach(c => {
-          csvContent += `"${c.codigo}";"${c.nome}";${c.debito.toFixed(2)};${c.credito.toFixed(2)};${c.saldo_devedor.toFixed(2)};${c.saldo_credor.toFixed(2)}\n`;
-        });
-        csvContent += `\nTOTAL BALANCETE;;${data.totalDebito.toFixed(2)};${data.totalCredito.toFixed(2)};${data.totalSaldoDevedor.toFixed(2)};${data.totalSaldoCredor.toFixed(2)}\n`;
-      } else if (tipo === 'diario_caixa') {
-        const data = getDiarioCaixa(periodo);
-        csvContent += "Data;Entidade;Descrição;Tipo;Valor (MZN);Saldo Acumulado (MZN)\n";
-        data.movimentos.forEach(m => {
-          csvContent += `"${m.data}";"${m.entidade || ''}";"${m.descricao}";"${m.tipo}";${m.valor.toFixed(2)};${m.saldo_apos_movimento.toFixed(2)}\n`;
-        });
-        csvContent += `\nSALDO LÍQUIDO CAIXA;;;;${data.saldoLiquido.toFixed(2)};${data.saldoLiquido.toFixed(2)}\n`;
-      } else {
-        csvContent += "Relatório ERP Exportado;\n";
-      }
+        if (tipo === 'custos_despesas') {
+          const data = getRelatorioCustosEDespesas(periodo);
+          out += "Categoria;Qtd Itens;Valor Base (MZN);IVA 16% (MZN);Total com IVA (MZN);% do Total\n";
+          data.categorias.forEach(c => {
+            out += `"${c.categoria}";${c.qtd};${c.valor_base.toFixed(2)};${c.valor_iva.toFixed(2)};${c.total.toFixed(2)};${c.percentagem}%\n`;
+          });
+          out += `\nTOTAL GERAL;;${data.totalGeralBase.toFixed(2)};${data.totalGeralIva.toFixed(2)};${data.totalGeral.toFixed(2)};100%\n`;
+        } else if (tipo === 'vendas' || tipo === 'clientes') {
+          const data = getRelatorioVendasAgrupadas(periodo);
+          out += "Cliente;NUIT;Qtd Facturas;Valor Base (MZN);IVA Liquidado (MZN);Total Facturado (MZN);Cobrado (MZN);Pendente (MZN)\n";
+          data.clientes.forEach(c => {
+            out += `"${c.cliente}";"${c.nuit}";${c.qtd};${c.valor_base.toFixed(2)};${c.valor_iva.toFixed(2)};${c.total.toFixed(2)};${c.cobrado.toFixed(2)};${c.pendente.toFixed(2)}\n`;
+          });
+          out += `\nTOTAL VENDAS;;;${data.totalVendasBase.toFixed(2)};${data.totalIvaLiquidado.toFixed(2)};${data.totalVendas.toFixed(2)};${data.totalCobrado.toFixed(2)};${data.totalPendente.toFixed(2)}\n`;
+        } else if (tipo === 'compras' || tipo === 'fornecedores') {
+          const data = getRelatorioComprasAgrupadas(periodo);
+          out += "Fornecedor;NUIT;Qtd Facturas;Valor Base (MZN);IVA Dedutível (MZN);Total Compras (MZN);Pago (MZN);Pendente (MZN)\n";
+          data.fornecedores.forEach(f => {
+            out += `"${f.fornecedor}";"${f.nuit}";${f.qtd};${f.valor_base.toFixed(2)};${f.valor_iva.toFixed(2)};${f.total.toFixed(2)};${f.pago.toFixed(2)};${f.pendente.toFixed(2)}\n`;
+          });
+          out += `\nTOTAL COMPRAS;;;${data.totalComprasBase.toFixed(2)};${data.totalIvaDeductivel.toFixed(2)};${data.totalCompras.toFixed(2)};${data.totalPago.toFixed(2)};${data.totalPendente.toFixed(2)}\n`;
+        } else if (tipo === 'balancete') {
+          const data = getBalanceteVerificacao(periodo);
+          out += "Código Conta;Descrição Conta;Débito (MZN);Crédito (MZN);Saldo Devedor (MZN);Saldo Credor (MZN)\n";
+          data.contas.forEach(c => {
+            out += `"${c.codigo}";"${c.nome}";${c.debito.toFixed(2)};${c.credito.toFixed(2)};${c.saldo_devedor.toFixed(2)};${c.saldo_credor.toFixed(2)}\n`;
+          });
+          out += `\nTOTAL BALANCETE;;${data.totalDebito.toFixed(2)};${data.totalCredito.toFixed(2)};${data.totalSaldoDevedor.toFixed(2)};${data.totalSaldoCredor.toFixed(2)}\n`;
+        } else if (tipo === 'diario_caixa') {
+          const data = getDiarioCaixa(periodo);
+          out += "Data;Entidade;Descrição;Tipo;Valor (MZN);Saldo Acumulado (MZN)\n";
+          data.movimentos.forEach(m => {
+            out += `"${m.data}";"${m.entidade || ''}";"${m.descricao}";"${m.tipo}";${m.valor.toFixed(2)};${m.saldo_apos_movimento.toFixed(2)}\n`;
+          });
+          out += `\nSALDO LÍQUIDO CAIXA;;;;${data.saldoLiquido.toFixed(2)};${data.saldoLiquido.toFixed(2)}\n`;
+        } else if (tipo === 'fluxo_caixa') {
+          const data = getFluxoCaixa(periodo);
+          out += "Rubrica DFC;Fluxo;Valor (MZN)\n";
+          out += `"Recebimentos de Clientes";"+ Entrada";${data.entradas.recebimentoClientes.toFixed(2)}\n`;
+          out += `"Outras Entradas / Suprimentos";"+ Entrada";${data.entradas.outrosRecebimentos.toFixed(2)}\n`;
+          out += `"TOTAL ENTRADAS";"+";${data.entradas.totalEntradas.toFixed(2)}\n`;
+          out += `"Pagamentos a Fornecedores";"- Saída";${data.saidas.pagamentoFornecedores.toFixed(2)}\n`;
+          out += `"Pagamentos de Salários";"- Saída";${data.saidas.pagamentoSalarios.toFixed(2)}\n`;
+          out += `"Pagamentos de Impostos";"- Saída";${data.saidas.pagamentoImpostos.toFixed(2)}\n`;
+          out += `"Outras Saídas Operacionais";"- Saída";${data.saidas.outrasSaidas.toFixed(2)}\n`;
+          out += `"TOTAL SAÍDAS";"-";${data.saidas.totalSaidas.toFixed(2)}\n`;
+          out += `"FLUXO LÍQUIDO OPERACIONAL";"Resultado";${data.fluxoLiquidoOperacional.toFixed(2)}\n`;
+        } else if (tipo === 'balanco') {
+          const data = getBalancoPatrimonial(periodo);
+          out += "Massa Patrimonial;Conta PGC;Valor (MZN)\n";
+          out += `"Activo Não Corrente - Equipamentos";"3.2.2";${data.activo.naoCorrente.equipamentosEInstalacoes.toFixed(2)}\n`;
+          out += `"Activo Corrente - Caixa e Bancos";"1.1 / 1.2";${data.activo.corrente.disponibilidades.toFixed(2)}\n`;
+          out += `"Activo Corrente - Clientes";"4.1.1";${data.activo.corrente.clientes.toFixed(2)}\n`;
+          out += `"Activo Corrente - IVA a Recuperar";"4.4.3.5";${data.activo.corrente.ivaARecuperar.toFixed(2)}\n`;
+          out += `"Activo Corrente - Outros Créditos Estado";"4.4";${data.activo.corrente.outrosCreditosEstado.toFixed(2)}\n`;
+          out += `"TOTAL DO ACTIVO";"Activo";${data.activo.totalActivo.toFixed(2)}\n`;
+          out += `"Passivo Corrente - Fornecedores";"4.2.1";${data.passivo.corrente.fornecedores.toFixed(2)}\n`;
+          out += `"Passivo Corrente - IVA a Pagar";"4.4.3.4";${data.passivo.corrente.ivaAPagar.toFixed(2)}\n`;
+          out += `"Passivo Corrente - Retenções IRPS/INSS";"4.4.2 / 4.4.9";${data.passivo.corrente.impostosRetidosAPagar.toFixed(2)}\n`;
+          out += `"Passivo Corrente - Pessoal a Pagar";"4.5.2.1";${data.passivo.corrente.pessoalAPagar.toFixed(2)}\n`;
+          out += `"Capital Próprio e Resultados";"Classe 5 / 8.8";${data.capitalProprio.totalCapitalProprio.toFixed(2)}\n`;
+          out += `"TOTAL PASSIVO E CAPITAL PRÓPRIO";"Passivo + CP";${data.totalPassivoEPatrimonio.toFixed(2)}\n`;
+        } else if (tipo === 'dr' || tipo === 'demonstracao_resultados') {
+          const data = getDemonstracaoResultados(periodo);
+          out += "Rubrica DR por Natureza;Referência PGC;Valor (MZN)\n";
+          out += `"(+) Vendas e Prestação de Serviços";"Classe 7";${data.vendasLiquidas.toFixed(2)}\n`;
+          out += `"(-) Custo das Mercadorias Vendidas (CMVMC)";"Conta 6.1";-${data.custoMercadorias.toFixed(2)}\n`;
+          out += `"(=) MARGEM BRUTA DE EXPLORAÇÃO";"Subtotal";${data.margemBruta.toFixed(2)}\n`;
+          out += `"(-) Fornecimentos e Serviços de Terceiros (FST)";"Conta 6.3";-${data.gastosFst.toFixed(2)}\n`;
+          out += `"(-) Gastos com Pessoal (Salários + INSS 4%)";"Conta 6.2";-${data.gastosPessoal.toFixed(2)}\n`;
+          out += `"(=) RESULTADO OPERACIONAL (EBIT)";"Operacional";${data.resultadoOperacional.toFixed(2)}\n`;
+          out += `"(-) ${data.regimeImpostoLabel || 'IRPC Estimado 32%'}";"Conta 8.5";-${data.impostoRendimentoEstimado.toFixed(2)}\n`;
+          out += `"(=) RESULTADO LÍQUIDO DO EXERCÍCIO";"Conta 8.8";${data.resultadoLiquido.toFixed(2)}\n`;
+        } else {
+          out += "Relatório ERP Exportado;\n";
+        }
+        return out;
+      });
 
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
       res.setHeader('Content-Disposition', `attachment; filename="relatorio_${tipo}_${periodo.replace(/\s+/g, '_')}.csv"`);
@@ -9146,17 +9351,26 @@ Host: https://clickpay.co.mz
   // ROTA: EXTRAIR MÉTRICAS MENSAIS E TRIMESTRAIS DO DASHBOARD
   app.get('/api/dashboard/historico-periodos', (req: Request, res: Response) => {
     try {
-      const ctx = resolveTenantContext(req);
-      const { mes_selecionado, trimestre_selecionado } = req.query;
-      const mesStr = String(mes_selecionado || 'Julho');
-      const triStr = String(trimestre_selecionado || 'Q3');
+      const { ctx, vendasMes, comprasMes, caixaMes, apuramentoIVAMes, mesStr, triStr } = withTenantFinancialContext(
+        req,
+        false,
+        (tenantCtx) => {
+          const { mes_selecionado, trimestre_selecionado } = req.query;
+          const m = String(mes_selecionado || 'Julho');
+          const t = String(trimestre_selecionado || 'Q3');
+          return {
+            ctx: tenantCtx,
+            mesStr: m,
+            triStr: t,
+            vendasMes: getVendas(m),
+            comprasMes: getCompras(m),
+            caixaMes: getCaixa(m),
+            apuramentoIVAMes: getApuramentoIVA(m)
+          };
+        }
+      );
 
       const dadosDoMes = ctx.historico.find((op: any) => op.mes.toLowerCase() === mesStr.toLowerCase());
-
-      const vendasMes = getVendas(mesStr);
-      const comprasMes = getCompras(mesStr);
-      const caixaMes = getCaixa(mesStr);
-      const apuramentoIVAMes = getApuramentoIVA(mesStr);
 
       const totalVendasMes = vendasMes.reduce((acc, v) => acc + (v.total_com_iva || 0), 0);
       const totalVendasBaseMes = vendasMes.reduce((acc, v) => acc + (v.valor_base || 0), 0);
@@ -9196,14 +9410,25 @@ Host: https://clickpay.co.mz
         resumoTrimestre.taxas += m.taxas_fintech;
       });
 
-      mesesDoTrimestre.forEach(m => {
-        const vM = getVendas(m);
-        const cM = getCompras(m);
-        resumoTrimestre.vendas += vM.reduce((a, v) => a + (v.total_com_iva || 0), 0);
-        resumoTrimestre.ivaVendas += vM.reduce((a, v) => a + (v.valor_iva || 0), 0);
-        resumoTrimestre.compras += cM.reduce((a, c) => a + (c.total_com_iva || 0), 0);
-        resumoTrimestre.ivaCompras += cM.reduce((a, c) => a + (c.valor_iva || 0), 0);
+      const trimestreAgg = withTenantFinancialContext(req, false, () => {
+        let vTot = 0;
+        let vIva = 0;
+        let cTot = 0;
+        let cIva = 0;
+        mesesDoTrimestre.forEach(m => {
+          const vM = getVendas(m);
+          const cM = getCompras(m);
+          vTot += vM.reduce((a, v) => a + (v.total_com_iva || 0), 0);
+          vIva += vM.reduce((a, v) => a + (v.valor_iva || 0), 0);
+          cTot += cM.reduce((a, c) => a + (c.total_com_iva || 0), 0);
+          cIva += cM.reduce((a, c) => a + (c.valor_iva || 0), 0);
+        });
+        return { vTot, vIva, cTot, cIva };
       });
+      resumoTrimestre.vendas += trimestreAgg.vTot;
+      resumoTrimestre.ivaVendas += trimestreAgg.vIva;
+      resumoTrimestre.compras += trimestreAgg.cTot;
+      resumoTrimestre.ivaCompras += trimestreAgg.cIva;
 
       const contratosAuditados = ctx.company.contratos.map(ct => auditarContratoLei132023(ct));
       const contratosCriticosCount = contratosAuditados.filter(c => c.statusRisco === "VERMELHO").length;

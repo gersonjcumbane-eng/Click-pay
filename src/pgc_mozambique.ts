@@ -28,6 +28,8 @@ export interface ClassificacaoPGCResultado {
   };
 }
 
+export type NivelContaPGC = 'Integradora' | 'Movimento' | 'Apuramento';
+
 export interface PgcConta {
   codigo: string;
   nome: string;
@@ -35,11 +37,13 @@ export interface PgcConta {
   classeNome: string;
   natureza: 'Devedora' | 'Credora' | 'Mista';
   tipo: 'Patrimonial' | 'Resultados' | 'Disponibilidades';
+  nivel?: NivelContaPGC;
   descricao: string;
   regrasLancamento: string;
 }
 
 export interface PgcContaComSaldo extends PgcConta {
+  nivel: NivelContaPGC;
   debito: number;
   credito: number;
   saldoDevedor: number;
@@ -60,6 +64,7 @@ export function validarEClassificarLancamentoPGC(
     nuit_cliente?: string;
     nuit?: string;
     numero_factura?: string;
+    tipo_documento?: string;
     data?: string;
     descricao?: string;
     categoria?: string;
@@ -74,14 +79,19 @@ export function validarEClassificarLancamentoPGC(
   const alertas: string[] = [];
   const linhas: LinhaLancamentoPGC[] = [];
 
-  const valorBase = Number(dados.valor_base) || 0;
+  const round2 = (n: number) => Number((Number(n) || 0).toFixed(2));
+  const valorBase = round2(Number(dados.valor_base) || 0);
   const taxaIva = Number(dados.taxa_iva) || 0;
-  const valorIvaCalculado = Number(((valorBase * taxaIva) / 100).toFixed(2));
-  const totalGeral = Number((valorBase + valorIvaCalculado).toFixed(2));
+  const valorIvaCalculado = round2((valorBase * taxaIva) / 100);
+  const totalGeral = round2(valorBase + valorIvaCalculado);
+
+  const tipoDoc = String(dados.tipo_documento || 'FT').toUpperCase().trim();
+  const isNotaCredito = tipoDoc === 'NC';
+  const isProForma = tipoDoc === 'PF';
 
   const entidade = (tipo === 'compra' ? dados.fornecedor : dados.cliente) || 'Consumidor / Terceiro';
   const nuit = (tipo === 'compra' ? dados.nuit_fornecedor : dados.nuit_cliente) || dados.nuit || 'Consumidor Final';
-  const documentoRef = dados.numero_factura || (tipo === 'compra' ? 'FT-COMP-PROVISORIA' : 'FT-VD-PROVISORIA');
+  const documentoRef = dados.numero_factura || (tipo === 'compra' ? `${tipoDoc}-COMP-PROVISORIA` : `${tipoDoc}-VD-PROVISORIA`);
   const data = dados.data || new Date().toISOString().split('T')[0];
   const descricao = dados.descricao || (tipo === 'compra' ? 'Aquisição Operacional' : 'Faturação / Prestação de Serviços');
   const estado = dados.estado || (tipo === 'compra' ? 'Pago' : 'Cobrado');
@@ -108,13 +118,32 @@ export function validarEClassificarLancamentoPGC(
     alertas.push(`NUIT "${nuit}" não possui o formato padrão de 9 dígitos da Autoridade Tributária de Moçambique.`);
   }
 
+  if (isProForma) {
+    alertas.push('Factura Pró-Forma (PF) serve apenas para orçamentação: não gera lançamento contabilístico nem IVA fiscal no PGC até ser faturada.');
+  }
+
+  const pushLinha = (
+    contaCodigo: string,
+    contaNome: string,
+    tipoOriginal: 'DEBITO' | 'CREDITO',
+    valor: number,
+    descricaoDetalhada: string
+  ) => {
+    const tipoEfetivo: 'DEBITO' | 'CREDITO' = isNotaCredito
+      ? (tipoOriginal === 'DEBITO' ? 'CREDITO' : 'DEBITO')
+      : tipoOriginal;
+    linhas.push({
+      contaCodigo,
+      contaNome,
+      tipo: tipoEfetivo,
+      valor: round2(valor),
+      descricaoDetalhada: isNotaCredito ? `[Estorno NC] ${descricaoDetalhada}` : descricaoDetalhada
+    });
+  };
+
   if (tipo === 'compra') {
-    // -------------------------------------------------------------
-    // CLASSIFICAÇÃO CONTABILÍSTICA PARA COMPRAS (PGC MOÇAMBIQUE)
-    // -------------------------------------------------------------
     const categoria = dados.categoria || 'Insumos';
-    
-    // 1. DÉBITO - Custo / Inventário / Activo
+
     let contaCustoCodigo = '2.1.1';
     let contaCustoNome = '2.1.1 — Mercadorias (Compras)';
     if (categoria === 'Renda') {
@@ -137,123 +166,114 @@ export function validarEClassificarLancamentoPGC(
       contaCustoNome = '2.1.1 — Mercadorias (Compras)';
     }
 
-    linhas.push({
-      contaCodigo: contaCustoCodigo,
-      contaNome: contaCustoNome,
-      tipo: 'DEBITO',
-      valor: valorBase,
-      descricaoDetalhada: `Reconhecimento do custo/matéria-prima de ${descricao} (${documentoRef})`
-    });
+    pushLinha(
+      contaCustoCodigo,
+      contaCustoNome,
+      'DEBITO',
+      valorBase,
+      `Reconhecimento do custo/matéria-prima de ${descricao} (${documentoRef})`
+    );
 
-    // 2. DÉBITO - IVA Dedutível (se aplicável)
     if (valorIvaCalculado > 0) {
-      linhas.push({
-        contaCodigo: '4.4.3.2',
-        contaNome: '4.4.3.2 — Estado: IVA Dedutível (16%)',
-        tipo: 'DEBITO',
-        valor: valorIvaCalculado,
-        descricaoDetalhada: `Apuramento do IVA Suportado dedutível junto à AT de Moçambique`
-      });
+      pushLinha(
+        '4.4.3.2',
+        '4.4.3.2 — Estado: IVA Dedutível (16%)',
+        'DEBITO',
+        valorIvaCalculado,
+        `Apuramento do IVA Suportado dedutível junto à AT de Moçambique`
+      );
     }
 
-    // 3. CRÉDITO - Contrapartida (Passivo ou Disponibilidades)
     if (estado === 'Pendente') {
-      // A Prazo -> Fornecedores C/C
-      linhas.push({
-        contaCodigo: '4.2.1',
-        contaNome: `4.2.1 — Fornecedores C/C (${entidade})`,
-        tipo: 'CREDITO',
-        valor: totalGeral,
-        descricaoDetalhada: `Reconhecimento da obrigação a pagar ao fornecedor ${entidade}`
-      });
+      pushLinha(
+        '4.2.1',
+        `4.2.1 — Fornecedores C/C (${entidade})`,
+        'CREDITO',
+        totalGeral,
+        `Reconhecimento da obrigação a pagar ao fornecedor ${entidade}`
+      );
     } else {
-      // Pronto Pagamento -> Meios Financeiros
       if (metodo === 'Caixa') {
-        linhas.push({
-          contaCodigo: '1.1',
-          contaNome: '1.1 — Caixa Geral (Numerário)',
-          tipo: 'CREDITO',
-          valor: totalGeral,
-          descricaoDetalhada: `Saída de numerário para liquidação da compra ${documentoRef}`
-        });
+        pushLinha(
+          '1.1',
+          '1.1 — Caixa Geral (Numerário)',
+          'CREDITO',
+          totalGeral,
+          `Saída de numerário para liquidação da compra ${documentoRef}`
+        );
       } else {
-        linhas.push({
-          contaCodigo: '1.2.1',
-          contaNome: '1.2.1 — Bancos e Carteiras Móveis (Millennium BIM/BCI/M-Pesa/e-Mola)',
-          tipo: 'CREDITO',
-          valor: totalGeral,
-          descricaoDetalhada: `Saída de fundos bancários/eletrónicos para pagamento ao fornecedor ${entidade}`
-        });
+        pushLinha(
+          '1.2.1',
+          '1.2.1 — Bancos e Carteiras Móveis (Millennium BIM/BCI/M-Pesa/e-Mola)',
+          'CREDITO',
+          totalGeral,
+          `Saída de fundos bancários/eletrónicos para pagamento ao fornecedor ${entidade}`
+        );
       }
     }
   } else {
-    // -------------------------------------------------------------
-    // CLASSIFICAÇÃO CONTABILÍSTICA PARA VENDAS (PGC MOÇAMBIQUE)
-    // -------------------------------------------------------------
     const categoria = dados.categoria || 'Servicos';
 
-    // 1. DÉBITO - Contrapartida (Ativo ou Disponibilidades)
     if (estado === 'Pendente') {
-      // A Prazo -> Clientes C/C
-      linhas.push({
-        contaCodigo: '4.1.1',
-        contaNome: `4.1.1 — Clientes C/C (${entidade})`,
-        tipo: 'DEBITO',
-        valor: totalGeral,
-        descricaoDetalhada: `Reconhecimento do direito de crédito sobre o cliente ${entidade}`
-      });
+      pushLinha(
+        '4.1.1',
+        `4.1.1 — Clientes C/C (${entidade})`,
+        'DEBITO',
+        totalGeral,
+        `Reconhecimento do direito de crédito sobre o cliente ${entidade}`
+      );
     } else {
-      // Pronto Pagamento -> Meios Financeiros
       if (metodo === 'Caixa') {
-        linhas.push({
-          contaCodigo: '1.1',
-          contaNome: '1.1 — Caixa Geral (Numerário)',
-          tipo: 'DEBITO',
-          valor: totalGeral,
-          descricaoDetalhada: `Entrada de numerário proveniente da venda ${documentoRef}`
-        });
+        pushLinha(
+          '1.1',
+          '1.1 — Caixa Geral (Numerário)',
+          'DEBITO',
+          totalGeral,
+          `Entrada de numerário proveniente da venda ${documentoRef}`
+        );
       } else {
-        linhas.push({
-          contaCodigo: '1.2.1',
-          contaNome: '1.2.1 — Bancos e Carteiras Móveis (Millennium BIM/BCI/M-Pesa/e-Mola)',
-          tipo: 'DEBITO',
-          valor: totalGeral,
-          descricaoDetalhada: `Recebimento bancário/eletrónico da venda efetuada ao cliente ${entidade}`
-        });
+        pushLinha(
+          '1.2.1',
+          '1.2.1 — Bancos e Carteiras Móveis (Millennium BIM/BCI/M-Pesa/e-Mola)',
+          'DEBITO',
+          totalGeral,
+          `Recebimento bancário/eletrónico da venda efetuada ao cliente ${entidade}`
+        );
       }
     }
 
-    // 2. CRÉDITO - Proveitos / Vendas
     let contaVendaCodigo = '7.1.1';
     let contaVendaNome = '7.1.1 — Vendas de Mercadorias e Produtos';
     if (categoria === 'Servicos') {
       contaVendaCodigo = '7.2';
       contaVendaNome = '7.2 — Prestação de Serviços (Proveitos Operacionais)';
+    } else if (categoria === 'Outros') {
+      contaVendaCodigo = '7.6';
+      contaVendaNome = '7.6 — Outros Rendimentos e Ganhos Operacionais';
     }
 
-    linhas.push({
-      contaCodigo: contaVendaCodigo,
-      contaNome: contaVendaNome,
-      tipo: 'CREDITO',
-      valor: valorBase,
-      descricaoDetalhada: `Reconhecimento da receita ilíquida de ${descricao}`
-    });
+    pushLinha(
+      contaVendaCodigo,
+      contaVendaNome,
+      'CREDITO',
+      valorBase,
+      `Reconhecimento da receita ilíquida de ${descricao}`
+    );
 
-    // 3. CRÉDITO - IVA Liquidado (se aplicável)
     if (valorIvaCalculado > 0) {
-      linhas.push({
-        contaCodigo: '4.4.3.3',
-        contaNome: '4.4.3.3 — Estado: IVA Liquidado (16%)',
-        tipo: 'CREDITO',
-        valor: valorIvaCalculado,
-        descricaoDetalhada: `Obrigação fiscal de repasse de IVA cobrado ao cliente para a AT`
-      });
+      pushLinha(
+        '4.4.3.3',
+        '4.4.3.3 — Estado: IVA Liquidado (16%)',
+        'CREDITO',
+        valorIvaCalculado,
+        `Obrigação fiscal de repasse de IVA cobrado ao cliente para a AT`
+      );
     }
   }
 
   // Cálculo e Verificação do Equilíbrio Fundamental (Partidas Dobradas)
-  const totalDebito = Number(linhas.filter(l => l.tipo === 'DEBITO').reduce((a, b) => a + b.valor, 0).toFixed(2));
-  const totalCredito = Number(linhas.filter(l => l.tipo === 'CREDITO').reduce((a, b) => a + b.valor, 0).toFixed(2));
+  const totalDebito = round2(linhas.filter(l => l.tipo === 'DEBITO').reduce((a, b) => a + b.valor, 0));
+  const totalCredito = round2(linhas.filter(l => l.tipo === 'CREDITO').reduce((a, b) => a + b.valor, 0));
   const equilibrado = Math.abs(totalDebito - totalCredito) < 0.01;
 
   if (!equilibrado) {
@@ -968,8 +988,20 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     classeNome: 'Classe 6 — Gastos e perdas',
     natureza: 'Devedora',
     tipo: 'Resultados',
+    nivel: 'Integradora',
     descricao: 'Gastos operacionais com energia, água, combustíveis, rendas, comunicações e honorários.',
     regrasLancamento: 'Debita-se pelo valor base (sem IVA) das faturas de serviços consumidos.'
+  },
+  {
+    codigo: '6.3.2',
+    nome: 'Fornecimentos e Serviços Externos (Serviços & Despesas Gerais)',
+    classe: 6,
+    classeNome: 'Classe 6 — Gastos e perdas',
+    natureza: 'Devedora',
+    tipo: 'Resultados',
+    nivel: 'Movimento',
+    descricao: 'Subcontratações, serviços especializados, manutenção e despesas operacionais correntes de terceiros.',
+    regrasLancamento: 'Débito: Faturas de prestação de serviços técnicos, manutenção e outros serviços externos.'
   },
   {
     codigo: '6.3.2.1.1',
@@ -1179,85 +1211,193 @@ export interface FolhaResumoPGC {
   salariosLiquidos: number;
 }
 
+const INTEGRADORA_CODES = new Set([
+  '1.2', '2.1', '3.2', '3.3', '4.1', '4.2', '4.3',
+  '4.4', '4.4.1', '4.4.2', '4.4.3', '4.4.9',
+  '4.5', '4.5.2', '6.1', '6.1.1', '6.2', '6.3', '7.1'
+]);
+
+const APURAMENTO_CODES = new Set([
+  '4.4.1', '4.4.1.1', '4.4.3.1', '4.4.3.4', '4.4.3.5',
+  '5.9', '8.1', '8.2', '8.3', '8.5', '8.8'
+]);
+
+function calcularIrpsFallbackMoz(salarioTributavel: number, dependentes: number): number {
+  const mat = Math.max(0, Number(salarioTributavel) || 0);
+  if (mat <= 20250) return 0;
+  let valorFixo = 0;
+  let limiteMin = 20250.01;
+  let taxa = 0.10;
+  let deducoes = [0, 200, 400, 600, 800];
+
+  if (mat > 64800) {
+    valorFixo = 6075;
+    limiteMin = 64800.01;
+    taxa = 0.20;
+    deducoes = [0, 400, 800, 1200, 1600];
+  } else if (mat > 32400) {
+    valorFixo = 1215;
+    limiteMin = 32400.01;
+    taxa = 0.15;
+    deducoes = [0, 300, 600, 900, 1200];
+  }
+
+  const idx = Math.min(4, Math.max(0, Math.floor(Number(dependentes) || 0)));
+  const raw = valorFixo + (mat - limiteMin) * taxa - deducoes[idx];
+  return Math.max(0, Number(raw.toFixed(2)));
+}
+
 export function getPlanoContasComSaldos(
   compras: CompraItem[],
   vendas: VendaItem[],
   caixa: LivroCaixaItem[],
   funcionarios: Employee[],
-  resumoFolha?: FolhaResumoPGC
+  resumoFolha?: FolhaResumoPGC,
+  opcoes?: { isRegimeIspc?: boolean }
 ): PgcContaComSaldo[] {
-  const activeVendas = vendas.filter(v => v.estado !== 'Anulado' && v.tipo_documento !== 'PF');
+  const round2 = (n: number) => Number((Number(n) || 0).toFixed(2));
+  const activeVendas = vendas.filter(v => v.estado !== 'Anulado' && (v.estado as string) !== 'Cancelado' && v.tipo_documento !== 'PF');
   const activeCompras = compras.filter(c => c.estado !== 'Cancelado');
-
-  // Separar meios líquidos por método real (1.1 Caixa vs 1.2 Bancos & Carteiras)
-  const entradasCaixa = caixa.filter(c => c.tipo === 'Entrada' && c.metodo === 'Caixa').reduce((a, b) => a + b.valor, 0);
-  const saidasCaixa = caixa.filter(c => c.tipo === 'Saida' && c.metodo === 'Caixa').reduce((a, b) => a + b.valor, 0);
-  const entradasBancos = caixa.filter(c => c.tipo === 'Entrada' && c.metodo !== 'Caixa').reduce((a, b) => a + b.valor, 0);
-  const saidasBancos = caixa.filter(c => c.tipo === 'Saida' && c.metodo !== 'Caixa').reduce((a, b) => a + b.valor, 0);
-
-  // Vendas reais
-  const vendaMult = (v: VendaItem) => (v.tipo_documento === 'NC' ? -1 : 1);
-  const vendasMercadoriasBase = activeVendas
-    .filter(v => v.categoria === 'Produtos' || v.categoria === 'Outros')
-    .reduce((a, b) => a + b.valor_base * vendaMult(b), 0);
-  const vendasServicosBase = activeVendas
-    .filter(v => v.categoria !== 'Produtos' && v.categoria !== 'Outros')
-    .reduce((a, b) => a + b.valor_base * vendaMult(b), 0);
-  const totalVendasBase = vendasMercadoriasBase + vendasServicosBase;
-  const totalIvaVendas = activeVendas.reduce((a, b) => a + b.valor_iva * vendaMult(b), 0);
-  const totalVendasComIva = totalVendasBase + totalIvaVendas;
-  const totalVendasCobrado = activeVendas
-    .filter(v => v.estado === 'Cobrado')
-    .reduce((a, b) => a + b.total_com_iva * vendaMult(b), 0);
-
-  // Compras reais segmentadas por natureza
-  const compraMult = (c: CompraItem) => (c.tipo_documento === 'NC' ? -1 : 1);
-  const comprasMercadorias = activeCompras
-    .filter(c => c.categoria === 'Mercadorias')
-    .reduce((a, b) => a + b.valor_base * compraMult(b), 0);
-  const comprasInsumos = activeCompras
-    .filter(c => c.categoria === 'Insumos')
-    .reduce((a, b) => a + b.valor_base * compraMult(b), 0);
-  const comprasEquipamentos = activeCompras
-    .filter(c => c.categoria === 'Equipamentos' || (c.categoria as string) === 'Equipamento')
-    .reduce((a, b) => a + b.valor_base * compraMult(b), 0);
-  const comprasRenda = activeCompras
-    .filter(c => c.categoria === 'Renda')
-    .reduce((a, b) => a + b.valor_base * compraMult(b), 0);
-  const comprasTransporte = activeCompras
-    .filter(c => c.categoria === 'Transporte')
-    .reduce((a, b) => a + b.valor_base * compraMult(b), 0);
-  const comprasServicosOutros = activeCompras
-    .filter(c => c.categoria === 'Servicos' || c.categoria === 'Outros')
-    .reduce((a, b) => a + b.valor_base * compraMult(b), 0);
-  const totalFstCompras = comprasRenda + comprasTransporte + comprasServicosOutros;
-  const totalIvaCompras = activeCompras.reduce((a, b) => a + b.valor_iva * compraMult(b), 0);
-  const totalComprasComIva = activeCompras.reduce((a, b) => a + b.total_com_iva * compraMult(b), 0);
-  const totalComprasPago = activeCompras
-    .filter(c => c.estado === 'Pago')
-    .reduce((a, b) => a + b.total_com_iva * compraMult(b), 0);
-
-  // Entradas manuais de capital e rendimentos diversos em Caixa
-  const aporteCapital = caixa.filter(c => c.tipo === 'Entrada' && c.categoria === 'Aporte_Capital').reduce((a, b) => a + b.valor, 0);
-  const compraIds = new Set(activeCompras.map(c => c.id));
   const vendaIds = new Set(activeVendas.map(v => v.id));
-  const outrosRendimentosCaixa = caixa
-    .filter(c => c.tipo === 'Entrada' && c.categoria !== 'Aporte_Capital' && (!c.referencia_origem || !vendaIds.has(c.referencia_origem)))
-    .reduce((a, b) => a + b.valor, 0);
-  const saidasManuaisFst = caixa
-    .filter(c => c.tipo === 'Saida' && !['Salarios', 'INSS_IRPS'].includes(c.categoria) && (!c.referencia_origem || !compraIds.has(c.referencia_origem)))
-    .reduce((a, b) => a + b.valor, 0);
-  const saidasManuaisRenda = caixa
-    .filter(c => c.tipo === 'Saida' && c.categoria === 'Renda' && (!c.referencia_origem || !compraIds.has(c.referencia_origem)))
-    .reduce((a, b) => a + b.valor, 0);
-  const salariosPagosCaixa = caixa
-    .filter(c => c.tipo === 'Saida' && c.categoria === 'Salarios')
-    .reduce((a, b) => a + b.valor, 0);
-  const impostosPagosCaixa = caixa
-    .filter(c => c.tipo === 'Saida' && c.categoria === 'INSS_IRPS')
-    .reduce((a, b) => a + b.valor, 0);
+  const compraIds = new Set(activeCompras.map(c => c.id));
 
-  // Remunerações reais (prioriza resumoFolha exacto; caso não fornecido calcula base ajustada pelas faltas registadas)
+  // Acumuladores explícitos de Débito e Crédito por conta de Movimento (Partidas Dobradas puras)
+  const mov: Record<string, { d: number; c: number }> = {};
+  const addMov = (codigo: string, tipo: 'D' | 'C', valor: number) => {
+    const v = round2(Math.abs(valor));
+    if (v <= 0) return;
+    if (!mov[codigo]) mov[codigo] = { d: 0, c: 0 };
+    if (tipo === 'D') mov[codigo].d = round2(mov[codigo].d + v);
+    else mov[codigo].c = round2(mov[codigo].c + v);
+  };
+
+  // 1. Movimentos reais do Livro de Caixa (1.1 Caixa vs 1.2.1 Bancos/Carteiras)
+  caixa.forEach(cx => {
+    const contaCaixa = cx.metodo === 'Caixa' ? '1.1' : '1.2.1';
+    const val = round2(cx.valor);
+    if (val <= 0) return;
+
+    if (cx.tipo === 'Entrada') {
+      addMov(contaCaixa, 'D', val);
+      if (cx.referencia_origem && vendaIds.has(cx.referencia_origem)) {
+        addMov('4.1.1', 'C', val);
+      } else if (cx.referencia_origem && compraIds.has(cx.referencia_origem)) {
+        // Reembolso de Nota de Crédito recebida de fornecedor
+        addMov('4.2.1', 'C', val);
+      } else if (cx.categoria === 'Aporte_Capital') {
+        addMov('5.1', 'C', val);
+      } else {
+        addMov('7.6', 'C', val);
+      }
+    } else {
+      addMov(contaCaixa, 'C', val);
+      if (cx.referencia_origem && compraIds.has(cx.referencia_origem)) {
+        addMov('4.2.1', 'D', val);
+      } else if (cx.referencia_origem && vendaIds.has(cx.referencia_origem)) {
+        // Devolução a cliente por Nota de Crédito emitida
+        addMov('4.1.1', 'D', val);
+      } else if (cx.categoria === 'Salarios') {
+        addMov('4.5.2.1', 'D', val);
+      } else if (cx.categoria === 'INSS_IRPS') {
+        const isIrps = (cx.descricao || '').toUpperCase().includes('IRPS');
+        addMov(isIrps ? '4.4.2.1' : '4.4.9.1', 'D', val);
+      } else if (cx.categoria === 'Renda') {
+        addMov('6.3.2.3.2', 'D', val);
+      } else if ((cx.categoria as string) === 'Transporte') {
+        addMov('6.3.2.1.3', 'D', val);
+      } else {
+        addMov('6.3.2', 'D', val);
+      }
+    }
+  });
+
+  // 2. Compras (incluindo Notas de Crédito e correspondência em Caixa caso legado)
+  activeCompras.forEach(c => {
+    const isNC = c.tipo_documento === 'NC';
+    const base = round2(c.valor_base);
+    const iva = round2(c.valor_iva);
+    const total = round2(c.total_com_iva || (base + iva));
+
+    let contaDestino = '6.3.2';
+    if (c.categoria === 'Mercadorias') contaDestino = '2.1.1';
+    else if (c.categoria === 'Insumos') contaDestino = '2.1.2';
+    else if (c.categoria === 'Equipamentos' || (c.categoria as string) === 'Equipamento') contaDestino = '3.2.2';
+    else if (c.categoria === 'Renda') contaDestino = '6.3.2.3.2';
+    else if (c.categoria === 'Transporte') contaDestino = '6.3.2.1.3';
+    else contaDestino = '6.3.2';
+
+    if (!isNC) {
+      addMov(contaDestino, 'D', base);
+      addMov('4.4.3.2', 'D', iva);
+      addMov('4.2.1', 'C', total);
+    } else {
+      addMov(contaDestino, 'C', base);
+      addMov('4.4.3.2', 'C', iva);
+      addMov('4.2.1', 'D', total);
+    }
+
+    // Transferência de Compras de Mercadorias/Insumos (2.1.1/2.1.2 -> 6.1.1.2 CMVMC) para manter DRE & Balanço integrados
+    if (c.categoria === 'Mercadorias' || c.categoria === 'Insumos') {
+      if (!isNC) {
+        addMov('6.1.1.2', 'D', base);
+        addMov(contaDestino, 'C', base);
+      } else {
+        addMov('6.1.1.2', 'C', base);
+        addMov(contaDestino, 'D', base);
+      }
+    }
+
+    // Fallback de tesouraria se documento Pago não possui lançamento vinculado no Livro de Caixa
+    if (c.estado === 'Pago' && !caixa.some(cx => cx.referencia_origem === c.id)) {
+      const contaMeio = c.metodo_pagamento === 'Caixa' ? '1.1' : '1.2.1';
+      if (!isNC) {
+        addMov('4.2.1', 'D', total);
+        addMov(contaMeio, 'C', total);
+      } else {
+        addMov(contaMeio, 'D', total);
+        addMov('4.2.1', 'C', total);
+      }
+    }
+  });
+
+  // 3. Vendas (excluindo Pró-Forma e Anuladas; inclui Notas de Crédito)
+  activeVendas.forEach(v => {
+    const isNC = v.tipo_documento === 'NC';
+    const base = round2(v.valor_base);
+    const iva = round2(v.valor_iva);
+    const total = round2(v.total_com_iva || (base + iva));
+
+    const contaReceita =
+      v.categoria === 'Produtos'
+        ? '7.1.1'
+        : v.categoria === 'Outros'
+        ? '7.6'
+        : '7.2';
+
+    if (!isNC) {
+      addMov('4.1.1', 'D', total);
+      addMov(contaReceita, 'C', base);
+      addMov('4.4.3.3', 'C', iva);
+    } else {
+      addMov('4.1.1', 'C', total);
+      addMov(contaReceita, 'D', base);
+      addMov('4.4.3.3', 'D', iva);
+    }
+
+    // Fallback de tesouraria se documento Cobrado não possui lançamento vinculado no Livro de Caixa
+    if (v.estado === 'Cobrado' && !caixa.some(cx => cx.referencia_origem === v.id)) {
+      const contaMeio = v.metodo_recebimento === 'Caixa' ? '1.1' : '1.2.1';
+      if (!isNC) {
+        addMov(contaMeio, 'D', total);
+        addMov('4.1.1', 'C', total);
+      } else {
+        addMov('4.1.1', 'D', total);
+        addMov(contaMeio, 'C', total);
+      }
+    }
+  });
+
+  // 4. Folha Salarial (usa resumoFolha exacto ou calcula com tabela oficial Moçambique)
   let salariosBrutos = resumoFolha?.salariosBrutosAjustados ?? 0;
   let inssTrab = resumoFolha?.inssTrabalhador ?? 0;
   let inssEmp = resumoFolha?.inssEmpresa ?? 0;
@@ -1266,167 +1406,253 @@ export function getPlanoContasComSaldos(
 
   if (!resumoFolha) {
     funcionarios.forEach(emp => {
-      const faltasInj = (emp.faltas_historico || []).filter(f => !f.remunerada || f.tipo === 'Injustificada').reduce((s, f) => s + (f.dias || 0), 0);
-      const brutoAdj = Math.max(0, (emp.salario_base || 0) - ((emp.salario_base || 0) / 30) * faltasInj);
-      const tInss = brutoAdj * 0.03;
-      const eInss = brutoAdj * 0.04;
-      salariosBrutos += brutoAdj;
-      inssTrab += tInss;
-      inssEmp += eInss;
-      salariosLiq += Math.max(0, brutoAdj - tInss);
+      const faltasInj = (emp.faltas_historico || [])
+        .filter(f => !f.remunerada || f.tipo === 'Injustificada')
+        .reduce((s, f) => s + (Number(f.dias) || 0), 0);
+      const base = Number(emp.salario_base) || 0;
+      const descFaltas = round2((base / 30) * faltasInj);
+      const brutoAdj = round2(Math.max(0, base - descFaltas));
+      const tInss = round2(brutoAdj * 0.03);
+      const eInss = round2(brutoAdj * 0.04);
+      const trib = round2(Math.max(0, brutoAdj - tInss));
+      const irps = calcularIrpsFallbackMoz(trib, emp.numero_dependentes || 0);
+      const liq = round2(Math.max(0, brutoAdj - tInss - irps));
+
+      salariosBrutos = round2(salariosBrutos + brutoAdj);
+      inssTrab = round2(inssTrab + tInss);
+      inssEmp = round2(inssEmp + eInss);
+      irpsTotal = round2(irpsTotal + irps);
+      salariosLiq = round2(salariosLiq + liq);
     });
   }
-  const totalInss = inssTrab + inssEmp;
-  const irpsPago = caixa
-    .filter(c => c.tipo === 'Saida' && c.categoria === 'INSS_IRPS' && (c.descricao || '').toUpperCase().includes('IRPS'))
-    .reduce((a, b) => a + b.valor, 0);
-  const inssPago = Math.max(0, impostosPagosCaixa - irpsPago);
 
-  const custosConsumidos = comprasMercadorias + comprasInsumos;
-  const totalGastosClass6 = custosConsumidos + totalFstCompras + saidasManuaisFst + salariosBrutos + inssEmp;
-  const resultadoPeriodo = (totalVendasBase + outrosRendimentosCaixa) - totalGastosClass6;
+  addMov('6.2.2', 'D', salariosBrutos);
+  addMov('6.2.3', 'D', inssEmp);
+  addMov('4.4.2.1', 'C', irpsTotal);
+  addMov('4.4.9.1', 'C', round2(inssTrab + inssEmp));
+  addMov('4.5.2.1', 'C', salariosLiq);
+
+  const getMov = (codigo: string) => mov[codigo] || { d: 0, c: 0 };
+  const sumCodes = (codes: string[]) => {
+    let d = 0;
+    let c = 0;
+    codes.forEach(cd => {
+      const m = getMov(cd);
+      d += m.d;
+      c += m.c;
+    });
+    return { d: round2(d), c: round2(c) };
+  };
+
+  // Totais para apuramento fiscal & fecho de resultados (Classe 8)
+  const mIvaDed = getMov('4.4.3.2');
+  const mIvaLiq = getMov('4.4.3.3');
+  const saldoIvaDedutivel = round2(mIvaDed.d - mIvaDed.c);
+  const saldoIvaLiquidado = round2(mIvaLiq.c - mIvaLiq.d);
+  const netIvaAPagar = round2(saldoIvaLiquidado - saldoIvaDedutivel);
+
+  const m711 = getMov('7.1.1');
+  const m72 = getMov('7.2');
+  const m76 = getMov('7.6');
+  const vendasLiquidas = round2((m711.c - m711.d) + (m72.c - m72.d) + (m76.c - m76.d));
+
+  const m6112 = getMov('6.1.1.2');
+  const m622 = getMov('6.2.2');
+  const m623 = getMov('6.2.3');
+  const m63 = sumCodes(['6.3.2', '6.3.2.1.3', '6.3.2.2.5', '6.3.2.3.2']);
+  const totalGastos = round2((m6112.d - m6112.c) + (m622.d - m622.c) + (m623.d - m623.c) + (m63.d - m63.c));
+
+  const resultadoOperacional = round2(vendasLiquidas - totalGastos);
+  const isIspc = Boolean(opcoes?.isRegimeIspc);
+  const impostoEstimado = isIspc
+    ? round2(Math.max(0, vendasLiquidas) * 0.03)
+    : (resultadoOperacional > 0 ? round2(resultadoOperacional * 0.32) : 0);
+  const resultadoLiquido = round2(resultadoOperacional - impostoEstimado);
 
   return PLANO_CONTAS_PGC_MOZAMBIQUE.map(conta => {
+    const nivel: NivelContaPGC =
+      conta.nivel ||
+      (APURAMENTO_CODES.has(conta.codigo)
+        ? 'Apuramento'
+        : INTEGRADORA_CODES.has(conta.codigo)
+        ? 'Integradora'
+        : 'Movimento');
+
     let debito = 0;
     let credito = 0;
 
     switch (conta.codigo) {
-      case '1.1':
-        debito = entradasCaixa;
-        credito = saidasCaixa;
-        break;
-      case '1.2':
-      case '1.2.1':
-        debito = entradasBancos;
-        credito = saidasBancos;
-        break;
-      case '2.1':
-      case '2.1.1':
-        debito = Math.max(0, comprasMercadorias);
-        credito = comprasMercadorias < 0 ? Math.abs(comprasMercadorias) : 0;
-        break;
-      case '2.2':
-        debito = Math.max(0, comprasInsumos);
-        credito = comprasInsumos < 0 ? Math.abs(comprasInsumos) : 0;
-        break;
-      case '3.2':
-      case '3.2.2':
-        debito = Math.max(0, comprasEquipamentos);
-        credito = comprasEquipamentos < 0 ? Math.abs(comprasEquipamentos) : 0;
-        break;
-      case '4.1':
-      case '4.1.1':
-        debito = Math.max(0, totalVendasComIva);
-        credito = Math.max(0, totalVendasCobrado);
-        break;
-      case '4.2':
-      case '4.2.1':
-        debito = Math.max(0, totalComprasPago);
-        credito = Math.max(0, totalComprasComIva);
-        break;
-      case '4.4.1':
-      case '4.4.1.1':
-        credito = resultadoPeriodo > 0 ? Number((resultadoPeriodo * 0.32).toFixed(2)) : 0;
-        break;
-      case '4.4.2':
-      case '4.4.2.1':
-        debito = irpsPago;
-        credito = irpsTotal;
-        break;
-      case '4.4.3':
-      case '4.4.3.4':
-        debito = totalIvaCompras;
-        credito = totalIvaVendas;
-        break;
-      case '4.4.3.1':
-      case '4.4.3.2':
-        debito = totalIvaCompras;
-        break;
-      case '4.4.3.3':
-        credito = totalIvaVendas;
-        break;
-      case '4.4.9':
-      case '4.4.9.1':
-        debito = inssPago;
-        credito = totalInss;
-        break;
-      case '4.5.2':
-      case '4.5.2.1':
-        debito = salariosPagosCaixa;
-        credito = salariosLiq;
-        break;
-      case '5.1':
-        credito = aporteCapital;
-        break;
-      case '6.1':
-      case '6.1.1':
-      case '6.1.1.2':
-        debito = Math.max(0, custosConsumidos);
-        break;
-      case '6.2':
-        debito = salariosBrutos + inssEmp;
-        break;
-      case '6.2.2':
-        debito = salariosBrutos;
-        break;
-      case '6.2.3':
-        debito = inssEmp;
-        break;
-      case '6.3':
-        debito = totalFstCompras + saidasManuaisFst;
-        break;
-      case '6.3.2.1.3':
-        debito = comprasTransporte;
-        break;
-      case '6.3.2.3.2':
-        debito = comprasRenda + saidasManuaisRenda;
-        break;
-      case '6.3.2.2.5':
-        debito = comprasServicosOutros;
-        break;
-      case '7.1':
-      case '7.1.1':
-        credito = Math.max(0, vendasMercadoriasBase);
-        break;
-      case '7.2':
-        credito = Math.max(0, vendasServicosBase);
-        break;
-      case '7.6':
-        credito = outrosRendimentosCaixa;
-        break;
-      case '8.1':
-        if (resultadoPeriodo >= 0) credito = resultadoPeriodo;
-        else debito = Math.abs(resultadoPeriodo);
-        break;
-      case '8.5':
-        debito = resultadoPeriodo > 0 ? Number((resultadoPeriodo * 0.32).toFixed(2)) : 0;
-        break;
-      case '8.8': {
-        const irpc = resultadoPeriodo > 0 ? Number((resultadoPeriodo * 0.32).toFixed(2)) : 0;
-        const rl = resultadoPeriodo - irpc;
-        if (rl >= 0) credito = rl;
-        else debito = Math.abs(rl);
+      case '1.2': {
+        const s = sumCodes(['1.2.1', '1.2.2', '1.2.3']);
+        debito = s.d;
+        credito = s.c;
         break;
       }
-      default:
-        debito = 0;
-        credito = 0;
+      case '2.1': {
+        const s = sumCodes(['2.1.1', '2.1.2', '2.1.7', '2.1.8']);
+        debito = s.d;
+        credito = s.c;
         break;
+      }
+      case '3.2': {
+        const s = sumCodes(['3.2.1', '3.2.2', '3.2.3', '3.2.4', '3.2.6']);
+        debito = s.d;
+        credito = s.c;
+        break;
+      }
+      case '3.3': {
+        const s = sumCodes(['3.3.5']);
+        debito = s.d;
+        credito = s.c;
+        break;
+      }
+      case '4.1': {
+        const s = sumCodes(['4.1.1', '4.1.9']);
+        debito = s.d;
+        credito = s.c;
+        break;
+      }
+      case '4.2': {
+        const s = sumCodes(['4.2.1', '4.2.9']);
+        debito = s.d;
+        credito = s.c;
+        break;
+      }
+      case '4.3': {
+        const s = sumCodes(['4.3.1']);
+        debito = s.d;
+        credito = s.c;
+        break;
+      }
+      case '4.4': {
+        const s = sumCodes(['4.4.2.1', '4.4.2.2', '4.4.3.2', '4.4.3.3', '4.4.9.1']);
+        debito = s.d;
+        credito = s.c;
+        break;
+      }
+      case '4.4.1':
+      case '4.4.1.1':
+        credito = impostoEstimado;
+        break;
+      case '4.4.2': {
+        const s = sumCodes(['4.4.2.1', '4.4.2.2']);
+        debito = s.d;
+        credito = s.c;
+        break;
+      }
+      case '4.4.3': {
+        const s = sumCodes(['4.4.3.2', '4.4.3.3']);
+        debito = s.d;
+        credito = s.c;
+        break;
+      }
+      case '4.4.3.1':
+        debito = mIvaDed.d;
+        credito = mIvaDed.c;
+        break;
+      case '4.4.3.4':
+        if (netIvaAPagar > 0) credito = netIvaAPagar;
+        break;
+      case '4.4.3.5':
+        if (netIvaAPagar < 0) debito = Math.abs(netIvaAPagar);
+        break;
+      case '4.4.9': {
+        const s = sumCodes(['4.4.9.1']);
+        debito = s.d;
+        credito = s.c;
+        break;
+      }
+      case '4.5':
+      case '4.5.2': {
+        const s = sumCodes(['4.5.2.1', '4.5.2.2']);
+        debito = s.d;
+        credito = s.c;
+        break;
+      }
+      case '5.9':
+        if (resultadoLiquido >= 0) credito = resultadoLiquido;
+        else debito = Math.abs(resultadoLiquido);
+        break;
+      case '6.1':
+      case '6.1.1': {
+        const s = sumCodes(['6.1.1.2']);
+        debito = s.d;
+        credito = s.c;
+        break;
+      }
+      case '6.2': {
+        const s = sumCodes(['6.2.1', '6.2.2', '6.2.3', '6.2.7']);
+        debito = s.d;
+        credito = s.c;
+        break;
+      }
+      case '6.3':
+        debito = m63.d;
+        credito = m63.c;
+        break;
+      case '7.1': {
+        const s = sumCodes(['7.1.1']);
+        debito = s.d;
+        credito = s.c;
+        break;
+      }
+      case '8.1':
+      case '8.3':
+        if (resultadoOperacional >= 0) credito = resultadoOperacional;
+        else debito = Math.abs(resultadoOperacional);
+        break;
+      case '8.5':
+        debito = impostoEstimado;
+        break;
+      case '8.8':
+        if (resultadoLiquido >= 0) credito = resultadoLiquido;
+        else debito = Math.abs(resultadoLiquido);
+        break;
+      default: {
+        const m = getMov(conta.codigo);
+        debito = m.d;
+        credito = m.c;
+        break;
+      }
     }
 
-    const saldoDevedor = debito > credito ? Number((debito - credito).toFixed(2)) : 0;
-    const saldoCredor = credito > debito ? Number((credito - debito).toFixed(2)) : 0;
+    const saldoDevedor = debito > credito ? round2(debito - credito) : 0;
+    const saldoCredor = credito > debito ? round2(credito - debito) : 0;
     const saldoLiquido = conta.natureza === 'Devedora'
-      ? Number((debito - credito).toFixed(2))
-      : Number((credito - debito).toFixed(2));
+      ? round2(debito - credito)
+      : round2(credito - debito);
 
     return {
       ...conta,
-      debito: Number(debito.toFixed(2)),
-      credito: Number(credito.toFixed(2)),
+      nivel,
+      debito: round2(debito),
+      credito: round2(credito),
       saldoDevedor,
       saldoCredor,
       saldoLiquido
     };
   });
+}
+
+export function getResumoEquilibrioPGC(contas: PgcContaComSaldo[]) {
+  const round2 = (n: number) => Number((Number(n) || 0).toFixed(2));
+  const movimento = contas.filter(c => c.nivel === 'Movimento' && c.classe >= 1 && c.classe <= 7);
+  const totalDebito = round2(movimento.reduce((s, c) => s + c.debito, 0));
+  const totalCredito = round2(movimento.reduce((s, c) => s + c.credito, 0));
+  const totalSaldoDevedor = round2(movimento.reduce((s, c) => s + c.saldoDevedor, 0));
+  const totalSaldoCredor = round2(movimento.reduce((s, c) => s + c.saldoCredor, 0));
+  const contasComMovimento = movimento.filter(c => c.debito > 0 || c.credito > 0).length;
+
+  return {
+    totalContas: contas.length,
+    contasMovimento: movimento.length,
+    contasComMovimento,
+    totalDebito,
+    totalCredito,
+    totalSaldoDevedor,
+    totalSaldoCredor,
+    diferencaMovimento: round2(Math.abs(totalDebito - totalCredito)),
+    diferencaSaldos: round2(Math.abs(totalSaldoDevedor - totalSaldoCredor)),
+    equilibrado: Math.abs(totalDebito - totalCredito) < 0.05 && Math.abs(totalSaldoDevedor - totalSaldoCredor) < 0.05
+  };
 }

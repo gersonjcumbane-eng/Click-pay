@@ -803,12 +803,22 @@ export default function AlertScheduler({ company, onReloadMainMetrics }: AlertSc
                                     </p>
                                   </div>
 
-                                  {/* Render simulated email body in pristine formatted view */}
+                                  {/* Render simulated email body safely without raw HTML injection */}
                                   <div className="py-2 overflow-x-auto">
-                                    <div 
-                                      className="border rounded-xl p-2 bg-slate-50 overflow-hidden mx-auto max-w-[620px]"
-                                      dangerouslySetInnerHTML={{ __html: item.conteudo_html }} 
-                                    />
+                                    <div className="border rounded-xl p-4 bg-slate-50 mx-auto max-w-[620px] text-xs text-slate-700 leading-relaxed space-y-2 whitespace-pre-line">
+                                      {String(item.conteudo_html || '')
+                                        .replace(/<style[\s\S]*?<\/style>/gi, '')
+                                        .replace(/<script[\s\S]*?<\/script>/gi, '')
+                                        .replace(/<(br|\/p|\/div|\/li|\/tr|\/h[1-6])[^>]*>/gi, '\n')
+                                        .replace(/<[^>]+>/g, ' ')
+                                        .replace(/&nbsp;/gi, ' ')
+                                        .replace(/&amp;/gi, '&')
+                                        .replace(/&lt;/gi, '<')
+                                        .replace(/&gt;/gi, '>')
+                                        .replace(/[ \t]{2,}/g, ' ')
+                                        .replace(/\n{3,}/g, '\n\n')
+                                        .trim()}
+                                    </div>
                                   </div>
                                 </div>
                               </div>

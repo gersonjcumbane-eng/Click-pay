@@ -129,6 +129,25 @@ export function syncFinancialStores(payload: {
   }
 }
 
+export function syncCrmStores(payload: {
+  leads?: LeadItem[];
+  propostas?: PropostaItem[];
+  contratosComerciais?: ContratoComercialItem[];
+}) {
+  if (Array.isArray(payload.leads)) {
+    leadsStore.length = 0;
+    leadsStore.push(...payload.leads);
+  }
+  if (Array.isArray(payload.propostas)) {
+    propostasStore.length = 0;
+    propostasStore.push(...payload.propostas);
+  }
+  if (Array.isArray(payload.contratosComerciais)) {
+    contratosComerciaisStore.length = 0;
+    contratosComerciaisStore.push(...payload.contratosComerciais);
+  }
+}
+
 export function isEmpresaRegimeISPCOrIsento(comp?: Partial<CompanyData> | null): boolean {
   const c = comp || empresaAtual;
   const reg = `${c?.regime_fiscal_pme || ''} ${c?.regime_iva || ''}`.toLowerCase();
@@ -215,22 +234,36 @@ export function deleteArtigo(id: string): boolean {
   return true;
 }
 
+function nextSequentialNumber(existingDocs: Array<string | undefined>): number {
+  let maxSeq = 0;
+  existingDocs.forEach(num => {
+    if (!num) return;
+    const match = String(num).match(/\/(\d+)\s*$/);
+    if (match) {
+      const parsed = parseInt(match[1], 10);
+      if (Number.isFinite(parsed) && parsed > maxSeq) maxSeq = parsed;
+    }
+  });
+  return Math.max(maxSeq + 1, existingDocs.filter(Boolean).length + 1);
+}
+
 export function getProximoNumeroDocumento(
   tipoDoc: TipoDocumentoFiscal | 'RC' | 'PG' = 'FT',
   contexto: 'venda' | 'compra' = 'venda'
 ): string {
   const ano = new Date().getFullYear();
   if (tipoDoc === 'RC') {
-    const count = vendasStore.filter(v => Boolean(v.recibo_numero)).length + 1;
-    return `RC ${ano}/${String(count).padStart(3, '0')}`;
+    const seq = nextSequentialNumber(vendasStore.map(v => v.recibo_numero));
+    return `RC ${ano}/${String(seq).padStart(3, '0')}`;
   }
   if (tipoDoc === 'PG') {
-    const count = comprasStore.filter(c => Boolean(c.recibo_numero)).length + 1;
-    return `PG ${ano}/${String(count).padStart(3, '0')}`;
+    const seq = nextSequentialNumber(comprasStore.map(c => c.recibo_numero));
+    return `PG ${ano}/${String(seq).padStart(3, '0')}`;
   }
   const source = contexto === 'venda' ? vendasStore : comprasStore;
-  const count = source.filter(d => (d.tipo_documento || 'FT') === tipoDoc).length + 1;
-  return `${tipoDoc} ${ano}/${String(count).padStart(3, '0')}`;
+  const matching = source.filter(d => (d.tipo_documento || 'FT') === tipoDoc).map(d => d.numero_factura);
+  const seq = nextSequentialNumber(matching);
+  return `${tipoDoc} ${ano}/${String(seq).padStart(3, '0')}`;
 }
 
 function ajustarStockArtigo(artigoId?: string, delta = 0) {
@@ -251,6 +284,7 @@ export function addCompra(item: Omit<CompraItem, 'id'>): CompraItem {
     fornecedor: item.fornecedor,
     nuit_fornecedor: item.nuit_fornecedor,
     numero_factura: item.numero_factura,
+    tipo_documento: item.tipo_documento,
     data: item.data,
     descricao: item.descricao,
     categoria: item.categoria,
@@ -435,6 +469,7 @@ export function addVenda(item: Omit<VendaItem, 'id'>): VendaItem {
     cliente: item.cliente,
     nuit_cliente: item.nuit_cliente,
     numero_factura: item.numero_factura,
+    tipo_documento: item.tipo_documento,
     data: item.data,
     descricao: item.descricao,
     categoria: item.categoria,
@@ -894,7 +929,6 @@ function summarizeFolhaReal(funcionarios: Employee[]) {
     const faltas = getEmpFaltasInjustificadas(emp);
     const calc = calcularFolhaSalario(emp.salario_base || 0, faltas, emp.numero_dependentes || 0);
     const brutoAdj = Number(Math.max(0, calc.salarioBase - calc.descontoFaltas).toFixed(2));
-    // Ajuste fino de 1 cêntimo para garantir soma exacta das parcelas (BrutoAdj = INSS Trab + IRPS + Líquido)
     const liquidoExacto = Number(Math.max(0, brutoAdj - calc.inssTrabalhador - calc.irpsConstatado).toFixed(2));
 
     salariosBrutosContratuais += calc.salarioBase;
@@ -915,6 +949,10 @@ function summarizeFolhaReal(funcionarios: Employee[]) {
     irpsRetido: Number(irpsRetido.toFixed(2)),
     salariosLiquidos: Number(salariosLiquidos.toFixed(2))
   };
+}
+
+export function getResumoFolhaPGC(funcionarios: Employee[]) {
+  return summarizeFolhaReal(funcionarios);
 }
 
 // 1. Relatório Agrupado de Custos e Despesas
@@ -1004,6 +1042,7 @@ export function getRelatorioVendasAgrupadas(periodo?: string) {
   return {
     periodo: periodo || 'Geral',
     clientes: Object.values(porClienteMap),
+    totalVendasBase: Number(vendas.reduce((a, b) => a + b.valor_base * multV(b), 0).toFixed(2)),
     totalVendas: Number(vendas.reduce((a, b) => a + b.total_com_iva * multV(b), 0).toFixed(2)),
     totalIvaLiquidado: Number(vendas.reduce((a, b) => a + b.valor_iva * multV(b), 0).toFixed(2)),
     totalCobrado: Number(vendas.filter(v => v.estado === 'Cobrado').reduce((a, b) => a + b.total_com_iva * multV(b), 0).toFixed(2)),
@@ -1046,6 +1085,7 @@ export function getRelatorioComprasAgrupadas(periodo?: string) {
   return {
     periodo: periodo || 'Geral',
     fornecedores: Object.values(porFornecedorMap),
+    totalComprasBase: Number(compras.reduce((a, b) => a + b.valor_base * multC(b), 0).toFixed(2)),
     totalCompras: Number(compras.reduce((a, b) => a + b.total_com_iva * multC(b), 0).toFixed(2)),
     totalIvaDeductivel: Number(compras.reduce((a, b) => a + b.valor_iva * multC(b), 0).toFixed(2)),
     totalPago: Number(compras.filter(c => c.estado === 'Pago').reduce((a, b) => a + b.total_com_iva * multC(b), 0).toFixed(2)),
@@ -1065,93 +1105,173 @@ export function getRelatorioFornecedores(periodo?: string) {
 
 // 6. Balancete de Verificação (PGC-NIRF Moçambique - Partidas Dobradas 100% Exactas)
 export function getBalanceteVerificacao(periodo?: string) {
-  const vendas = getVendas(periodo).filter(v => v.estado !== 'Anulado' && v.tipo_documento !== 'PF');
+  const round2 = (n: number) => Number((Number(n) || 0).toFixed(2));
+  const vendas = getVendas(periodo).filter(v => v.estado !== 'Anulado' && (v.estado as string) !== 'Cancelado' && v.tipo_documento !== 'PF');
   const compras = getCompras(periodo).filter(c => c.estado !== 'Cancelado');
   const caixa = getCaixa(periodo);
   const folha = summarizeFolhaReal(employees);
 
-  const multV = (v: VendaItem) => (v.tipo_documento === 'NC' ? -1 : 1);
-  const multC = (c: CompraItem) => (c.tipo_documento === 'NC' ? -1 : 1);
-
-  // Meios Financeiros separados: 1.1 Caixa Numerário vs 1.2 Bancos/M-Pesa/e-Mola
-  const entradasCaixa = caixa.filter(c => c.tipo === 'Entrada' && c.metodo === 'Caixa').reduce((a, b) => a + b.valor, 0);
-  const saidasCaixa = caixa.filter(c => c.tipo === 'Saida' && c.metodo === 'Caixa').reduce((a, b) => a + b.valor, 0);
-  const entradasBanco = caixa.filter(c => c.tipo === 'Entrada' && c.metodo !== 'Caixa').reduce((a, b) => a + b.valor, 0);
-  const saidasBanco = caixa.filter(c => c.tipo === 'Saida' && c.metodo !== 'Caixa').reduce((a, b) => a + b.valor, 0);
-
-  // Vendas & Clientes
-  const totalVendasBase = vendas.reduce((a, b) => a + b.valor_base * multV(b), 0);
-  const totalIvaVendas = vendas.reduce((a, b) => a + b.valor_iva * multV(b), 0);
-  const totalVendasComIva = totalVendasBase + totalIvaVendas;
-  const totalVendasCobrado = vendas.filter(v => v.estado === 'Cobrado').reduce((a, b) => a + b.total_com_iva * multV(b), 0);
-
-  // Compras segmentadas: Equipamentos (3.2.2), Inventários/CMV (6.1.1), FST (6.3)
-  const comprasEquip = compras.filter(c => c.categoria === 'Equipamentos' || (c.categoria as string) === 'Equipamento').reduce((a, b) => a + b.valor_base * multC(b), 0);
-  const comprasMercInsumos = compras.filter(c => c.categoria === 'Mercadorias' || c.categoria === 'Insumos').reduce((a, b) => a + b.valor_base * multC(b), 0);
-  const comprasFst = compras.filter(c => ['Renda', 'Transporte', 'Servicos', 'Outros'].includes(c.categoria)).reduce((a, b) => a + b.valor_base * multC(b), 0);
-  const totalIvaCompras = compras.reduce((a, b) => a + b.valor_iva * multC(b), 0);
-  const totalComprasComIva = comprasEquip + comprasMercInsumos + comprasFst + totalIvaCompras;
-  const totalComprasPago = compras.filter(c => c.estado === 'Pago').reduce((a, b) => a + b.total_com_iva * multC(b), 0);
-
-  // Movimentos manuais de Caixa (sem vínculo directo a Fatura de Venda ou Compra)
   const vendaIds = new Set(vendas.map(v => v.id));
   const compraIds = new Set(compras.map(c => c.id));
-  const aporteCapital = caixa.filter(c => c.tipo === 'Entrada' && c.categoria === 'Aporte_Capital').reduce((a, b) => a + b.valor, 0);
-  const receitasManuais = caixa.filter(c => c.tipo === 'Entrada' && c.categoria !== 'Aporte_Capital' && (!c.referencia_origem || !vendaIds.has(c.referencia_origem))).reduce((a, b) => a + b.valor, 0);
-  const salariosPagos = caixa.filter(c => c.tipo === 'Saida' && c.categoria === 'Salarios').reduce((a, b) => a + b.valor, 0);
-  const irpsPago = caixa.filter(c => c.tipo === 'Saida' && c.categoria === 'INSS_IRPS' && (c.descricao || '').toUpperCase().includes('IRPS')).reduce((a, b) => a + b.valor, 0);
-  const inssPago = caixa.filter(c => c.tipo === 'Saida' && c.categoria === 'INSS_IRPS' && !(c.descricao || '').toUpperCase().includes('IRPS')).reduce((a, b) => a + b.valor, 0);
-  const despesasManuaisFst = caixa.filter(c => c.tipo === 'Saida' && !['Salarios', 'INSS_IRPS'].includes(c.categoria) && (!c.referencia_origem || !compraIds.has(c.referencia_origem))).reduce((a, b) => a + b.valor, 0);
 
-  // Garantir correspondência caixa vs facturas cobradas/pagas caso registos antigos não tenham caixa vinculado
-  const entradasFaturasSemCaixa = vendas
-    .filter(v => v.estado === 'Cobrado' && !caixa.some(cx => cx.referencia_origem === v.id))
-    .reduce((a, b) => a + b.total_com_iva * multV(b), 0);
-  const saidasComprasSemCaixa = compras
-    .filter(c => c.estado === 'Pago' && !caixa.some(cx => cx.referencia_origem === c.id))
-    .reduce((a, b) => a + b.total_com_iva * multC(b), 0);
+  const led: Record<string, { d: number; c: number }> = {};
+  const post = (codigo: string, tipo: 'D' | 'C', valor: number) => {
+    const v = round2(Math.abs(valor));
+    if (v <= 0) return;
+    if (!led[codigo]) led[codigo] = { d: 0, c: 0 };
+    if (tipo === 'D') led[codigo].d = round2(led[codigo].d + v);
+    else led[codigo].c = round2(led[codigo].c + v);
+  };
 
-  const mkRow = (codigo: string, nome: string, debito: number, credito: number) => {
-    const d = Number(Math.max(0, debito).toFixed(2));
-    const c = Number(Math.max(0, credito).toFixed(2));
+  // 1. Caixa / Bancos (1.1 e 1.2)
+  caixa.forEach(cx => {
+    const contaCaixa = cx.metodo === 'Caixa' ? '1.1' : '1.2';
+    const val = round2(cx.valor);
+    if (val <= 0) return;
+
+    if (cx.tipo === 'Entrada') {
+      post(contaCaixa, 'D', val);
+      if (cx.referencia_origem && vendaIds.has(cx.referencia_origem)) {
+        post('4.1.1', 'C', val);
+      } else if (cx.referencia_origem && compraIds.has(cx.referencia_origem)) {
+        post('4.2.1', 'C', val);
+      } else if (cx.categoria === 'Aporte_Capital') {
+        post('5.1', 'C', val);
+      } else {
+        post('7.6', 'C', val);
+      }
+    } else {
+      post(contaCaixa, 'C', val);
+      if (cx.referencia_origem && compraIds.has(cx.referencia_origem)) {
+        post('4.2.1', 'D', val);
+      } else if (cx.referencia_origem && vendaIds.has(cx.referencia_origem)) {
+        post('4.1.1', 'D', val);
+      } else if (cx.categoria === 'Salarios') {
+        post('4.5.2.1', 'D', val);
+      } else if (cx.categoria === 'INSS_IRPS') {
+        const isIrps = (cx.descricao || '').toUpperCase().includes('IRPS');
+        post(isIrps ? '4.4.2.1' : '4.4.9.1', 'D', val);
+      } else {
+        post('6.3', 'D', val);
+      }
+    }
+  });
+
+  // 2. Compras (inclui NC e fallback de pagamento se registado sem caixa)
+  compras.forEach(c => {
+    const isNC = c.tipo_documento === 'NC';
+    const base = round2(c.valor_base);
+    const iva = round2(c.valor_iva);
+    const total = round2(c.total_com_iva || (base + iva));
+    const contaDestino =
+      c.categoria === 'Equipamentos' || (c.categoria as string) === 'Equipamento'
+        ? '3.2.2'
+        : c.categoria === 'Mercadorias' || c.categoria === 'Insumos'
+        ? '6.1.1'
+        : '6.3';
+
+    if (!isNC) {
+      post(contaDestino, 'D', base);
+      post('4.4.3.4', 'D', iva);
+      post('4.2.1', 'C', total);
+    } else {
+      post(contaDestino, 'C', base);
+      post('4.4.3.4', 'C', iva);
+      post('4.2.1', 'D', total);
+    }
+
+    if (c.estado === 'Pago' && !caixa.some(cx => cx.referencia_origem === c.id)) {
+      const contaMeio = c.metodo_pagamento === 'Caixa' ? '1.1' : '1.2';
+      if (!isNC) {
+        post('4.2.1', 'D', total);
+        post(contaMeio, 'C', total);
+      } else {
+        post(contaMeio, 'D', total);
+        post('4.2.1', 'C', total);
+      }
+    }
+  });
+
+  // 3. Vendas (inclui NC, separa 7.1.1 Mercadorias, 7.2 Serviços, 7.6 Outros)
+  vendas.forEach(v => {
+    const isNC = v.tipo_documento === 'NC';
+    const base = round2(v.valor_base);
+    const iva = round2(v.valor_iva);
+    const total = round2(v.total_com_iva || (base + iva));
+    const contaReceita = v.categoria === 'Produtos' ? '7.1.1' : v.categoria === 'Outros' ? '7.6' : '7.2';
+
+    if (!isNC) {
+      post('4.1.1', 'D', total);
+      post(contaReceita, 'C', base);
+      post('4.4.3.4', 'C', iva);
+    } else {
+      post('4.1.1', 'C', total);
+      post(contaReceita, 'D', base);
+      post('4.4.3.4', 'D', iva);
+    }
+
+    if (v.estado === 'Cobrado' && !caixa.some(cx => cx.referencia_origem === v.id)) {
+      const contaMeio = v.metodo_recebimento === 'Caixa' ? '1.1' : '1.2';
+      if (!isNC) {
+        post(contaMeio, 'D', total);
+        post('4.1.1', 'C', total);
+      } else {
+        post('4.1.1', 'D', total);
+        post(contaMeio, 'C', total);
+      }
+    }
+  });
+
+  // 4. Folha Salarial (Partidas Dobradas Exactas)
+  post('6.2.2', 'D', folha.salariosBrutosAjustados);
+  post('6.2.3', 'D', folha.inssEmpresa);
+  post('4.4.2.1', 'C', folha.irpsRetido);
+  post('4.4.9.1', 'C', round2(folha.inssTrabalhador + folha.inssEmpresa));
+  post('4.5.2.1', 'C', folha.salariosLiquidos);
+
+  const mkRow = (codigo: string, nome: string) => {
+    const m = led[codigo] || { d: 0, c: 0 };
+    const d = round2(m.d);
+    const c = round2(m.c);
     return {
       codigo,
       nome,
       debito: d,
       credito: c,
-      saldo_devedor: d > c ? Number((d - c).toFixed(2)) : 0,
-      saldo_credor: c > d ? Number((c - d).toFixed(2)) : 0
+      saldo_devedor: d > c ? round2(d - c) : 0,
+      saldo_credor: c > d ? round2(c - d) : 0
     };
   };
 
   const contasRaw = [
-    mkRow('1.1', 'Caixa Geral (Numerário)', entradasCaixa, saidasCaixa),
-    mkRow('1.2', 'Bancos e Carteiras Móveis (M-Pesa / e-Mola / SIMO)', entradasBanco + entradasFaturasSemCaixa, saidasBanco + saidasComprasSemCaixa),
-    mkRow('3.2.2', 'Activos Tangíveis — Equipamentos e Instalações', comprasEquip, 0),
-    mkRow('4.1.1', 'Clientes Conta Corrente (A Receber)', totalVendasComIva, totalVendasCobrado),
-    mkRow('4.2.1', 'Fornecedores Conta Corrente (A Pagar)', totalComprasPago, totalComprasComIva),
-    mkRow('4.4.2.1', 'Estado — IRPS Retido na Fonte (Guia M/19)', irpsPago, folha.irpsRetido),
-    mkRow('4.4.3.4', 'Estado — IVA Apuramento (Modelo A)', totalIvaCompras, totalIvaVendas),
-    mkRow('4.4.9.1', 'Estado — Segurança Social INSS (3% + 4%)', inssPago, folha.inssTrabalhador + folha.inssEmpresa),
-    mkRow('4.5.2.1', 'Pessoal — Remunerações Líquidas a Pagar', salariosPagos, folha.salariosLiquidos),
-    mkRow('5.1', 'Capital Social & Aportes de Sócios', 0, aporteCapital),
-    mkRow('6.1.1', 'Custo das Mercadorias e Insumos Consumidos (CMVMC)', comprasMercInsumos, 0),
-    mkRow('6.2.2', 'Gastos com Pessoal — Remunerações Líquidas/Ilíquidas', folha.salariosBrutosAjustados, 0),
-    mkRow('6.2.3', 'Gastos com Pessoal — INSS Patronal (4%)', folha.inssEmpresa, 0),
-    mkRow('6.3', 'Fornecimentos e Serviços de Terceiros (Renda, Transp., Serv.)', comprasFst + despesasManuaisFst, 0),
-    mkRow('7.1.1', 'Vendas de Mercadorias e Prestação de Serviços', 0, totalVendasBase),
-    mkRow('7.6', 'Outros Rendimentos e Recebimentos Diversos', 0, receitasManuais)
+    mkRow('1.1', 'Caixa Geral (Numerário)'),
+    mkRow('1.2', 'Bancos e Carteiras Móveis (M-Pesa / e-Mola / SIMO)'),
+    mkRow('3.2.2', 'Activos Tangíveis — Equipamentos e Instalações'),
+    mkRow('4.1.1', 'Clientes Conta Corrente (A Receber)'),
+    mkRow('4.2.1', 'Fornecedores Conta Corrente (A Pagar)'),
+    mkRow('4.4.2.1', 'Estado — IRPS Retido na Fonte (Guia M/19)'),
+    mkRow('4.4.3.4', 'Estado — IVA Apuramento (Modelo A)'),
+    mkRow('4.4.9.1', 'Estado — Segurança Social INSS (3% + 4%)'),
+    mkRow('4.5.2.1', 'Pessoal — Remunerações Líquidas a Pagar'),
+    mkRow('5.1', 'Capital Social & Aportes de Sócios'),
+    mkRow('6.1.1', 'Custo das Mercadorias e Insumos Consumidos (CMVMC)'),
+    mkRow('6.2.2', 'Gastos com Pessoal — Remunerações Ilíquidas'),
+    mkRow('6.2.3', 'Gastos com Pessoal — INSS Patronal (4%)'),
+    mkRow('6.3', 'Fornecimentos e Serviços de Terceiros (Renda, Transp., Serv.)'),
+    mkRow('7.1.1', 'Vendas de Mercadorias e Produtos'),
+    mkRow('7.2', 'Prestação de Serviços (Proveitos Operacionais)'),
+    mkRow('7.6', 'Outros Rendimentos e Recebimentos Diversos')
   ];
 
-  // Manter contas principais sempre visíveis no Balancete (mesmo com zero) ou contas com movimento
   const contas = contasRaw.filter(
-    c => c.debito !== 0 || c.credito !== 0 || ['1.1', '1.2', '4.1.1', '4.2.1', '4.4.3.4', '4.4.9.1', '4.5.2.1', '6.1.1', '6.2.2', '6.2.3', '7.1.1'].includes(c.codigo)
+    c => c.debito !== 0 || c.credito !== 0 || ['1.1', '1.2', '4.1.1', '4.2.1', '4.4.3.4', '4.4.9.1', '4.5.2.1', '6.1.1', '6.2.2', '6.2.3', '7.1.1', '7.2'].includes(c.codigo)
   );
 
-  const totalDebito = Number(contas.reduce((a, b) => a + b.debito, 0).toFixed(2));
-  const totalCredito = Number(contas.reduce((a, b) => a + b.credito, 0).toFixed(2));
-  const totalSaldoDevedor = Number(contas.reduce((a, b) => a + b.saldo_devedor, 0).toFixed(2));
-  const totalSaldoCredor = Number(contas.reduce((a, b) => a + b.saldo_credor, 0).toFixed(2));
+  const totalDebito = round2(contas.reduce((a, b) => a + b.debito, 0));
+  const totalCredito = round2(contas.reduce((a, b) => a + b.credito, 0));
+  const totalSaldoDevedor = round2(contas.reduce((a, b) => a + b.saldo_devedor, 0));
+  const totalSaldoCredor = round2(contas.reduce((a, b) => a + b.saldo_credor, 0));
+  const equilibrado = Math.abs(totalDebito - totalCredito) < 0.05 && Math.abs(totalSaldoDevedor - totalSaldoCredor) < 0.05;
 
   return {
     periodo: periodo || 'Geral',
@@ -1160,7 +1280,8 @@ export function getBalanceteVerificacao(periodo?: string) {
     totalCredito,
     totalSaldoDevedor,
     totalSaldoCredor,
-    balanceteEquilibrado: Math.abs(totalDebito - totalCredito) < 0.05 && Math.abs(totalSaldoDevedor - totalSaldoCredor) < 0.05,
+    balanceteEquilibrado: equilibrado,
+    equilibrado,
     principiosContabilisticos: [
       { nome: 'Princípio da Continuidade', estado: 'Verificado', descricao: 'A entidade presume-se em atividade contínua com horizonte operacional regular.' },
       { nome: 'Especialização do Exercício (Acréscimo)', estado: 'Verificado', descricao: 'Rendimentos e custos reconhecidos quando faturados ou incorridos, independentemente do recebimento.' },
@@ -1269,12 +1390,17 @@ export function getBalancoPatrimonial(periodo?: string) {
   const impostosRetidosAPagar = Number(((irps?.saldo_credor || 0) + (inss?.saldo_credor || 0) + descobertoTesouraria + adiantamentosClientes).toFixed(2));
   const totalPassivoCorrente = Number((fornecedores + pessoalAPagar + ivaAPagar + impostosRetidosAPagar).toFixed(2));
 
-  const capitalSocial = cap?.saldo_credor || 0;
-  const classe7 = (findAcc('7.1.1')?.saldo_credor || 0) + (findAcc('7.6')?.saldo_credor || 0);
-  const classe6 = (findAcc('6.1.1')?.saldo_devedor || 0) +
-    (findAcc('6.2.2')?.saldo_devedor || 0) +
-    (findAcc('6.2.3')?.saldo_devedor || 0) +
-    (findAcc('6.3')?.saldo_devedor || 0);
+  const capitalSocial = (cap?.saldo_credor || 0) - (cap?.saldo_devedor || 0);
+  const netCred = (code: string) => {
+    const a = findAcc(code);
+    return (a?.saldo_credor || 0) - (a?.saldo_devedor || 0);
+  };
+  const netDev = (code: string) => {
+    const a = findAcc(code);
+    return (a?.saldo_devedor || 0) - (a?.saldo_credor || 0);
+  };
+  const classe7 = Number((netCred('7.1.1') + netCred('7.2') + netCred('7.6')).toFixed(2));
+  const classe6 = Number((netDev('6.1.1') + netDev('6.2.2') + netDev('6.2.3') + netDev('6.3')).toFixed(2));
   const resultadoPeriodo = Number((classe7 - classe6).toFixed(2));
   const resultadosAcumulados = 0;
 
@@ -1680,16 +1806,17 @@ export function calcularFolhaSalario(
   diasFaltas: number,
   numeroDependentes: number
 ): PayrollCalculation {
+  const round2 = (n: number) => Number((Number(n) || 0).toFixed(2));
+  const base = round2(Math.max(0, Number(salarioBase) || 0));
   const divisor = configuracaoFiscal.divisor_dias_faltas || 30;
-  const valorDiario = salarioBase / divisor;
-  const descontoFaltas = valorDiario * diasFaltas;
-  const salarioAposFaltas = Math.max(0, salarioBase - descontoFaltas);
+  const valorDiario = base / divisor;
+  const descontoFaltas = round2(valorDiario * Math.max(0, Number(diasFaltas) || 0));
+  const salarioAposFaltas = round2(Math.max(0, base - descontoFaltas));
 
-  const inssTrabalhador = salarioAposFaltas * (configuracaoFiscal.taxa_inss_trabalhador / 100);
-  const inssEmpresa = salarioAposFaltas * (configuracaoFiscal.taxa_inss_entidade / 100);
-  const salarioTributavelIRPS = Math.max(0, salarioAposFaltas - inssTrabalhador);
+  const inssTrabalhador = round2(salarioAposFaltas * (configuracaoFiscal.taxa_inss_trabalhador / 100));
+  const inssEmpresa = round2(salarioAposFaltas * (configuracaoFiscal.taxa_inss_entidade / 100));
+  const salarioTributavelIRPS = round2(Math.max(0, salarioAposFaltas - inssTrabalhador));
 
-  // Find correct IRPS escalão using the official or custom matrix
   const matrix = configuracaoFiscal.escaloes_irps && configuracaoFiscal.escaloes_irps.length > 0
     ? configuracaoFiscal.escaloes_irps
     : matrizFiscaisMoçambique;
@@ -1712,13 +1839,13 @@ export function calcularFolhaSalario(
 
     irpsConstatado = escalao.valor_fixo_irps + impostoSobreExcesso - deducaoDependentes;
   }
-  irpsConstatado = Math.max(0, Number(irpsConstatado.toFixed(2)));
+  irpsConstatado = round2(Math.max(0, irpsConstatado));
 
-  const totalDescontos = inssTrabalhador + irpsConstatado;
-  const salarioLiquido = Math.max(0, salarioAposFaltas - totalDescontos);
+  const totalDescontos = round2(inssTrabalhador + irpsConstatado);
+  const salarioLiquido = round2(Math.max(0, salarioAposFaltas - totalDescontos));
 
   return {
-    salarioBase,
+    salarioBase: base,
     descontoFaltas,
     diasFaltas,
     inssTrabalhador,

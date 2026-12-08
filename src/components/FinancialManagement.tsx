@@ -45,7 +45,7 @@ import {
 } from '../types';
 import { useToast, useConfirm } from '../context/ToastContext';
 import { ComplianceAssist } from './ComplianceAssist';
-import { PLANO_CONTAS_PGC_MOZAMBIQUE, getPlanoContasComSaldos, PgcContaComSaldo, validarEClassificarLancamentoPGC } from '../pgc_mozambique';
+import { PLANO_CONTAS_PGC_MOZAMBIQUE, getPlanoContasComSaldos, getResumoEquilibrioPGC, PgcContaComSaldo, validarEClassificarLancamentoPGC } from '../pgc_mozambique';
 import {
   employees,
   getCompras,
@@ -80,7 +80,8 @@ import {
   getDiarioCaixa,
   getFluxoCaixa,
   getBalancoPatrimonial,
-  getDemonstracaoResultados
+  getDemonstracaoResultados,
+  getResumoFolhaPGC
 } from '../db_tax';
 import A4DocumentModal, { DocumentItem } from './A4DocumentModal';
 import { getAuthHeaders, PAYMENTS_MODULE_LOCKED, PAYMENTS_LOCKED_MESSAGE } from '../lib/authSession';
@@ -106,9 +107,11 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
 
   const [pgcSearch, setPgcSearch] = useState<string>('');
   const [pgcClasseFilter, setPgcClasseFilter] = useState<number>(0);
+  const [pgcOnlyMovimento, setPgcOnlyMovimento] = useState<boolean>(false);
+  const [pgcOnlyNonZero, setPgcOnlyNonZero] = useState<boolean>(false);
 
   const [activeReportType, setActiveReportType] = useState<
-    'custos_despesas' | 'vendas' | 'compras' | 'clientes' | 'fornecedores' | 'balancete' | 'diario_caixa' | 'fluxo_caixa' | 'balanco'
+    'custos_despesas' | 'vendas' | 'compras' | 'clientes' | 'fornecedores' | 'balancete' | 'diario_caixa' | 'fluxo_caixa' | 'balanco' | 'dr'
   >('custos_despesas');
 
   const [reportData, setReportData] = useState<any>(null);
@@ -215,9 +218,21 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
         { col1: 'Fluxo Líquido Operacional', col2: 'Saldo Caixa', col3: `${Number(data.fluxoLiquidoOperacional || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT` }
       ];
     }
+    if (tipo === 'dr' || tipo === 'demonstracao_resultados') {
+      return [
+        { col1: '(+) Vendas e Prestação de Serviços (Rendimentos)', col2: 'Classe 7', col3: `${Number(data.vendasLiquidas || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT` },
+        { col1: '(-) Custo das Mercadorias Vendidas (CMVMC)', col2: 'Conta 6.1', col3: `-${Number(data.custoMercadorias || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT` },
+        { col1: '(=) Margem Bruta de Exploração', col2: 'Subtotal', col3: `${Number(data.margemBruta || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT` },
+        { col1: '(-) Fornecimentos e Serviços de Terceiros (FST)', col2: 'Conta 6.3', col3: `-${Number(data.gastosFst || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT` },
+        { col1: '(-) Gastos com Pessoal (Salários + INSS 4%)', col2: 'Conta 6.2', col3: `-${Number(data.gastosPessoal || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT` },
+        { col1: '(=) Resultado Operacional (EBIT)', col2: 'Resultado', col3: `${Number(data.resultadoOperacional || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT` },
+        { col1: `(-) ${data.regimeImpostoLabel || 'IRPC Estimado (32%)'}`, col2: 'Conta 8.5', col3: `-${Number(data.impostoRendimentoEstimado || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT` },
+        { col1: '(=) Resultado Líquido do Exercício', col2: 'Conta 8.8', col3: `${Number(data.resultadoLiquido || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT` }
+      ];
+    }
     return [
-      { col1: 'Total Activo', col2: 'Posição Patrimonial', col3: `${Number(data.activo?.totalActivo || data.vendasLiquidas || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT` },
-      { col1: 'Total Passivo + Capital Próprio', col2: 'Equilíbrio PGC', col3: `${Number(data.totalPassivoEPatrimonio || data.resultadoLiquido || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT` }
+      { col1: 'Total Activo', col2: 'Posição Patrimonial', col3: `${Number(data.activo?.totalActivo || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT` },
+      { col1: 'Total Passivo + Capital Próprio', col2: 'Equilíbrio PGC', col3: `${Number(data.totalPassivoEPatrimonio || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT` }
     ];
   };
 
@@ -390,8 +405,8 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
       estadoPagamento: 'Pago',
       metodoPagamento: cx.categoria || 'Caixa / Banco',
       entidade: {
-        nome: cx.terceiro || 'Lançamento de Caixa',
-        nuit: cx.nuit_terceiro || 'N/A',
+        nome: cx.entidade || 'Lançamento de Caixa',
+        nuit: 'N/A',
         tipo: cx.tipo === 'Entrada' ? 'Cliente' : 'Fornecedor'
       },
       itens: [
@@ -2563,11 +2578,16 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                             Razão geral de contas das Classes 1 a 7 auditado conforme normas da Ordem dos Contabilistas.
                           </p>
                         </div>
-                        <span className={`px-3 py-1 rounded-full text-xs font-bold border ${
-                          reportData.equilibrado ? 'bg-emerald-100 text-emerald-900 border-emerald-300' : 'bg-amber-100 text-amber-900 border-amber-300'
-                        }`}>
-                          {reportData.equilibrado ? '✓ Balancete Verificado e Equilibrado' : '⚠️ Pendente de Ajuste'}
-                        </span>
+                        {(() => {
+                          const isBalanceteEquilibrado = Boolean(reportData.balanceteEquilibrado ?? reportData.equilibrado);
+                          return (
+                            <span className={`px-3 py-1 rounded-full text-xs font-bold border ${
+                              isBalanceteEquilibrado ? 'bg-emerald-100 text-emerald-900 border-emerald-300' : 'bg-amber-100 text-amber-900 border-amber-300'
+                            }`}>
+                              {isBalanceteEquilibrado ? '✓ Balancete Verificado e Equilibrado' : '⚠️ Pendente de Ajuste'}
+                            </span>
+                          );
+                        })()}
                       </div>
 
                       <div className="overflow-x-auto">
@@ -2687,7 +2707,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                             </div>
                             <div className="flex justify-between pt-2">
                               <span>Outras Entradas e Suprimentos de Caixa</span>
-                              <span className="font-mono font-bold text-emerald-900">{(reportData.entradas?.outrasEntradas || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT</span>
+                              <span className="font-mono font-bold text-emerald-900">{(reportData.entradas?.outrosRecebimentos ?? reportData.entradas?.outrasEntradas ?? 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT</span>
                             </div>
                           </div>
                         </div>
@@ -2711,6 +2731,12 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                               <span>Pagamento de Impostos (IRPS/INSS/IVA)</span>
                               <span className="font-mono font-bold text-rose-900">{(reportData.saidas?.pagamentoImpostos || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT</span>
                             </div>
+                            {(reportData.saidas?.outrasSaidas || 0) > 0 && (
+                              <div className="flex justify-between pt-2">
+                                <span>Outras Saídas Operacionais</span>
+                                <span className="font-mono font-bold text-rose-900">{(reportData.saidas?.outrasSaidas || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT</span>
+                              </div>
+                            )}
                           </div>
                         </div>
                       </div>
@@ -2735,10 +2761,19 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                   {/* BALANÇO PATRIMONIAL */}
                   {activeReportType === 'balanco' && (
                     <div className="space-y-6">
-                      <div className="border-b pb-3">
+                      <div className="border-b pb-3 flex flex-wrap justify-between items-center gap-2">
                         <h4 className="text-sm font-black text-slate-900 uppercase tracking-wide">
                           Balanço Patrimonial e Demonstração da Posição Financeira
                         </h4>
+                        <span className={`px-3 py-1 rounded-full text-xs font-bold border ${
+                          (reportData.balancoEquilibrado ?? (Math.abs((reportData.activo?.totalActivo || 0) - (reportData.totalPassivoEPatrimonio || 0)) < 0.05))
+                            ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                            : 'bg-rose-100 text-rose-900 border-rose-300'
+                        }`}>
+                          {(reportData.balancoEquilibrado ?? (Math.abs((reportData.activo?.totalActivo || 0) - (reportData.totalPassivoEPatrimonio || 0)) < 0.05))
+                            ? '✓ Activo = Passivo + Capital Próprio'
+                            : '⚠️ Desequilíbrio Patrimonial'}
+                        </span>
                       </div>
 
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -2752,20 +2787,34 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                           </div>
 
                           <div className="space-y-3 text-xs">
-                            <p className="font-bold text-slate-700 uppercase text-[11px]">Activo Corrente</p>
+                            <p className="font-bold text-slate-700 uppercase text-[11px]">Activo Não Corrente</p>
+                            <div className="space-y-1.5 pl-2 border-l-2 border-indigo-300">
+                              <div className="flex justify-between">
+                                <span>Activos Tangíveis (Equipamentos & Instalações — 3.2.2)</span>
+                                <span className="font-mono font-bold">{(reportData.activo?.naoCorrente?.equipamentosEInstalacoes || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT</span>
+                              </div>
+                            </div>
+
+                            <p className="font-bold text-slate-700 uppercase text-[11px] pt-1">Activo Corrente</p>
                             <div className="space-y-1.5 pl-2 border-l-2 border-blue-300">
                               <div className="flex justify-between">
-                                <span>Caixa e Bancos (Disponibilidades)</span>
+                                <span>Caixa e Bancos (Disponibilidades — 1.1 / 1.2)</span>
                                 <span className="font-mono font-bold">{(reportData.activo?.corrente?.disponibilidades || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT</span>
                               </div>
                               <div className="flex justify-between">
-                                <span>Clientes (Contas a Receber)</span>
+                                <span>Clientes (Contas a Receber — 4.1.1)</span>
                                 <span className="font-mono font-bold">{(reportData.activo?.corrente?.clientes || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT</span>
                               </div>
                               <div className="flex justify-between">
-                                <span>Estado (IVA a Recuperar)</span>
+                                <span>Estado (IVA a Recuperar — 4.4.3.5)</span>
                                 <span className="font-mono font-bold text-emerald-800">{(reportData.activo?.corrente?.ivaARecuperar || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT</span>
                               </div>
+                              {(reportData.activo?.corrente?.outrosCreditosEstado || 0) > 0 && (
+                                <div className="flex justify-between">
+                                  <span>Outros Créditos Fiscais (Estado)</span>
+                                  <span className="font-mono font-bold text-emerald-800">{(reportData.activo?.corrente?.outrosCreditosEstado || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT</span>
+                                </div>
+                              )}
                             </div>
                           </div>
                         </div>
@@ -2783,14 +2832,18 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                             <p className="font-bold text-slate-700 uppercase text-[11px]">Passivo Corrente</p>
                             <div className="space-y-1.5 pl-2 border-l-2 border-rose-300">
                               <div className="flex justify-between">
-                                <span>Fornecedores (Contas a Pagar)</span>
+                                <span>Fornecedores (Contas a Pagar — 4.2.1)</span>
                                 <span className="font-mono font-bold">{(reportData.passivo?.corrente?.fornecedores || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT</span>
                               </div>
                               <div className="flex justify-between">
-                                <span>Impostos & Retenções a Pagar</span>
+                                <span>Impostos & Retenções a Pagar (IVA/IRPS/INSS)</span>
                                 <span className="font-mono font-bold text-rose-800">
                                   {((reportData.passivo?.corrente?.ivaAPagar || 0) + (reportData.passivo?.corrente?.impostosRetidosAPagar || 0)).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT
                                 </span>
+                              </div>
+                              <div className="flex justify-between">
+                                <span>Pessoal — Remunerações a Pagar (4.5.2.1)</span>
+                                <span className="font-mono font-bold text-rose-800">{(reportData.passivo?.corrente?.pessoalAPagar || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT</span>
                               </div>
                             </div>
 
@@ -2808,7 +2861,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                   )}
 
                   {/* DEMONSTRAÇÃO DE RESULTADOS (DR) */}
-                  {(activeReportType as string) === 'dr' && (
+                  {activeReportType === 'dr' && (
                     <div className="space-y-6">
                       <div className="border-b pb-3 flex justify-between items-center">
                         <h4 className="text-sm font-black text-slate-900 uppercase tracking-wide">
@@ -2821,12 +2874,12 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
 
                       <div className="bg-slate-50 border border-slate-200 rounded-2xl p-5 space-y-4 text-xs">
                         <div className="flex justify-between items-center py-2 border-b border-slate-200">
-                          <span className="font-bold text-slate-800 uppercase">(+) Vendas e Prestação de Serviços (Rendimentos de Exploração)</span>
+                          <span className="font-bold text-slate-800 uppercase">(+) Vendas e Prestação de Serviços (Rendimentos de Exploração — Classe 7)</span>
                           <span className="font-mono font-black text-slate-900 text-sm">{(reportData.vendasLiquidas || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT</span>
                         </div>
 
                         <div className="flex justify-between items-center py-2 border-b border-slate-200 text-rose-700">
-                          <span className="font-semibold">(-) Custo das Mercadorias Vendidas e Matérias Consumidas (CMV)</span>
+                          <span className="font-semibold">(-) Custo das Mercadorias Vendidas e Matérias Consumidas (CMVMC — Conta 6.1)</span>
                           <span className="font-mono font-bold">-{(reportData.custoMercadorias || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT</span>
                         </div>
 
@@ -2836,7 +2889,12 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                         </div>
 
                         <div className="flex justify-between items-center py-2 border-b border-slate-200 text-rose-700">
-                          <span className="font-semibold">(-) Gastos com Pessoal (Salários Brutos + INSS Patronal 4%)</span>
+                          <span className="font-semibold">(-) Fornecimentos e Serviços de Terceiros (FST — Conta 6.3)</span>
+                          <span className="font-mono font-bold">-{(reportData.gastosFst || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT</span>
+                        </div>
+
+                        <div className="flex justify-between items-center py-2 border-b border-slate-200 text-rose-700">
+                          <span className="font-semibold">(-) Gastos com Pessoal (Salários Brutos + INSS Patronal 4% — Conta 6.2)</span>
                           <span className="font-mono font-bold">-{(reportData.gastosPessoal || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT</span>
                         </div>
 
@@ -2846,7 +2904,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                         </div>
 
                         <div className="flex justify-between items-center py-2 border-b border-slate-200 text-amber-800">
-                          <span className="font-semibold">(-) Imposto sobre o Rendimento das Pessoas Colectivas (Estimativa IRPC 32%)</span>
+                          <span className="font-semibold">(-) Imposto sobre o Rendimento ({reportData.regimeImpostoLabel || 'IRPC Estimado 32%'})</span>
                           <span className="font-mono font-bold">-{(reportData.impostoRendimentoEstimado || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT</span>
                         </div>
 
@@ -2970,19 +3028,99 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                 </div>
               </div>
 
-              {/* PGC Accounts List with Live Company Balances */}
+              {/* PGC Accounts List with Live Company Balances & Double-Entry Audit */}
               {(() => {
-                const contasComSaldos = getPlanoContasComSaldos(compras, vendas, caixa, employees);
+                const resumoFolha = getResumoFolhaPGC(employees);
+                const contasComSaldos = getPlanoContasComSaldos(
+                  compras,
+                  vendas,
+                  caixa,
+                  employees,
+                  resumoFolha,
+                  { isRegimeIspc }
+                );
+                const resumoEquilibrio = getResumoEquilibrioPGC(contasComSaldos);
+
                 const filtradas = contasComSaldos.filter(c => {
                   const matchSearch = c.codigo.toLowerCase().includes(pgcSearch.toLowerCase()) ||
                                       c.nome.toLowerCase().includes(pgcSearch.toLowerCase()) ||
                                       c.descricao.toLowerCase().includes(pgcSearch.toLowerCase());
                   const matchClasse = pgcClasseFilter === 0 || c.classe === pgcClasseFilter;
-                  return matchSearch && matchClasse;
+                  const matchNivel = !pgcOnlyMovimento || c.nivel === 'Movimento';
+                  const matchNonZero = !pgcOnlyNonZero || (Math.abs(c.debito) > 0 || Math.abs(c.credito) > 0 || Math.abs(c.saldoLiquido) > 0);
+                  return matchSearch && matchClasse && matchNivel && matchNonZero;
                 });
+
+                const handleExportPlanoContasCsv = async () => {
+                  const header = 'Codigo;Nivel;Classe;Conta;Natureza;Debito_MT;Credito_MT;Saldo_Liquido_MT\n';
+                  const body = contasComSaldos
+                    .map(c => `"${c.codigo}";"${c.nivel}";"Classe ${c.classe}";"${c.nome.replace(/"/g, '""')}";"${c.natureza}";"${c.debito.toFixed(2)}";"${c.credito.toFixed(2)}";"${c.saldoLiquido.toFixed(2)}"`)
+                    .join('\n');
+                  await downloadOrFallbackCsv({
+                    url: '',
+                    filename: `plano_contas_pgc_${selectedPeriod.replace(/\s+/g, '_')}.csv`,
+                    generateFallback: () => header + body
+                  });
+                  showSuccess('Plano de Contas PGC-NIRF exportado em CSV!');
+                };
 
                 return (
                   <div className="space-y-4">
+                    {/* Double-Entry Equilibrium Banner */}
+                    <div className={`rounded-2xl p-4 border flex flex-col lg:flex-row justify-between items-start lg:items-center gap-3 ${
+                      resumoEquilibrio.equilibrado
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                        : 'bg-rose-50 border-rose-200 text-rose-950'
+                    }`}>
+                      <div className="flex items-start gap-2.5">
+                        {resumoEquilibrio.equilibrado ? (
+                          <CheckCircle2 className="text-emerald-700 shrink-0 mt-0.5" size={18} />
+                        ) : (
+                          <AlertCircle className="text-rose-700 shrink-0 mt-0.5" size={18} />
+                        )}
+                        <div className="text-xs">
+                          <p className="font-black uppercase tracking-wide">
+                            {resumoEquilibrio.equilibrado
+                              ? '✓ Partidas Dobradas PGC Verificadas (Débito = Crédito nas Contas de Movimento)'
+                              : `⚠️ Diferença Contabilística Detetada: ${resumoEquilibrio.diferencaMovimento.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT`}
+                          </p>
+                          <p className="text-[11px] opacity-80 mt-0.5">
+                            Total Débitos (Classes 1–7 Movimento): <b className="font-mono">{resumoEquilibrio.totalDebito.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT</b> ·
+                            Total Créditos: <b className="font-mono">{resumoEquilibrio.totalCredito.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT</b>
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setPgcOnlyMovimento(v => !v)}
+                          className={`px-3 py-1.5 rounded-xl text-[11px] font-bold border transition-all cursor-pointer ${
+                            pgcOnlyMovimento ? 'bg-indigo-900 text-white border-indigo-900' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          {pgcOnlyMovimento ? '✓ Apenas Movimento' : 'Apenas Contas Movimento'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPgcOnlyNonZero(v => !v)}
+                          className={`px-3 py-1.5 rounded-xl text-[11px] font-bold border transition-all cursor-pointer ${
+                            pgcOnlyNonZero ? 'bg-indigo-900 text-white border-indigo-900' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          {pgcOnlyNonZero ? '✓ Com Movimento' : 'Só Contas com Saldo'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleExportPlanoContasCsv}
+                          className="px-3 py-1.5 rounded-xl text-[11px] font-bold bg-emerald-700 hover:bg-emerald-800 text-white flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Download size={13} />
+                          Exportar PGC CSV
+                        </button>
+                      </div>
+                    </div>
+
                     <div className="flex justify-between items-center text-xs text-slate-500 font-bold px-1">
                       <span>Exibindo {filtradas.length} de {contasComSaldos.length} contas contabilísticas</span>
                       <span className="font-mono text-indigo-900">Período Activo: {selectedPeriod}</span>
@@ -2992,14 +3130,25 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                       {filtradas.map((conta) => (
                         <div
                           key={conta.codigo}
-                          className="bg-white rounded-2xl p-5 border border-slate-200/90 hover:border-indigo-300 hover:shadow-md transition-all flex flex-col justify-between space-y-3"
+                          className={`bg-white rounded-2xl p-5 border hover:border-indigo-300 hover:shadow-md transition-all flex flex-col justify-between space-y-3 ${
+                            conta.nivel === 'Integradora' ? 'border-indigo-200/90 bg-indigo-50/10' : 'border-slate-200/90'
+                          }`}
                         >
                           <div className="space-y-2">
                             <div className="flex justify-between items-start gap-2">
                               <span className="px-2.5 py-1 bg-indigo-900 text-white font-mono font-black text-xs rounded-lg shadow-xs">
                                 {conta.codigo}
                               </span>
-                              <div className="flex gap-1.5 flex-wrap justify-end">
+                              <div className="flex gap-1 flex-wrap justify-end">
+                                <span className={`text-[9px] font-black uppercase px-2 py-0.5 rounded border ${
+                                  conta.nivel === 'Integradora'
+                                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                    : conta.nivel === 'Apuramento'
+                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                    : 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                                }`}>
+                                  {conta.nivel}
+                                </span>
                                 <span className={`text-[9px] font-black uppercase px-2 py-0.5 rounded border ${
                                   conta.natureza === 'Devedora'
                                     ? 'bg-blue-50 text-blue-800 border-blue-200'
@@ -3040,7 +3189,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                           {/* Live Balance Footer */}
                           <div className="pt-3 border-t border-slate-100 bg-indigo-50/30 p-3 rounded-xl space-y-1.5">
                             <p className="text-[10px] font-bold text-indigo-950 uppercase flex justify-between">
-                              <span>Movimentos da Empresa ({selectedPeriod}):</span>
+                              <span>{conta.nivel === 'Integradora' ? 'Subtotal Agrupado:' : `Movimentos (${selectedPeriod}):`}</span>
                               <span className="font-mono text-indigo-900 font-black">
                                 Saldo: {(conta.saldoLiquido || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT
                               </span>
@@ -3671,7 +3820,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                     >
                       <option value="Servicos">Prestação de Serviços (Conta 7.2)</option>
                       <option value="Produtos">Venda de Produtos / Mercadorias (Conta 7.1)</option>
-                      <option value="Outros">Outros Rendimentos Operacionais (Conta 7.8)</option>
+                      <option value="Outros">Outros Rendimentos Operacionais (Conta 7.6)</option>
                     </select>
                   </div>
                   <div>
