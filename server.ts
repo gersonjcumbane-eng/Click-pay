@@ -2048,7 +2048,10 @@ export async function createApp(options?: { skipStatic?: boolean }) {
           c.contratos = [];
           c.paymentLogs = [];
           c.vales = [];
-          if (c.id !== 'cli_founders' && c.logo === '/clickpay-logo.png') {
+          if (
+            c.id !== 'cli_founders' &&
+            (c.logo === '/clickpay-logo.png' || c.logo === '/assets/aistudio/clickpay-logo-transparente_050e4e60.png')
+          ) {
             c.logo = '';
           }
           walletsByCompany[c.id] = 0;
@@ -2131,7 +2134,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         nuel: '',
         email: session?.email || '',
         telefone: '',
-        logo: targetCompanyId === 'cli_founders' ? '/clickpay-logo.png' : '',
+        logo: targetCompanyId === 'cli_founders' ? '/assets/aistudio/clickpay-logo-transparente_050e4e60.png' : '',
         fee_base: 0,
         fee_por_slip: 0,
         subscription_status: 'ativo',
@@ -2574,7 +2577,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
                     nuel: '100000000',
                     email: emailNorm,
                     telefone: f.phone?.stringValue || '+258 84 000 0000',
-                    logo: f.logo?.stringValue || (docId === 'cli_founders' ? '/clickpay-logo.png' : ''),
+                    logo: f.logo?.stringValue || (docId === 'cli_founders' ? '/assets/aistudio/clickpay-logo-transparente_050e4e60.png' : ''),
                     password: docPassword || passwordClean,
                     subscription_status: docStatus as any,
                     subscription_plan: planMapped,
@@ -3134,7 +3137,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
                 nuel: '100000000',
                 email: emailNorm,
                 telefone: f.phone?.stringValue || f.telefone?.stringValue || '+258 84 000 0000',
-                logo: f.logo?.stringValue || (docId === 'cli_founders' ? '/clickpay-logo.png' : ''),
+                logo: f.logo?.stringValue || (docId === 'cli_founders' ? '/assets/aistudio/clickpay-logo-transparente_050e4e60.png' : ''),
                 password: '',
                 subscription_status: resolvedFsStatus as any,
                 subscription_plan: normalizeSubscriptionPlan(rawPlan),
@@ -8389,7 +8392,7 @@ Responda de forma direta, prestativa e profissional em português de Moçambique
         email: ctx.company.email || 'gersonjcumbane@gmail.com',
         website: isFounderComp ? 'clickpay.co.mz' : '',
         dataExtenso: 'Maputo, 27 de Agosto de 2026',
-        logo: ctx.company.logo || (isFounderComp ? '/clickpay-logo.png' : '')
+        logo: ctx.company.logo || (isFounderComp ? '/assets/aistudio/clickpay-logo-transparente_050e4e60.png' : '')
       });
 
       const nomeFicheiro = 'Carta_Pedido_Apoio_Stand_MCTD_ClickPay.docx';
@@ -8413,6 +8416,17 @@ Responda de forma direta, prestativa e profissional em português de Moçambique
     '/api/logo-clickpay.jpg'
   ], (req: Request, res: Response) => {
     try {
+      const officialAssetPng = path.join(process.cwd(), 'public', 'assets', 'aistudio', 'clickpay-logo-transparente_050e4e60.png');
+      if (fs.existsSync(officialAssetPng)) {
+        res.setHeader('Content-Type', 'image/png');
+        res.setHeader(
+          'Content-Disposition',
+          req.path.includes('transparent')
+            ? 'attachment; filename="ClickPay_Logo_Transparente.png"'
+            : 'attachment; filename="ClickPay_Logo.png"'
+        );
+        return res.sendFile(officialAssetPng);
+      }
       if (req.path.includes('transparent')) {
         const transparentPath = path.join(process.cwd(), 'public', 'clickpay-logo-transparent.png');
         if (fs.existsSync(transparentPath)) {

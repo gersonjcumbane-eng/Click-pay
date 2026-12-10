@@ -407,7 +407,11 @@ export default function App() {
             parsed.employees = [];
             parsed.logs = [];
             parsed.contracts = [];
-            if (key !== 'clickpay_tenant_cli_founders' && parsed.company?.logo === '/clickpay-logo.png') {
+            if (
+              key !== 'clickpay_tenant_cli_founders' &&
+              (parsed.company?.logo === '/clickpay-logo.png' ||
+                parsed.company?.logo === '/assets/aistudio/clickpay-logo-transparente_050e4e60.png')
+            ) {
               parsed.company.logo = '';
             }
             localStorage.setItem(key, JSON.stringify(parsed));
@@ -676,6 +680,7 @@ export default function App() {
       if (Object.keys(accPayload).length > 0) {
         syncAccountingStores(accPayload);
       }
+      setFinancialRevision(v => v + 1);
     } catch {
       // mantém dados locais sincronizados
     } finally {

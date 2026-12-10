@@ -561,17 +561,14 @@ export default function OnboardingWizard({ onCancel, onEnterLogin, onSuccess }: 
         <div className="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
           <div className="flex items-center gap-2.5 cursor-pointer select-none" onClick={onCancel}>
             <img
-              src="/clickpay-logo.png"
+              src="/assets/aistudio/clickpay-logo-transparente_050e4e60.png"
               alt="ClickPay"
-              className="h-9 w-auto object-contain shrink-0"
+              className="h-11 w-auto object-contain shrink-0"
               referrerPolicy="no-referrer"
               onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
             />
             <div>
-              <span className="text-base font-black text-slate-950 tracking-tight block leading-none">
-                ClickPay
-              </span>
-              <span className="text-[10px] text-slate-500 font-semibold block mt-0.5">
+              <span className="text-[11px] text-slate-500 font-semibold block">
                 Salários &amp; Gestão num só Clique
               </span>
             </div>
@@ -620,9 +617,9 @@ export default function OnboardingWizard({ onCancel, onEnterLogin, onSuccess }: 
             >
               <div className="text-center space-y-2">
                 <img
-                  src="/clickpay-logo.png"
+                  src="/assets/aistudio/clickpay-logo-transparente_050e4e60.png"
                   alt="ClickPay"
-                  className="h-12 w-auto mx-auto object-contain"
+                  className="h-20 w-auto mx-auto object-contain"
                   referrerPolicy="no-referrer"
                   onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
                 />

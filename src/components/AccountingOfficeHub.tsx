@@ -86,10 +86,11 @@ const PRESETS_IMOBILIZADO: Array<{
   conta: '3.2.1' | '3.2.2' | '3.2.3' | '3.2.4' | '3.2.6' | '3.3.5';
   taxa: number;
 }> = [
-  { label: 'Equipamento de Escritório / Informático (33.33%)', conta: '3.2.6', taxa: 33.33 },
+  { label: 'Mobiliário e Equipamento de Escritório / Informático (33.33%)', conta: '3.2.3', taxa: 33.33 },
   { label: 'Equipamento de Transporte / Viaturas (25%)', conta: '3.2.4', taxa: 25 },
-  { label: 'Equipamento Básico / Máquinas (16.67%)', conta: '3.2.3', taxa: 16.67 },
-  { label: 'Edifícios e Construções Industriais (4%)', conta: '3.2.2', taxa: 4 },
+  { label: 'Equipamento Básico / Máquinas (16.67%)', conta: '3.2.2', taxa: 16.67 },
+  { label: 'Edifícios e Construções Industriais (4%)', conta: '3.2.1', taxa: 4 },
+  { label: 'Ferramentas e Utensílios (25%)', conta: '3.2.6', taxa: 25 },
   { label: 'Software e Ativos Intangíveis (33.33%)', conta: '3.3.5', taxa: 33.33 }
 ];
 

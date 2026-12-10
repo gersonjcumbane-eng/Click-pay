@@ -2295,7 +2295,7 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
                         endereco: 'Av. 24 de Julho, nº 1500, 5º Andar, Maputo',
                         telefone: '+258 86 139 0061',
                         email: 'gersonjcumbane@gmail.com',
-                        logo: '/clickpay-logo.png'
+                        logo: '/assets/aistudio/clickpay-logo-transparente_050e4e60.png'
                       },
                       entidade: {
                         nome: selectedInvoiceClient.nome,
@@ -2394,7 +2394,7 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
                     <div className="flex flex-col sm:flex-row justify-between items-start border-b-2 border-slate-900 pb-4 gap-4">
                       <div className="space-y-1.5">
                         <div className="flex items-center gap-2.5">
-                          <img src="/clickpay-logo.png" alt="ClickPay" className="h-11 w-auto object-contain" referrerPolicy="no-referrer" />
+                          <img src="/assets/aistudio/clickpay-logo-transparente_050e4e60.png" alt="ClickPay" className="h-14 w-auto object-contain" referrerPolicy="no-referrer" />
                           <div>
                             <span className="text-sm font-bold text-slate-950 block uppercase tracking-tight">ClickPay Moçambique, Lda</span>
                             <span className="text-[9px] font-mono text-slate-500 tracking-wider uppercase">ERP &amp; Fintech · NUEL 105086659</span>

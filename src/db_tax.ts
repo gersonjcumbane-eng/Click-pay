@@ -1754,7 +1754,7 @@ export let empresaAtual: CompanyData = {
   nuel: "105086659",
   email: "admin@clickpay.co.mz",
   telefone: "+258 86 139 0061",
-  logo: "/clickpay-logo.png",
+  logo: "/assets/aistudio/clickpay-logo-transparente_050e4e60.png",
   subscription_status: "ativo",
   subscription_plan: "Platinum",
   next_billing_date: "2026-12-31",
@@ -2261,7 +2261,7 @@ export function seedDemoData() {
   empresaAtual.nuel = "105086659";
   empresaAtual.email = "admin@clickpay.co.mz";
   empresaAtual.telefone = "+258 86 139 0061";
-  empresaAtual.logo = "/clickpay-logo.png";
+  empresaAtual.logo = "/assets/aistudio/clickpay-logo-transparente_050e4e60.png";
   empresaAtual.subscription_status = "ativo";
   empresaAtual.subscription_plan = "Platinum";
   empresaAtual.next_billing_date = "2026-12-31";
@@ -2312,7 +2312,7 @@ export let baseDadosClientes: ClienteEmpresaRegisto[] = [
     nuel: "105086659",
     email: "admin@clickpay.co.mz",
     telefone: "+258 86 139 0061",
-    logo: "/clickpay-logo.png",
+    logo: "/assets/aistudio/clickpay-logo-transparente_050e4e60.png",
     fee_base: 0,
     fee_por_slip: 0,
     subscription_status: "ativo",

@@ -98,21 +98,18 @@ export const LeftModuleNav: React.FC<LeftModuleNavProps> = ({
   const navContent = (
     <div className="flex flex-col gap-4">
       {/* Brand Lockup */}
-      <div className="flex items-center gap-2.5 px-1 pb-3 border-b border-slate-200">
+      <div className="flex items-center gap-3 px-1 pb-3 border-b border-slate-200">
         <img
-          src="/clickpay-logo.png"
-          alt=""
-          className="h-8 w-auto object-contain shrink-0"
+          src="/assets/aistudio/clickpay-logo-transparente_050e4e60.png"
+          alt="ClickPay"
+          className="h-11 w-auto object-contain shrink-0"
           referrerPolicy="no-referrer"
           onError={(e) => {
             (e.target as HTMLElement).style.display = 'none';
           }}
         />
         <div className="min-w-0">
-          <span className="text-[15px] font-semibold text-slate-950 tracking-tight block leading-none">
-            ClickPay
-          </span>
-          <span className="text-[11px] text-slate-500 block mt-1">
+          <span className="text-[11px] font-medium text-slate-500 block leading-tight">
             Gestão Empresarial
           </span>
         </div>

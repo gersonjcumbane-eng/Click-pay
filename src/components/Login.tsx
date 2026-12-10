@@ -762,17 +762,14 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
             title="ClickPay"
           >
             <img 
-              src="/clickpay-logo.png" 
-              alt="ClickPay" 
-              className="w-28 h-auto mb-2 mx-auto pointer-events-none"
+              src="/assets/aistudio/clickpay-logo-transparente_050e4e60.png" 
+              alt="ClickPay · Sua Empresa num Clique" 
+              className="h-24 w-auto mx-auto object-contain pointer-events-none"
               referrerPolicy="no-referrer"
               onError={(e) => {
                 (e.target as HTMLElement).classList.add('hidden');
               }}
             />
-            <h2 className="text-2xl font-black text-slate-950 tracking-tight">
-              ClickPay
-            </h2>
           </div>
 
           {error && (

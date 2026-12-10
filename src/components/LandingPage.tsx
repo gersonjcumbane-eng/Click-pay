@@ -48,21 +48,18 @@ export default function LandingPage({
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
           <a
             href="#top"
-            className="flex items-center gap-2.5 shrink-0 whitespace-nowrap"
+            className="flex items-center gap-2 shrink-0 whitespace-nowrap"
             title="ClickPay"
           >
             <img
-              src="/clickpay-logo.png"
-              alt="ClickPay"
-              className="h-8 w-auto object-contain pointer-events-none"
+              src="/assets/aistudio/clickpay-logo-transparente_050e4e60.png"
+              alt="ClickPay · Sua Empresa num Clique"
+              className="h-11 w-auto object-contain pointer-events-none"
               referrerPolicy="no-referrer"
               onError={(e) => {
                 (e.target as HTMLElement).style.display = 'none';
               }}
             />
-            <span className="text-lg font-semibold tracking-tight text-slate-950 whitespace-nowrap">
-              ClickPay
-            </span>
           </a>
 
           <nav className="hidden md:flex items-center gap-8 text-[13px] font-medium text-slate-600">

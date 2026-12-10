@@ -46,7 +46,7 @@ export function sendBrowserNotification(title: string, body: string, options?: N
       // Create options with standard system logo icon if possible
       const defaultOptions: NotificationOptions = {
         body,
-        icon: '/clickpay-logo.png', // Main system logo
+        icon: '/assets/aistudio/clickpay-logo-transparente_050e4e60.png', // Main system logo
         tag: 'clickpay-notification',
         requireInteraction: false,
         ...options

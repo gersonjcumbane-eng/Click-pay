@@ -1421,7 +1421,7 @@ export default function CorporateSettings({
                   title="Descarregar logótipo oficial ClickPay em formato PNG"
                 >
                   <span className="flex items-center gap-2">
-                    <img src="/clickpay-logo.png" alt="ClickPay" className="h-5 w-auto object-contain" referrerPolicy="no-referrer" />
+                    <img src="/assets/aistudio/clickpay-logo-transparente_050e4e60.png" alt="ClickPay" className="h-6 w-auto object-contain" referrerPolicy="no-referrer" />
                     Logótipo Oficial ClickPay (.PNG)
                   </span>
                   <span className="text-[10px] bg-emerald-200 text-emerald-950 font-extrabold px-2 py-0.5 rounded-md uppercase tracking-wider font-mono">PNG</span>
@@ -1434,7 +1434,7 @@ export default function CorporateSettings({
                   title="Descarregar logótipo ClickPay com fundo transparente para artes de workshop e redes sociais"
                 >
                   <span className="flex items-center gap-2">
-                    <img src="/clickpay-logo-transparent.png" alt="ClickPay Transparente" className="h-5 w-auto object-contain" referrerPolicy="no-referrer" />
+                    <img src="/assets/aistudio/clickpay-logo-transparente_050e4e60.png" alt="ClickPay Transparente" className="h-6 w-auto object-contain" referrerPolicy="no-referrer" />
                     Logótipo ClickPay Fundo Transparente (.PNG)
                   </span>
                   <span className="text-[10px] bg-slate-200 text-slate-800 font-extrabold px-2 py-0.5 rounded-md uppercase tracking-wider font-mono">TRANSP.</span>
