@@ -1,4 +1,4 @@
-import { CompraItem, VendaItem, LivroCaixaItem, Employee } from './types';
+import { CompraItem, VendaItem, LivroCaixaItem, Employee, LancamentoContabilItem } from './types';
 
 export interface LinhaLancamentoPGC {
   contaCodigo: string;
@@ -1253,7 +1253,7 @@ export function getPlanoContasComSaldos(
   caixa: LivroCaixaItem[],
   funcionarios: Employee[],
   resumoFolha?: FolhaResumoPGC,
-  opcoes?: { isRegimeIspc?: boolean }
+  opcoes?: { isRegimeIspc?: boolean; lancamentos?: LancamentoContabilItem[] }
 ): PgcContaComSaldo[] {
   const round2 = (n: number) => Number((Number(n) || 0).toFixed(2));
   const activeVendas = vendas.filter(v => v.estado !== 'Anulado' && (v.estado as string) !== 'Cancelado' && v.tipo_documento !== 'PF');
@@ -1432,6 +1432,16 @@ export function getPlanoContasComSaldos(
   addMov('4.4.9.1', 'C', round2(inssTrab + inssEmp));
   addMov('4.5.2.1', 'C', salariosLiq);
 
+  // 5. Lançamentos Contabilísticos do Diário Geral (Abertura, Amortizações, Ajustes, Fecho)
+  const lancamentos = Array.isArray(opcoes?.lancamentos) ? opcoes.lancamentos : [];
+  lancamentos.forEach(lanc => {
+    if (!lanc || !Array.isArray(lanc.linhas)) return;
+    lanc.linhas.forEach(lin => {
+      if (!lin.conta_codigo || !lin.valor) return;
+      addMov(lin.conta_codigo, lin.tipo === 'DEBITO' ? 'D' : 'C', lin.valor);
+    });
+  });
+
   const getMov = (codigo: string) => mov[codigo] || { d: 0, c: 0 };
   const sumCodes = (codes: string[]) => {
     let d = 0;
@@ -1454,20 +1464,33 @@ export function getPlanoContasComSaldos(
   const m711 = getMov('7.1.1');
   const m72 = getMov('7.2');
   const m76 = getMov('7.6');
-  const vendasLiquidas = round2((m711.c - m711.d) + (m72.c - m72.d) + (m76.c - m76.d));
+  const m78 = getMov('7.8');
+  const rendimentosOperacionais = round2((m711.c - m711.d) + (m72.c - m72.d) + (m76.c - m76.d));
+  const rendimentosFinanceiros = round2(m78.c - m78.d);
 
   const m6112 = getMov('6.1.1.2');
-  const m622 = getMov('6.2.2');
-  const m623 = getMov('6.2.3');
+  const m62 = sumCodes(['6.2.1', '6.2.2', '6.2.3', '6.2.7']);
   const m63 = sumCodes(['6.3.2', '6.3.2.1.3', '6.3.2.2.5', '6.3.2.3.2']);
-  const totalGastos = round2((m6112.d - m6112.c) + (m622.d - m622.c) + (m623.d - m623.c) + (m63.d - m63.c));
+  const m65 = getMov('6.5');
+  const m68 = getMov('6.8');
+  const m69 = getMov('6.9');
+  const gastosOperacionais = round2(
+    (m6112.d - m6112.c) +
+    (m62.d - m62.c) +
+    (m63.d - m63.c) +
+    (m65.d - m65.c) +
+    (m68.d - m68.c)
+  );
+  const gastosFinanceiros = round2(m69.d - m69.c);
 
-  const resultadoOperacional = round2(vendasLiquidas - totalGastos);
+  const resultadoOperacional = round2(rendimentosOperacionais - gastosOperacionais);
+  const resultadoFinanceiro = round2(rendimentosFinanceiros - gastosFinanceiros);
+  const resultadoCorrente = round2(resultadoOperacional + resultadoFinanceiro);
   const isIspc = Boolean(opcoes?.isRegimeIspc);
   const impostoEstimado = isIspc
-    ? round2(Math.max(0, vendasLiquidas) * 0.03)
-    : (resultadoOperacional > 0 ? round2(resultadoOperacional * 0.32) : 0);
-  const resultadoLiquido = round2(resultadoOperacional - impostoEstimado);
+    ? round2(Math.max(0, rendimentosOperacionais) * 0.03)
+    : (resultadoCorrente > 0 ? round2(resultadoCorrente * 0.32) : 0);
+  const resultadoLiquido = round2(resultadoCorrente - impostoEstimado);
 
   return PLANO_CONTAS_PGC_MOZAMBIQUE.map(conta => {
     const nivel: NivelContaPGC =
@@ -1597,9 +1620,16 @@ export function getPlanoContasComSaldos(
         break;
       }
       case '8.1':
-      case '8.3':
         if (resultadoOperacional >= 0) credito = resultadoOperacional;
         else debito = Math.abs(resultadoOperacional);
+        break;
+      case '8.2':
+        if (resultadoFinanceiro >= 0) credito = resultadoFinanceiro;
+        else debito = Math.abs(resultadoFinanceiro);
+        break;
+      case '8.3':
+        if (resultadoCorrente >= 0) credito = resultadoCorrente;
+        else debito = Math.abs(resultadoCorrente);
         break;
       case '8.5':
         debito = impostoEstimado;
@@ -1656,3 +1686,55 @@ export function getResumoEquilibrioPGC(contas: PgcContaComSaldo[]) {
     equilibrado: Math.abs(totalDebito - totalCredito) < 0.05 && Math.abs(totalSaldoDevedor - totalSaldoCredor) < 0.05
   };
 }
+
+export function getContasMovimentoPGC(): PgcConta[] {
+  return PLANO_CONTAS_PGC_MOZAMBIQUE.filter(c => {
+    const nivel: NivelContaPGC =
+      c.nivel ||
+      (APURAMENTO_CODES.has(c.codigo)
+        ? 'Apuramento'
+        : INTEGRADORA_CODES.has(c.codigo)
+        ? 'Integradora'
+        : 'Movimento');
+    return nivel === 'Movimento' && c.classe >= 1 && c.classe <= 7;
+  });
+}
+
+export function validarLancamentoDiarioPGC(linhas: Array<{ conta_codigo: string; tipo: 'DEBITO' | 'CREDITO'; valor: number }>) {
+  const round2 = (n: number) => Number((Number(n) || 0).toFixed(2));
+  const erros: string[] = [];
+  if (!Array.isArray(linhas) || linhas.length < 2) {
+    erros.push('Um lançamento contabilístico requer pelo menos duas linhas (uma a Débito e uma a Crédito).');
+  }
+
+  let totalDebito = 0;
+  let totalCredito = 0;
+  const movimentoSet = new Set(getContasMovimentoPGC().map(c => c.codigo));
+
+  (linhas || []).forEach((l, idx) => {
+    const val = round2(l.valor);
+    if (!l.conta_codigo || !PLANO_CONTAS_PGC_MOZAMBIQUE.some(c => c.codigo === l.conta_codigo)) {
+      erros.push(`Linha ${idx + 1}: Conta PGC "${l.conta_codigo || '—'}" não reconhecida.`);
+    } else if (!movimentoSet.has(l.conta_codigo)) {
+      erros.push(`Linha ${idx + 1}: A conta ${l.conta_codigo} é integradora/apuramento. Lance apenas em contas de Movimento.`);
+    }
+    if (val <= 0) {
+      erros.push(`Linha ${idx + 1}: O valor deve ser superior a 0,00 MT.`);
+    }
+    if (l.tipo === 'DEBITO') totalDebito = round2(totalDebito + val);
+    else totalCredito = round2(totalCredito + val);
+  });
+
+  if (Math.abs(totalDebito - totalCredito) >= 0.01) {
+    erros.push(`Lançamento desequilibrado: Débito (${totalDebito.toFixed(2)} MT) ≠ Crédito (${totalCredito.toFixed(2)} MT).`);
+  }
+
+  return {
+    valido: erros.length === 0,
+    erros,
+    totalDebito,
+    totalCredito,
+    equilibrado: Math.abs(totalDebito - totalCredito) < 0.01 && totalDebito > 0
+  };
+}
+

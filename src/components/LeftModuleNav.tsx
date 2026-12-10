@@ -20,7 +20,8 @@ import {
   MessageCircle,
   Building2,
   ShieldCheck,
-  QrCode
+  QrCode,
+  Scale
 } from 'lucide-react';
 import { CompanyData } from '../types';
 import { getFormattedCurrentDateLong } from '../db_tax';
@@ -29,6 +30,7 @@ import { isFounderUser, PAYMENTS_MODULE_LOCKED } from '../lib/authSession';
 export interface LeftModuleNavProps {
   activeTab: string;
   financialSubTab: string;
+  accountingSubTab?: string;
   userRole?: string | null;
   company?: CompanyData;
   availableCompanies?: any[];
@@ -47,6 +49,7 @@ export interface LeftModuleNavProps {
 export const LeftModuleNav: React.FC<LeftModuleNavProps> = ({
   activeTab,
   financialSubTab,
+  accountingSubTab = 'diario',
   userRole,
   company,
   availableCompanies,
@@ -73,6 +76,7 @@ export const LeftModuleNav: React.FC<LeftModuleNavProps> = ({
   const isM4Active =
     activeTab === 'financial' &&
     ['caixa', 'iva', 'relatorios', 'conformidade', 'plano_contas'].includes(financialSubTab);
+  const isAccountingActive = activeTab === 'accounting';
 
   const [liveFormattedDate, setLiveFormattedDate] = React.useState<string>(() =>
     getFormattedCurrentDateLong()
@@ -512,6 +516,68 @@ export const LeftModuleNav: React.FC<LeftModuleNavProps> = ({
               >
                 Guia &amp; Conformidade AT
               </button>
+            </div>
+          )}
+        </div>
+
+        {/* 7b. Escritório Contabilístico & Gestão Empresarial */}
+        <div className="flex flex-col gap-0.5">
+          <button
+            type="button"
+            onClick={() => {
+              onSelectTab('accounting', 'diario');
+              onCloseMobile();
+            }}
+            className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer ${
+              isAccountingActive
+                ? 'bg-blue-900 text-white font-semibold'
+                : 'text-slate-700 hover:text-slate-950 hover:bg-slate-100 font-medium'
+            }`}
+          >
+            <span className="flex items-center gap-2.5 min-w-0">
+              <Scale size={15} className="shrink-0" />
+              <span className="text-xs truncate">Escritório Contabilístico</span>
+            </span>
+            {isBronze ? (
+              <span title="Requer Plano Profissional ou Empresarial" className="shrink-0">
+                <Lock size={12} className="text-amber-600" />
+              </span>
+            ) : (
+              <ChevronRight
+                size={13}
+                className={`shrink-0 transition-transform ${
+                  isAccountingActive ? 'text-white rotate-90' : 'text-slate-400'
+                }`}
+              />
+            )}
+          </button>
+
+          {isAccountingActive && (
+            <div className="ml-3.5 pl-2.5 border-l border-slate-200 flex flex-col gap-0.5 py-1">
+              {[
+                { id: 'diario', label: 'Diário Geral' },
+                { id: 'razao', label: 'Razão & Extratos' },
+                { id: 'imobilizado', label: 'Imobilizado & Amortizações' },
+                { id: 'reconciliacao', label: 'Reconciliação Bancária' },
+                { id: 'dossier_fiscal', label: 'Dossier Fiscal & Fecho' },
+                { id: 'orcamento', label: 'Orçamento & Rácios' }
+              ].map(item => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    onSelectTab('accounting', item.id);
+                    onCloseMobile();
+                  }}
+                  className={`text-[11px] px-2.5 py-1.5 rounded-md text-left transition-colors cursor-pointer ${
+                    accountingSubTab === item.id
+                      ? 'bg-slate-100 text-blue-900 font-semibold'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50 font-medium'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
             </div>
           )}
         </div>

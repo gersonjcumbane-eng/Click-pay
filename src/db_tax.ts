@@ -21,9 +21,22 @@ import {
   TipoDocumentoFiscal,
   LeadItem,
   PropostaItem,
-  ContratoComercialItem
+  ContratoComercialItem,
+  CentroCustoItem,
+  LancamentoContabilItem,
+  AtivoImobilizadoItem,
+  MovimentoExtratoBancario,
+  ObrigacaoFiscalItem,
+  PeriodoFechoItem,
+  OrcamentoLinhaItem,
+  RazaoContaMovimento,
+  IndicadoresGestao
 } from './types';
-import { validarEClassificarLancamentoPGC } from './pgc_mozambique';
+import {
+  validarEClassificarLancamentoPGC,
+  validarLancamentoDiarioPGC,
+  PLANO_CONTAS_PGC_MOZAMBIQUE
+} from './pgc_mozambique';
 
 // Dynamic Real-Time Date & Period Helpers
 export const MESES_PT = [
@@ -86,6 +99,15 @@ export let comprasStore: CompraItem[] = [];
 export let vendasStore: VendaItem[] = [];
 export let caixaStore: LivroCaixaItem[] = [];
 
+// Stores do Escritório de Contabilidade & Gestão Empresarial
+export let centrosCustoStore: CentroCustoItem[] = [];
+export let lancamentosStore: LancamentoContabilItem[] = [];
+export let ativosStore: AtivoImobilizadoItem[] = [];
+export let extratosBancariosStore: MovimentoExtratoBancario[] = [];
+export let obrigacoesFiscaisStore: ObrigacaoFiscalItem[] = [];
+export let periodosFechadosStore: PeriodoFechoItem[] = [];
+export let orcamentosStore: OrcamentoLinhaItem[] = [];
+
 export function getEmpFaltasInjustificadas(emp?: Employee | null): number {
   if (!emp) return 0;
   const hist = Array.isArray(emp.faltas_historico) ? emp.faltas_historico : [];
@@ -145,6 +167,45 @@ export function syncCrmStores(payload: {
   if (Array.isArray(payload.contratosComerciais)) {
     contratosComerciaisStore.length = 0;
     contratosComerciaisStore.push(...payload.contratosComerciais);
+  }
+}
+
+export function syncAccountingStores(payload: {
+  centrosCusto?: CentroCustoItem[];
+  lancamentos?: LancamentoContabilItem[];
+  ativos?: AtivoImobilizadoItem[];
+  extratosBancarios?: MovimentoExtratoBancario[];
+  obrigacoesFiscais?: ObrigacaoFiscalItem[];
+  periodosFechados?: PeriodoFechoItem[];
+  orcamentos?: OrcamentoLinhaItem[];
+}) {
+  if (Array.isArray(payload.centrosCusto)) {
+    centrosCustoStore.length = 0;
+    centrosCustoStore.push(...payload.centrosCusto);
+  }
+  if (Array.isArray(payload.lancamentos)) {
+    lancamentosStore.length = 0;
+    lancamentosStore.push(...payload.lancamentos);
+  }
+  if (Array.isArray(payload.ativos)) {
+    ativosStore.length = 0;
+    ativosStore.push(...payload.ativos);
+  }
+  if (Array.isArray(payload.extratosBancarios)) {
+    extratosBancariosStore.length = 0;
+    extratosBancariosStore.push(...payload.extratosBancarios);
+  }
+  if (Array.isArray(payload.obrigacoesFiscais)) {
+    obrigacoesFiscaisStore.length = 0;
+    obrigacoesFiscaisStore.push(...payload.obrigacoesFiscais);
+  }
+  if (Array.isArray(payload.periodosFechados)) {
+    periodosFechadosStore.length = 0;
+    periodosFechadosStore.push(...payload.periodosFechados);
+  }
+  if (Array.isArray(payload.orcamentos)) {
+    orcamentosStore.length = 0;
+    orcamentosStore.push(...payload.orcamentos);
   }
 }
 
@@ -1229,6 +1290,55 @@ export function getBalanceteVerificacao(periodo?: string) {
   post('4.4.9.1', 'C', round2(folha.inssTrabalhador + folha.inssEmpresa));
   post('4.5.2.1', 'C', folha.salariosLiquidos);
 
+  // 5. Lançamentos do Diário Geral (Manual, Amortizações, Ajustes, Abertura, Fecho)
+  const lancamentosPeriodo =
+    !periodo || periodo === 'todos'
+      ? lancamentosStore
+      : lancamentosStore.filter(l => l.periodo === periodo);
+  lancamentosPeriodo.forEach(lanc => {
+    (lanc.linhas || []).forEach(lin => {
+      if (!lin.conta_codigo || !lin.valor) return;
+      post(lin.conta_codigo, lin.tipo === 'DEBITO' ? 'D' : 'C', lin.valor);
+    });
+  });
+
+  const pgcNameMap = new Map(PLANO_CONTAS_PGC_MOZAMBIQUE.map(c => [c.codigo, c.nome]));
+  const baseCodes: Array<[string, string]> = [
+    ['1.1', 'Caixa Geral (Numerário)'],
+    ['1.2', 'Bancos e Carteiras Móveis (M-Pesa / e-Mola / SIMO)'],
+    ['3.2.1', 'Construções e Edifícios'],
+    ['3.2.2', 'Activos Tangíveis — Equipamentos e Instalações'],
+    ['3.2.3', 'Mobiliário e Equipamento Administrativo'],
+    ['3.2.4', 'Equipamento de Transporte (Viaturas)'],
+    ['3.2.6', 'Ferramentas e Utensílios'],
+    ['3.3.5', 'Programas de Computador (Software)'],
+    ['3.8', 'Amortizações Acumuladas'],
+    ['4.1.1', 'Clientes Conta Corrente (A Receber)'],
+    ['4.2.1', 'Fornecedores Conta Corrente (A Pagar)'],
+    ['4.4.2.1', 'Estado — IRPS Retido na Fonte (Guia M/19)'],
+    ['4.4.3.4', 'Estado — IVA Apuramento (Modelo A)'],
+    ['4.4.9.1', 'Estado — Segurança Social INSS (3% + 4%)'],
+    ['4.5.2.1', 'Pessoal — Remunerações Líquidas a Pagar'],
+    ['5.1', 'Capital Social & Aportes de Sócios'],
+    ['6.1.1', 'Custo das Mercadorias e Insumos Consumidos (CMVMC)'],
+    ['6.2.2', 'Gastos com Pessoal — Remunerações Ilíquidas'],
+    ['6.2.3', 'Gastos com Pessoal — INSS Patronal (4%)'],
+    ['6.3', 'Fornecimentos e Serviços de Terceiros (Renda, Transp., Serv.)'],
+    ['6.5', 'Amortizações do Período (Dec. 28/2014)'],
+    ['6.8', 'Outros Gastos e Perdas Operacionais'],
+    ['6.9', 'Gastos e Perdas Financeiros'],
+    ['7.1.1', 'Vendas de Mercadorias e Produtos'],
+    ['7.2', 'Prestação de Serviços (Proveitos Operacionais)'],
+    ['7.6', 'Outros Rendimentos e Recebimentos Diversos'],
+    ['7.8', 'Rendimentos e Ganhos Financeiros']
+  ];
+  const baseSet = new Set(baseCodes.map(([c]) => c));
+  Object.keys(led).forEach(code => {
+    if (!baseSet.has(code)) {
+      baseCodes.push([code, pgcNameMap.get(code) || `Conta PGC ${code}`]);
+    }
+  });
+
   const mkRow = (codigo: string, nome: string) => {
     const m = led[codigo] || { d: 0, c: 0 };
     const d = round2(m.d);
@@ -1243,25 +1353,7 @@ export function getBalanceteVerificacao(periodo?: string) {
     };
   };
 
-  const contasRaw = [
-    mkRow('1.1', 'Caixa Geral (Numerário)'),
-    mkRow('1.2', 'Bancos e Carteiras Móveis (M-Pesa / e-Mola / SIMO)'),
-    mkRow('3.2.2', 'Activos Tangíveis — Equipamentos e Instalações'),
-    mkRow('4.1.1', 'Clientes Conta Corrente (A Receber)'),
-    mkRow('4.2.1', 'Fornecedores Conta Corrente (A Pagar)'),
-    mkRow('4.4.2.1', 'Estado — IRPS Retido na Fonte (Guia M/19)'),
-    mkRow('4.4.3.4', 'Estado — IVA Apuramento (Modelo A)'),
-    mkRow('4.4.9.1', 'Estado — Segurança Social INSS (3% + 4%)'),
-    mkRow('4.5.2.1', 'Pessoal — Remunerações Líquidas a Pagar'),
-    mkRow('5.1', 'Capital Social & Aportes de Sócios'),
-    mkRow('6.1.1', 'Custo das Mercadorias e Insumos Consumidos (CMVMC)'),
-    mkRow('6.2.2', 'Gastos com Pessoal — Remunerações Ilíquidas'),
-    mkRow('6.2.3', 'Gastos com Pessoal — INSS Patronal (4%)'),
-    mkRow('6.3', 'Fornecimentos e Serviços de Terceiros (Renda, Transp., Serv.)'),
-    mkRow('7.1.1', 'Vendas de Mercadorias e Produtos'),
-    mkRow('7.2', 'Prestação de Serviços (Proveitos Operacionais)'),
-    mkRow('7.6', 'Outros Rendimentos e Recebimentos Diversos')
-  ];
+  const contasRaw = baseCodes.map(([code, name]) => mkRow(code, name));
 
   const contas = contasRaw.filter(
     c => c.debito !== 0 || c.credito !== 0 || ['1.1', '1.2', '4.1.1', '4.2.1', '4.4.3.4', '4.4.9.1', '4.5.2.1', '6.1.1', '6.2.2', '6.2.3', '7.1.1', '7.2'].includes(c.codigo)
@@ -1359,48 +1451,87 @@ export function getFluxoCaixa(periodo?: string) {
 // 9. Balanço Patrimonial (100% Real sem valores artificiais: Activo === Passivo + Capital Próprio)
 export function getBalancoPatrimonial(periodo?: string) {
   const balancete = getBalanceteVerificacao(periodo);
-  const findAcc = (code: string) => balancete.contas.find(c => c.codigo === code);
+  const netDev = (acc: (typeof balancete.contas)[number]) => Number(((acc.saldo_devedor || 0) - (acc.saldo_credor || 0)).toFixed(2));
+  const netCred = (acc: (typeof balancete.contas)[number]) => Number(((acc.saldo_credor || 0) - (acc.saldo_devedor || 0)).toFixed(2));
 
-  const cx = findAcc('1.1');
-  const bk = findAcc('1.2');
-  const eq = findAcc('3.2.2');
-  const cli = findAcc('4.1.1');
-  const forn = findAcc('4.2.1');
-  const irps = findAcc('4.4.2.1');
-  const iva = findAcc('4.4.3.4');
-  const inss = findAcc('4.4.9.1');
-  const pess = findAcc('4.5.2.1');
-  const cap = findAcc('5.1');
+  let disponibilidades = 0;
+  let descobertoTesouraria = 0;
+  let clientes = 0;
+  let adiantamentosClientes = 0;
+  let ivaARecuperar = 0;
+  let outrosCreditosEstado = 0;
+  let equipamentosEInstalacoes = 0;
 
-  const disponibilidades = Number(((cx?.saldo_devedor || 0) + (bk?.saldo_devedor || 0)).toFixed(2));
-  const descobertoTesouraria = Number(((cx?.saldo_credor || 0) + (bk?.saldo_credor || 0)).toFixed(2));
-  const clientes = cli?.saldo_devedor || 0;
-  const adiantamentosClientes = cli?.saldo_credor || 0;
-  const ivaARecuperar = iva?.saldo_devedor || 0;
-  const outrosCreditosEstado = Number(((irps?.saldo_devedor || 0) + (inss?.saldo_devedor || 0) + (forn?.saldo_devedor || 0) + (pess?.saldo_devedor || 0)).toFixed(2));
+  let fornecedores = 0;
+  let pessoalAPagar = 0;
+  let ivaAPagar = 0;
+  let impostosRetidosAPagar = 0;
+
+  let capitalSocial = 0;
+  let classe7 = 0;
+  let classe6 = 0;
+
+  balancete.contas.forEach(acc => {
+    const code = acc.codigo;
+    const sd = acc.saldo_devedor || 0;
+    const sc = acc.saldo_credor || 0;
+
+    if (code.startsWith('1.')) {
+      disponibilidades += sd;
+      descobertoTesouraria += sc;
+    } else if (code.startsWith('2.')) {
+      outrosCreditosEstado += sd;
+      fornecedores += sc;
+    } else if (code === '3.8') {
+      equipamentosEInstalacoes -= netCred(acc);
+    } else if (code.startsWith('3.')) {
+      equipamentosEInstalacoes += netDev(acc);
+    } else if (code.startsWith('4.1')) {
+      clientes += sd;
+      adiantamentosClientes += sc;
+    } else if (code.startsWith('4.2')) {
+      outrosCreditosEstado += sd;
+      fornecedores += sc;
+    } else if (code.startsWith('4.4.3')) {
+      ivaARecuperar += sd;
+      ivaAPagar += sc;
+    } else if (code.startsWith('4.4')) {
+      outrosCreditosEstado += sd;
+      impostosRetidosAPagar += sc;
+    } else if (code.startsWith('4.5')) {
+      outrosCreditosEstado += sd;
+      pessoalAPagar += sc;
+    } else if (code.startsWith('4.')) {
+      outrosCreditosEstado += sd;
+      impostosRetidosAPagar += sc;
+    } else if (code.startsWith('5.')) {
+      capitalSocial += netCred(acc);
+    } else if (code.startsWith('7.')) {
+      classe7 += netCred(acc);
+    } else if (code.startsWith('6.')) {
+      classe6 += netDev(acc);
+    }
+  });
+
+  disponibilidades = Number(disponibilidades.toFixed(2));
+  descobertoTesouraria = Number(descobertoTesouraria.toFixed(2));
+  clientes = Number(clientes.toFixed(2));
+  adiantamentosClientes = Number(adiantamentosClientes.toFixed(2));
+  ivaARecuperar = Number(ivaARecuperar.toFixed(2));
+  outrosCreditosEstado = Number(outrosCreditosEstado.toFixed(2));
+  equipamentosEInstalacoes = Number(equipamentosEInstalacoes.toFixed(2));
 
   const totalActivoCorrente = Number((disponibilidades + clientes + ivaARecuperar + outrosCreditosEstado).toFixed(2));
-  const equipamentosEInstalacoes = eq?.saldo_devedor || 0;
   const totalActivoNaoCorrente = equipamentosEInstalacoes;
   const totalActivo = Number((totalActivoCorrente + totalActivoNaoCorrente).toFixed(2));
 
-  const fornecedores = forn?.saldo_credor || 0;
-  const pessoalAPagar = pess?.saldo_credor || 0;
-  const ivaAPagar = iva?.saldo_credor || 0;
-  const impostosRetidosAPagar = Number(((irps?.saldo_credor || 0) + (inss?.saldo_credor || 0) + descobertoTesouraria + adiantamentosClientes).toFixed(2));
+  fornecedores = Number(fornecedores.toFixed(2));
+  pessoalAPagar = Number(pessoalAPagar.toFixed(2));
+  ivaAPagar = Number(ivaAPagar.toFixed(2));
+  impostosRetidosAPagar = Number((impostosRetidosAPagar + descobertoTesouraria + adiantamentosClientes).toFixed(2));
   const totalPassivoCorrente = Number((fornecedores + pessoalAPagar + ivaAPagar + impostosRetidosAPagar).toFixed(2));
 
-  const capitalSocial = (cap?.saldo_credor || 0) - (cap?.saldo_devedor || 0);
-  const netCred = (code: string) => {
-    const a = findAcc(code);
-    return (a?.saldo_credor || 0) - (a?.saldo_devedor || 0);
-  };
-  const netDev = (code: string) => {
-    const a = findAcc(code);
-    return (a?.saldo_devedor || 0) - (a?.saldo_credor || 0);
-  };
-  const classe7 = Number((netCred('7.1.1') + netCred('7.2') + netCred('7.6')).toFixed(2));
-  const classe6 = Number((netDev('6.1.1') + netDev('6.2.2') + netDev('6.2.3') + netDev('6.3')).toFixed(2));
+  capitalSocial = Number(capitalSocial.toFixed(2));
   const resultadoPeriodo = Number((classe7 - classe6).toFixed(2));
   const resultadosAcumulados = 0;
 
@@ -1455,6 +1586,10 @@ export function getDemonstracaoResultados(periodo?: string) {
   const compras = getCompras(periodo).filter(c => c.estado !== 'Cancelado');
   const caixa = getCaixa(periodo);
   const folha = summarizeFolhaReal(employees);
+  const lancamentosPeriodo =
+    !periodo || periodo === 'todos'
+      ? lancamentosStore
+      : lancamentosStore.filter(l => l.periodo === periodo);
 
   const multV = (v: VendaItem) => (v.tipo_documento === 'NC' ? -1 : 1);
   const multC = (c: CompraItem) => (c.tipo_documento === 'NC' ? -1 : 1);
@@ -1462,14 +1597,39 @@ export function getDemonstracaoResultados(periodo?: string) {
   const vendaIds = new Set(vendas.map(v => v.id));
   const compraIds = new Set(compras.map(c => c.id));
 
+  let delta7Operacional = 0;
+  let delta61 = 0;
+  let delta62 = 0;
+  let delta63 = 0;
+  let amortizacoesPeriodo = 0;
+  let outrosGastosOperacionais = 0;
+  let rendimentosFinanceiros = 0;
+  let gastosFinanceiros = 0;
+
+  lancamentosPeriodo.forEach(lanc => {
+    (lanc.linhas || []).forEach(lin => {
+      const val = Number(lin.valor) || 0;
+      const signCred = lin.tipo === 'CREDITO' ? val : -val;
+      const signDev = lin.tipo === 'DEBITO' ? val : -val;
+      if (lin.conta_codigo.startsWith('7.8')) rendimentosFinanceiros += signCred;
+      else if (lin.conta_codigo.startsWith('7.')) delta7Operacional += signCred;
+      else if (lin.conta_codigo.startsWith('6.1')) delta61 += signDev;
+      else if (lin.conta_codigo.startsWith('6.2')) delta62 += signDev;
+      else if (lin.conta_codigo.startsWith('6.3')) delta63 += signDev;
+      else if (lin.conta_codigo.startsWith('6.5')) amortizacoesPeriodo += signDev;
+      else if (lin.conta_codigo.startsWith('6.9')) gastosFinanceiros += signDev;
+      else if (lin.conta_codigo.startsWith('6.')) outrosGastosOperacionais += signDev;
+    });
+  });
+
   const receitasFaturadas = vendas.reduce((a, b) => a + b.valor_base * multV(b), 0);
   const receitasManuais = caixa
     .filter(c => c.tipo === 'Entrada' && c.categoria !== 'Aporte_Capital' && (!c.referencia_origem || !vendaIds.has(c.referencia_origem)))
     .reduce((a, b) => a + b.valor, 0);
-  const vendasLiquidas = Number((receitasFaturadas + receitasManuais).toFixed(2));
+  const vendasLiquidas = Number((receitasFaturadas + receitasManuais + delta7Operacional).toFixed(2));
 
   const custoMercadorias = Number(
-    compras.filter(c => c.categoria === 'Mercadorias' || c.categoria === 'Insumos').reduce((a, b) => a + b.valor_base * multC(b), 0).toFixed(2)
+    (compras.filter(c => c.categoria === 'Mercadorias' || c.categoria === 'Insumos').reduce((a, b) => a + b.valor_base * multC(b), 0) + delta61).toFixed(2)
   );
   const despesasFstCompras = compras
     .filter(c => ['Renda', 'Transporte', 'Servicos', 'Outros'].includes(c.categoria))
@@ -1477,19 +1637,26 @@ export function getDemonstracaoResultados(periodo?: string) {
   const despesasManuaisFst = caixa
     .filter(c => c.tipo === 'Saida' && !['Salarios', 'INSS_IRPS'].includes(c.categoria) && (!c.referencia_origem || !compraIds.has(c.referencia_origem)))
     .reduce((a, b) => a + b.valor, 0);
-  const gastosFst = Number((despesasFstCompras + despesasManuaisFst).toFixed(2));
+  const gastosFst = Number((despesasFstCompras + despesasManuaisFst + delta63).toFixed(2));
 
   const margemBruta = Number((vendasLiquidas - custoMercadorias).toFixed(2));
   const salariosBrutos = folha.salariosBrutosAjustados;
   const inssPatronal = folha.inssEmpresa;
-  const gastosPessoal = Number((salariosBrutos + inssPatronal).toFixed(2));
+  const gastosPessoal = Number((salariosBrutos + inssPatronal + delta62).toFixed(2));
 
-  const resultadoOperacional = Number((margemBruta - gastosFst - gastosPessoal).toFixed(2));
+  amortizacoesPeriodo = Number(amortizacoesPeriodo.toFixed(2));
+  outrosGastosOperacionais = Number(outrosGastosOperacionais.toFixed(2));
+  rendimentosFinanceiros = Number(rendimentosFinanceiros.toFixed(2));
+  gastosFinanceiros = Number(gastosFinanceiros.toFixed(2));
+
+  const resultadoOperacional = Number((margemBruta - gastosFst - gastosPessoal - amortizacoesPeriodo - outrosGastosOperacionais).toFixed(2));
+  const resultadoFinanceiro = Number((rendimentosFinanceiros - gastosFinanceiros).toFixed(2));
+  const resultadoAntesImposto = Number((resultadoOperacional + resultadoFinanceiro).toFixed(2));
   const isIspc = isEmpresaRegimeISPCOrIsento() && `${empresaAtual.regime_fiscal_pme || ''} ${empresaAtual.regime_iva || ''}`.toLowerCase().includes('ispc');
   const impostoRendimentoEstimado = isIspc
     ? Number((Math.max(0, vendasLiquidas) * 0.03).toFixed(2))
-    : resultadoOperacional > 0 ? Number((resultadoOperacional * 0.32).toFixed(2)) : 0;
-  const resultadoLiquido = Number((resultadoOperacional - impostoRendimentoEstimado).toFixed(2));
+    : resultadoAntesImposto > 0 ? Number((resultadoAntesImposto * 0.32).toFixed(2)) : 0;
+  const resultadoLiquido = Number((resultadoAntesImposto - impostoRendimentoEstimado).toFixed(2));
 
   return {
     periodo: periodo || 'Geral',
@@ -1500,13 +1667,19 @@ export function getDemonstracaoResultados(periodo?: string) {
     salariosBrutos,
     inssPatronal,
     gastosPessoal,
+    amortizacoesPeriodo,
+    outrosGastosOperacionais,
     resultadoOperacional,
+    rendimentosFinanceiros,
+    gastosFinanceiros,
+    resultadoFinanceiro,
+    resultadoAntesImposto,
     impostoRendimentoEstimado,
     regimeImpostoLabel: isIspc ? 'ISPC (3% Volume de Negócios)' : 'IRPC Estimado (32%)',
     resultadoLiquido,
     principiosContabilisticos: [
-      { nome: 'Especialização do Exercício (Accrual Basis)', estado: 'Verificado', descricao: 'Proveitos, CMVMC, FST e Gastos com Pessoal reconhecidos no exercício respectivo.' },
-      { nome: 'Concorrência de Custos e Proveitos', estado: 'Verificado', descricao: 'Equipamentos (Classe 3) excluídos da DR como ativo imobilizado; IVA excluído da receita/custo.' }
+      { nome: 'Especialização do Exercício (Accrual Basis)', estado: 'Verificado', descricao: 'Proveitos, CMVMC, FST, Pessoal e Amortizações reconhecidos no exercício respectivo.' },
+      { nome: 'Concorrência de Custos e Proveitos', estado: 'Verificado', descricao: 'Equipamentos (Classe 3) excluídos da DR como ativo imobilizado; amortizações em 6.5; IVA excluído da receita/custo.' }
     ]
   };
 }
@@ -2034,6 +2207,13 @@ export function resetDbTotal() {
   leadsStore.length = 0;
   propostasStore.length = 0;
   contratosComerciaisStore.length = 0;
+  centrosCustoStore.length = 0;
+  lancamentosStore.length = 0;
+  ativosStore.length = 0;
+  extratosBancariosStore.length = 0;
+  obrigacoesFiscaisStore.length = 0;
+  periodosFechadosStore.length = 0;
+  orcamentosStore.length = 0;
   
   // Set empty company data so all fields are blank
   empresaAtual.nome = "";
@@ -2057,6 +2237,12 @@ export function zerarCalculosEResetFinanceiro() {
   baseDadosVales.length = 0;
   leadsStore.length = 0;
   propostasStore.length = 0;
+  lancamentosStore.length = 0;
+  ativosStore.length = 0;
+  extratosBancariosStore.length = 0;
+  obrigacoesFiscaisStore.length = 0;
+  periodosFechadosStore.length = 0;
+  orcamentosStore.length = 0;
 }
 
 export function seedDemoData() {
@@ -2282,6 +2468,713 @@ export function adicionarClienteEmpresa(novo: Omit<ClienteEmpresaRegisto, 'emplo
   baseDadosClientes.push(completo);
   return completo;
 }
+
+// =========================================================================
+// MOTOR DE ESCRITÓRIO DE CONTABILIDADE & GESTÃO EMPRESARIAL (PGC-NIRF)
+// =========================================================================
+
+export function isPeriodoFechado(periodo: string): boolean {
+  if (!periodo || periodo === 'todos') return false;
+  return periodosFechadosStore.some(p => p.periodo === periodo && p.fechado);
+}
+
+export function getPeriodosFecho(): PeriodoFechoItem[] {
+  return periodosFechadosStore;
+}
+
+export function alternarFechoPeriodo(
+  periodo: string,
+  fechado: boolean,
+  fechadoPor?: string,
+  observacoes?: string
+): PeriodoFechoItem {
+  const existing = periodosFechadosStore.find(p => p.periodo === periodo);
+  const record: PeriodoFechoItem = {
+    periodo,
+    fechado,
+    fechado_em: fechado ? new Date().toISOString() : undefined,
+    fechado_por: fechadoPor || 'Contabilista Certificado',
+    observacoes: observacoes || ''
+  };
+  if (existing) {
+    Object.assign(existing, record);
+    return existing;
+  }
+  periodosFechadosStore.unshift(record);
+  return record;
+}
+
+// Centros de Custo
+export function getCentrosCusto(): CentroCustoItem[] {
+  if (centrosCustoStore.length === 0) {
+    centrosCustoStore.push(
+      { id: 'cc_sede', codigo: 'CC-01', nome: 'Sede & Administração Geral', responsavel: 'Direcção Geral', orcamento_mensal: 0, ativo: true },
+      { id: 'cc_com', codigo: 'CC-02', nome: 'Comercial & Vendas', responsavel: 'Direcção Comercial', orcamento_mensal: 0, ativo: true },
+      { id: 'cc_op', codigo: 'CC-03', nome: 'Operações & Projectos', responsavel: 'Gestão Operacional', orcamento_mensal: 0, ativo: true }
+    );
+  }
+  return centrosCustoStore;
+}
+
+export function addCentroCusto(item: Omit<CentroCustoItem, 'id'>): CentroCustoItem {
+  const novo: CentroCustoItem = {
+    ...item,
+    id: `cc_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+    codigo: String(item.codigo || `CC-${String(centrosCustoStore.length + 1).padStart(2, '0')}`).toUpperCase(),
+    orcamento_mensal: Number(item.orcamento_mensal) || 0,
+    ativo: item.ativo !== false
+  };
+  centrosCustoStore.push(novo);
+  return novo;
+}
+
+export function deleteCentroCusto(id: string): boolean {
+  const idx = centrosCustoStore.findIndex(c => c.id === id);
+  if (idx === -1) return false;
+  centrosCustoStore.splice(idx, 1);
+  return true;
+}
+
+// Livro Diário Geral & Lançamentos Manuais / Automáticos
+export function getLancamentosContabeis(periodo?: string): LancamentoContabilItem[] {
+  if (!periodo || periodo === 'todos') return lancamentosStore;
+  return lancamentosStore.filter(l => l.periodo === periodo);
+}
+
+export function addLancamentoContabil(
+  payload: Omit<LancamentoContabilItem, 'id' | 'numero_lancamento' | 'total_debito' | 'total_credito' | 'equilibrado' | 'created_at'>
+): { ok: true; item: LancamentoContabilItem } | { ok: false; erro: string } {
+  const periodoAlvo = payload.periodo || getCurrentPeriod();
+  if (isPeriodoFechado(periodoAlvo)) {
+    return { ok: false, erro: `O período "${periodoAlvo}" encontra-se fechado na contabilidade. Reabra o período para lançar novos assentos.` };
+  }
+
+  const valid = validarLancamentoDiarioPGC(payload.linhas || []);
+  if (!valid.valido) {
+    return { ok: false, erro: valid.erros[0] || 'Lançamento inválido perante o PGC-NIRF.' };
+  }
+
+  const ano = (payload.data || getCurrentDateFormatted()).slice(0, 4) || String(new Date().getFullYear());
+  const seq = lancamentosStore.length + 1;
+  const pgcNameMap = new Map(PLANO_CONTAS_PGC_MOZAMBIQUE.map(c => [c.codigo, c.nome]));
+
+  const linhasNormalizadas = (payload.linhas || []).map((l, idx) => ({
+    id: l.id || `lin_${Date.now()}_${idx}`,
+    conta_codigo: l.conta_codigo,
+    conta_nome: l.conta_nome || pgcNameMap.get(l.conta_codigo) || l.conta_codigo,
+    tipo: l.tipo,
+    valor: Number((Number(l.valor) || 0).toFixed(2)),
+    terceiro_nome: l.terceiro_nome || '',
+    centro_custo: l.centro_custo || payload.centro_custo || ''
+  }));
+
+  const novo: LancamentoContabilItem = {
+    ...payload,
+    id: `lanc_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+    numero_lancamento: `DI-${ano}/${String(seq).padStart(4, '0')}`,
+    periodo: periodoAlvo,
+    linhas: linhasNormalizadas,
+    total_debito: valid.totalDebito,
+    total_credito: valid.totalCredito,
+    equilibrado: true,
+    origem: payload.origem || 'Manual',
+    created_at: new Date().toISOString()
+  };
+
+  lancamentosStore.unshift(novo);
+  return { ok: true, item: novo };
+}
+
+export function deleteLancamentoContabil(id: string): { ok: boolean; erro?: string } {
+  const idx = lancamentosStore.findIndex(l => l.id === id);
+  if (idx === -1) return { ok: false, erro: 'Lançamento não encontrado.' };
+  if (isPeriodoFechado(lancamentosStore[idx].periodo)) {
+    return { ok: false, erro: `O período "${lancamentosStore[idx].periodo}" está fechado e bloqueado para eliminações.` };
+  }
+  lancamentosStore.splice(idx, 1);
+  return { ok: true };
+}
+
+// Razão Geral (Extrato Cronológico de qualquer conta PGC)
+export function getRazaoGeralConta(contaCodigo: string, periodo?: string): {
+  contaCodigo: string;
+  contaNome: string;
+  natureza: string;
+  movimentos: RazaoContaMovimento[];
+  totalDebito: number;
+  totalCredito: number;
+  saldoFinal: number;
+} {
+  const info = PLANO_CONTAS_PGC_MOZAMBIQUE.find(c => c.codigo === contaCodigo);
+  const natureza = info?.natureza || 'Devedora';
+  const raw: Array<Omit<RazaoContaMovimento, 'saldo_acumulado'>> = [];
+
+  const matchesCode = (target: string) => {
+    if (contaCodigo === '1.2' && target === '1.2.1') return true;
+    if (contaCodigo === '6.3' && target.startsWith('6.3')) return true;
+    if (contaCodigo === '6.1.1' && target.startsWith('6.1.1')) return true;
+    if (contaCodigo === '4.4.3.4' && (target === '4.4.3.2' || target === '4.4.3.3' || target === '4.4.3.4')) return true;
+    return target === contaCodigo;
+  };
+
+  const vendas = getVendas(periodo).filter(v => v.estado !== 'Anulado' && v.tipo_documento !== 'PF');
+  const compras = getCompras(periodo).filter(c => c.estado !== 'Cancelado');
+  const caixa = getCaixa(periodo);
+  const vendaIds = new Set(vendas.map(v => v.id));
+  const compraIds = new Set(compras.map(c => c.id));
+
+  const pushMov = (id: string, data: string, documento: string, origem: string, descricao: string, tipo: 'D' | 'C', val: number) => {
+    const v = Number((Number(val) || 0).toFixed(2));
+    if (v <= 0) return;
+    raw.push({
+      id,
+      data: data || getCurrentDateFormatted(),
+      documento,
+      origem,
+      descricao,
+      debito: tipo === 'D' ? v : 0,
+      credito: tipo === 'C' ? v : 0
+    });
+  };
+
+  caixa.forEach(cx => {
+    const contaCx = cx.metodo === 'Caixa' ? '1.1' : '1.2.1';
+    const doc = cx.documento_ref || `CX-${cx.id.slice(-4)}`;
+    if (cx.tipo === 'Entrada') {
+      if (matchesCode(contaCx)) pushMov(`cx_${cx.id}_1`, cx.data, doc, 'Livro de Caixa', cx.descricao, 'D', cx.valor);
+      const contra =
+        cx.referencia_origem && vendaIds.has(cx.referencia_origem)
+          ? '4.1.1'
+          : cx.referencia_origem && compraIds.has(cx.referencia_origem)
+          ? '4.2.1'
+          : cx.categoria === 'Aporte_Capital'
+          ? '5.1'
+          : '7.6';
+      if (matchesCode(contra)) pushMov(`cx_${cx.id}_2`, cx.data, doc, 'Livro de Caixa', cx.descricao, 'C', cx.valor);
+    } else {
+      if (matchesCode(contaCx)) pushMov(`cx_${cx.id}_1`, cx.data, doc, 'Livro de Caixa', cx.descricao, 'C', cx.valor);
+      const contra =
+        cx.referencia_origem && compraIds.has(cx.referencia_origem)
+          ? '4.2.1'
+          : cx.referencia_origem && vendaIds.has(cx.referencia_origem)
+          ? '4.1.1'
+          : cx.categoria === 'Salarios'
+          ? '4.5.2.1'
+          : cx.categoria === 'INSS_IRPS'
+          ? ((cx.descricao || '').toUpperCase().includes('IRPS') ? '4.4.2.1' : '4.4.9.1')
+          : cx.categoria === 'Renda'
+          ? '6.3.2.3.2'
+          : '6.3.2';
+      if (matchesCode(contra)) pushMov(`cx_${cx.id}_2`, cx.data, doc, 'Livro de Caixa', cx.descricao, 'D', cx.valor);
+    }
+  });
+
+  compras.forEach(c => {
+    const isNC = c.tipo_documento === 'NC';
+    const base = Number(c.valor_base) || 0;
+    const iva = Number(c.valor_iva) || 0;
+    const total = Number(c.total_com_iva || (base + iva));
+    const contaDest =
+      c.categoria === 'Mercadorias'
+        ? '6.1.1.2'
+        : c.categoria === 'Insumos'
+        ? '6.1.1.2'
+        : c.categoria === 'Equipamentos' || (c.categoria as string) === 'Equipamento'
+        ? '3.2.2'
+        : c.categoria === 'Renda'
+        ? '6.3.2.3.2'
+        : c.categoria === 'Transporte'
+        ? '6.3.2.1.3'
+        : '6.3.2';
+
+    if (matchesCode(contaDest)) pushMov(`cp_${c.id}_1`, c.data, c.numero_factura, 'Compras', `${c.fornecedor} — ${c.descricao}`, isNC ? 'C' : 'D', base);
+    if (iva > 0 && matchesCode('4.4.3.2')) pushMov(`cp_${c.id}_2`, c.data, c.numero_factura, 'Compras (IVA)', `IVA Dedutível ${c.fornecedor}`, isNC ? 'C' : 'D', iva);
+    if (matchesCode('4.2.1')) pushMov(`cp_${c.id}_3`, c.data, c.numero_factura, 'Compras', `Fornecedor ${c.fornecedor}`, isNC ? 'D' : 'C', total);
+
+    if (c.estado === 'Pago' && !caixa.some(cx => cx.referencia_origem === c.id)) {
+      const meio = c.metodo_pagamento === 'Caixa' ? '1.1' : '1.2.1';
+      if (matchesCode('4.2.1')) pushMov(`cp_${c.id}_4`, c.data, c.numero_factura, 'Liquidação Compra', `Pagamento ${c.fornecedor}`, isNC ? 'C' : 'D', total);
+      if (matchesCode(meio)) pushMov(`cp_${c.id}_5`, c.data, c.numero_factura, 'Liquidação Compra', `Pagamento ${c.fornecedor}`, isNC ? 'D' : 'C', total);
+    }
+  });
+
+  vendas.forEach(v => {
+    const isNC = v.tipo_documento === 'NC';
+    const base = Number(v.valor_base) || 0;
+    const iva = Number(v.valor_iva) || 0;
+    const total = Number(v.total_com_iva || (base + iva));
+    const contaRec = v.categoria === 'Produtos' ? '7.1.1' : v.categoria === 'Outros' ? '7.6' : '7.2';
+
+    if (matchesCode('4.1.1')) pushMov(`vd_${v.id}_1`, v.data, v.numero_factura, 'Facturação', `Cliente ${v.cliente}`, isNC ? 'C' : 'D', total);
+    if (matchesCode(contaRec)) pushMov(`vd_${v.id}_2`, v.data, v.numero_factura, 'Facturação', `${v.cliente} — ${v.descricao}`, isNC ? 'D' : 'C', base);
+    if (iva > 0 && matchesCode('4.4.3.3')) pushMov(`vd_${v.id}_3`, v.data, v.numero_factura, 'Facturação (IVA)', `IVA Liquidado ${v.cliente}`, isNC ? 'D' : 'C', iva);
+
+    if (v.estado === 'Cobrado' && !caixa.some(cx => cx.referencia_origem === v.id)) {
+      const meio = v.metodo_recebimento === 'Caixa' ? '1.1' : '1.2.1';
+      if (matchesCode(meio)) pushMov(`vd_${v.id}_4`, v.data, v.numero_factura, 'Cobrança Venda', `Recebimento ${v.cliente}`, isNC ? 'C' : 'D', total);
+      if (matchesCode('4.1.1')) pushMov(`vd_${v.id}_5`, v.data, v.numero_factura, 'Cobrança Venda', `Recebimento ${v.cliente}`, isNC ? 'D' : 'C', total);
+    }
+  });
+
+  const folha = summarizeFolhaReal(employees);
+  const dtNow = getCurrentDateFormatted();
+  if (folha.salariosBrutosAjustados > 0) {
+    if (matchesCode('6.2.2')) pushMov('folha_622', dtNow, `FOLHA-${periodo || 'MES'}`, 'Folha Salarial', 'Remunerações Ilíquidas do Período', 'D', folha.salariosBrutosAjustados);
+    if (matchesCode('6.2.3')) pushMov('folha_623', dtNow, `FOLHA-${periodo || 'MES'}`, 'Folha Salarial', 'Encargos Patronais INSS (4%)', 'D', folha.inssEmpresa);
+    if (matchesCode('4.4.2.1')) pushMov('folha_4421', dtNow, `FOLHA-${periodo || 'MES'}`, 'Folha Salarial', 'IRPS Retido na Fonte (M/19)', 'C', folha.irpsRetido);
+    if (matchesCode('4.4.9.1')) pushMov('folha_4491', dtNow, `FOLHA-${periodo || 'MES'}`, 'Folha Salarial', 'INSS Global a Pagar (7%)', 'C', Number((folha.inssTrabalhador + folha.inssEmpresa).toFixed(2)));
+    if (matchesCode('4.5.2.1')) pushMov('folha_4521', dtNow, `FOLHA-${periodo || 'MES'}`, 'Folha Salarial', 'Salários Líquidos a Pagar', 'C', folha.salariosLiquidos);
+  }
+
+  getLancamentosContabeis(periodo).forEach(lanc => {
+    (lanc.linhas || []).forEach(lin => {
+      if (matchesCode(lin.conta_codigo)) {
+        pushMov(
+          `di_${lanc.id}_${lin.id}`,
+          lanc.data,
+          lanc.numero_lancamento,
+          `Diário (${lanc.diario})`,
+          `${lanc.descricao}${lin.terceiro_nome ? ` · ${lin.terceiro_nome}` : ''}`,
+          lin.tipo === 'DEBITO' ? 'D' : 'C',
+          lin.valor
+        );
+      }
+    });
+  });
+
+  raw.sort((a, b) => a.data.localeCompare(b.data));
+  let saldo = 0;
+  let totalDebito = 0;
+  let totalCredito = 0;
+
+  const movimentos: RazaoContaMovimento[] = raw.map(m => {
+    totalDebito = Number((totalDebito + m.debito).toFixed(2));
+    totalCredito = Number((totalCredito + m.credito).toFixed(2));
+    if (natureza === 'Credora') {
+      saldo = Number((saldo + m.credito - m.debito).toFixed(2));
+    } else {
+      saldo = Number((saldo + m.debito - m.credito).toFixed(2));
+    }
+    return { ...m, saldo_acumulado: saldo };
+  });
+
+  return {
+    contaCodigo,
+    contaNome: info?.nome || `Conta ${contaCodigo}`,
+    natureza,
+    movimentos,
+    totalDebito,
+    totalCredito,
+    saldoFinal: saldo
+  };
+}
+
+// Imobilizado & Amortizações (Decreto nº 28/2014 Moçambique)
+export function getAtivosImobilizados(): AtivoImobilizadoItem[] {
+  return ativosStore;
+}
+
+export function addAtivoImobilizado(
+  item: Omit<AtivoImobilizadoItem, 'id' | 'codigo' | 'estado'>
+): AtivoImobilizadoItem {
+  const seq = ativosStore.length + 1;
+  const valAq = Number((Number(item.valor_aquisicao) || 0).toFixed(2));
+  const valRes = Number((Number(item.valor_residual) || 0).toFixed(2));
+  const amortAc = Number((Number(item.amortizacao_acumulada) || 0).toFixed(2));
+  const depreciavel = Math.max(0, valAq - valRes);
+  const estado: AtivoImobilizadoItem['estado'] = amortAc >= depreciavel && depreciavel > 0 ? 'Totalmente_Amortizado' : 'Ativo';
+
+  const novo: AtivoImobilizadoItem = {
+    ...item,
+    id: `imob_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+    codigo: `IMOB-${String(seq).padStart(3, '0')}`,
+    valor_aquisicao: valAq,
+    valor_residual: valRes,
+    taxa_amortizacao_anual: Number(item.taxa_amortizacao_anual) || 20,
+    amortizacao_acumulada: amortAc,
+    estado
+  };
+  ativosStore.unshift(novo);
+  return novo;
+}
+
+export function deleteAtivoImobilizado(id: string): boolean {
+  const idx = ativosStore.findIndex(a => a.id === id);
+  if (idx === -1) return false;
+  ativosStore.splice(idx, 1);
+  return true;
+}
+
+export function contabilizarAmortizacoesPeriodo(periodo: string): {
+  ok: boolean;
+  erro?: string;
+  ativosProcessados: number;
+  valorTotalAmortizado: number;
+  lancamento?: LancamentoContabilItem;
+} {
+  if (isPeriodoFechado(periodo)) {
+    return { ok: false, erro: `O período "${periodo}" está fechado.`, ativosProcessados: 0, valorTotalAmortizado: 0 };
+  }
+
+  let totalMes = 0;
+  let count = 0;
+
+  ativosStore.forEach(ativo => {
+    if (ativo.estado !== 'Ativo') return;
+    if (ativo.ultimo_periodo_amortizado === periodo) return;
+
+    const baseAmortizavel = Math.max(0, Number((ativo.valor_aquisicao - ativo.valor_residual).toFixed(2)));
+    const saldoPorAmortizar = Math.max(0, Number((baseAmortizavel - ativo.amortizacao_acumulada).toFixed(2)));
+    if (saldoPorAmortizar <= 0) {
+      ativo.estado = 'Totalmente_Amortizado';
+      return;
+    }
+
+    const quotaMensalTeorica = Number(((baseAmortizavel * (ativo.taxa_amortizacao_anual / 100)) / 12).toFixed(2));
+    const quota = Math.min(saldoPorAmortizar, quotaMensalTeorica);
+    if (quota <= 0) return;
+
+    ativo.amortizacao_acumulada = Number((ativo.amortizacao_acumulada + quota).toFixed(2));
+    ativo.ultimo_periodo_amortizado = periodo;
+    if (ativo.amortizacao_acumulada >= baseAmortizavel) {
+      ativo.estado = 'Totalmente_Amortizado';
+    }
+    totalMes = Number((totalMes + quota).toFixed(2));
+    count += 1;
+  });
+
+  if (count === 0 || totalMes <= 0) {
+    return {
+      ok: false,
+      erro: `Não existem ativos pendentes de amortização para ${periodo}.`,
+      ativosProcessados: 0,
+      valorTotalAmortizado: 0
+    };
+  }
+
+  const res = addLancamentoContabil({
+    data: getCurrentDateFormatted(),
+    periodo,
+    diario: 'Amortizacoes',
+    documento_ref: `AMORT-${periodo.replace(/\s+/g, '-').toUpperCase()}`,
+    descricao: `Amortizações mensais do imobilizado (${count} bens · Decreto nº 28/2014)`,
+    origem: 'Automatico_Amortizacao',
+    linhas: [
+      {
+        id: `amort_d_${Date.now()}`,
+        conta_codigo: '6.5',
+        conta_nome: 'AMORTIZAÇÕES DO PERÍODO',
+        tipo: 'DEBITO',
+        valor: totalMes
+      },
+      {
+        id: `amort_c_${Date.now()}`,
+        conta_codigo: '3.8',
+        conta_nome: 'AMORTIZAÇÕES ACUMULADAS',
+        tipo: 'CREDITO',
+        valor: totalMes
+      }
+    ]
+  });
+
+  if (!res.ok) {
+    return {
+      ok: false,
+      erro: 'erro' in res ? res.erro : 'Não foi possível lançar as amortizações.',
+      ativosProcessados: 0,
+      valorTotalAmortizado: 0
+    };
+  }
+
+  return {
+    ok: true,
+    ativosProcessados: count,
+    valorTotalAmortizado: totalMes,
+    lancamento: res.item
+  };
+}
+
+// Reconciliação Bancária
+export function getExtratosBancarios(periodo?: string): MovimentoExtratoBancario[] {
+  if (!periodo || periodo === 'todos') return extratosBancariosStore;
+  return extratosBancariosStore.filter(e => e.periodo === periodo);
+}
+
+export function addMovimentoExtratoBancario(
+  item: Omit<MovimentoExtratoBancario, 'id' | 'estado_reconciliacao'>
+): MovimentoExtratoBancario {
+  const novo: MovimentoExtratoBancario = {
+    ...item,
+    id: `ext_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+    valor: Number((Number(item.valor) || 0).toFixed(2)),
+    periodo: item.periodo || getCurrentPeriod(),
+    estado_reconciliacao: 'Pendente'
+  };
+  extratosBancariosStore.unshift(novo);
+  return novo;
+}
+
+export function conciliarMovimentoBancario(
+  id: string,
+  opts?: { caixaId?: string; gerarLancamentoCaixa?: boolean }
+): MovimentoExtratoBancario | null {
+  const item = extratosBancariosStore.find(e => e.id === id);
+  if (!item) return null;
+
+  if (opts?.caixaId) {
+    item.caixa_id_vinculado = opts.caixaId;
+    item.estado_reconciliacao = 'Conciliado';
+    return item;
+  }
+
+  if (opts?.gerarLancamentoCaixa) {
+    const cx = addCaixaItem({
+      data: item.data || getCurrentDateFormatted(),
+      tipo: item.tipo === 'Credito' ? 'Entrada' : 'Saida',
+      categoria: 'Outros',
+      entidade: item.conta_bancaria,
+      documento_ref: item.referencia_bancaria,
+      descricao: `[Reconciliação ${item.conta_bancaria}] ${item.descricao_extrato}`,
+      valor: item.valor,
+      metodo: 'Transferencia_Bancaria',
+      periodo: item.periodo || getCurrentPeriod()
+    });
+    item.caixa_id_vinculado = cx.id;
+    item.estado_reconciliacao = 'Conciliado';
+    return item;
+  }
+
+  item.estado_reconciliacao = item.estado_reconciliacao === 'Conciliado' ? 'Pendente' : 'Conciliado';
+  return item;
+}
+
+export function deleteMovimentoExtratoBancario(id: string): boolean {
+  const idx = extratosBancariosStore.findIndex(e => e.id === id);
+  if (idx === -1) return false;
+  extratosBancariosStore.splice(idx, 1);
+  return true;
+}
+
+// Dossier Fiscal & Obrigações do Escritório (AT / INSS / PGC)
+export function getObrigacoesFiscais(periodo: string): ObrigacaoFiscalItem[] {
+  const targetPeriodo = !periodo || periodo === 'todos' ? getCurrentPeriod() : periodo;
+  const iva = getApuramentoIVA(targetPeriodo);
+  const ispc = getApuramentoISPC(targetPeriodo);
+  const folha = summarizeFolhaReal(employees);
+  const dr = getDemonstracaoResultados(targetPeriodo);
+  const isIspc = isEmpresaRegimeISPCOrIsento() && `${empresaAtual.regime_fiscal_pme || ''} ${empresaAtual.regime_iva || ''}`.toLowerCase().includes('ispc');
+
+  const defaults: Array<Omit<ObrigacaoFiscalItem, 'id' | 'estado'>> = [
+    {
+      periodo: targetPeriodo,
+      codigo_obrigacao: 'INSS_SISSMO',
+      titulo: 'Declaração SISSMO & Pagamento INSS (3% + 4%)',
+      entidade: 'INSS Moçambique',
+      data_limite: 'Dia 10 do mês seguinte',
+      valor_apurado: Number((folha.inssTrabalhador + folha.inssEmpresa).toFixed(2))
+    },
+    {
+      periodo: targetPeriodo,
+      codigo_obrigacao: 'IRPS_M19',
+      titulo: 'Guia Modelo 19 — Retenção na Fonte de IRPS',
+      entidade: 'AT Moçambique',
+      data_limite: 'Dia 20 do mês seguinte',
+      valor_apurado: folha.irpsRetido
+    },
+    isIspc
+      ? {
+          periodo: targetPeriodo,
+          codigo_obrigacao: 'ISPC_M30',
+          titulo: 'Declaração Modelo 30 — ISPC (3% Volume de Negócios)',
+          entidade: 'AT Moçambique',
+          data_limite: 'Último dia do mês seguinte ao trimestre',
+          valor_apurado: ispc.impostoISPC
+        }
+      : {
+          periodo: targetPeriodo,
+          codigo_obrigacao: 'IVA_MODELO_A',
+          titulo: 'Declaração Periódica do IVA — Modelo A (16%)',
+          entidade: 'AT Moçambique',
+          data_limite: 'Último dia do mês seguinte',
+          valor_apurado: Math.max(0, iva.saldoIVA)
+        },
+    {
+      periodo: targetPeriodo,
+      codigo_obrigacao: 'IRPC_M20',
+      titulo: 'Provisão / Pagamento por Conta de IRPC (32%)',
+      entidade: 'AT Moçambique',
+      data_limite: 'Maio / Julho / Setembro / Novembro',
+      valor_apurado: isIspc ? 0 : dr.impostoRendimentoEstimado
+    },
+    {
+      periodo: targetPeriodo,
+      codigo_obrigacao: 'FECHO_PGC',
+      titulo: 'Conferência Balancete, Reconciliação Bancária & Fecho Mensal PGC',
+      entidade: 'Interno PGC',
+      data_limite: 'Dia 25 do mês seguinte',
+      valor_apurado: 0
+    }
+  ];
+
+  defaults.forEach(def => {
+    const existing = obrigacoesFiscaisStore.find(
+      o => o.periodo === targetPeriodo && o.codigo_obrigacao === def.codigo_obrigacao
+    );
+    if (existing) {
+      existing.valor_apurado = def.valor_apurado;
+      existing.titulo = def.titulo;
+    } else {
+      obrigacoesFiscaisStore.push({
+        id: `obg_${def.codigo_obrigacao}_${targetPeriodo.replace(/\s+/g, '_')}`,
+        ...def,
+        estado: isPeriodoFechado(targetPeriodo) && def.codigo_obrigacao === 'FECHO_PGC' ? 'Submetida' : 'Pendente'
+      });
+    }
+  });
+
+  return obrigacoesFiscaisStore.filter(o => o.periodo === targetPeriodo);
+}
+
+export function atualizarObrigacaoFiscal(
+  id: string,
+  patch: Partial<Pick<ObrigacaoFiscalItem, 'estado' | 'referencia_guia' | 'data_entrega' | 'notas'>>
+): ObrigacaoFiscalItem | null {
+  const existing = obrigacoesFiscaisStore.find(o => o.id === id);
+  if (!existing) return null;
+  Object.assign(existing, patch);
+  return existing;
+}
+
+// Orçamentação Empresarial (Orçado vs Realizado)
+export function salvarOrcamentoLinha(
+  item: Omit<OrcamentoLinhaItem, 'id'>
+): OrcamentoLinhaItem {
+  const existing = orcamentosStore.find(
+    o => o.periodo === item.periodo && o.rubrica === item.rubrica
+  );
+  if (existing) {
+    existing.valor_orcado = Number((Number(item.valor_orcado) || 0).toFixed(2));
+    existing.centro_custo = item.centro_custo;
+    return existing;
+  }
+  const novo: OrcamentoLinhaItem = {
+    ...item,
+    id: `orc_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+    valor_orcado: Number((Number(item.valor_orcado) || 0).toFixed(2))
+  };
+  orcamentosStore.push(novo);
+  return novo;
+}
+
+export function deleteOrcamentoLinha(id: string): boolean {
+  const idx = orcamentosStore.findIndex(o => o.id === id);
+  if (idx === -1) return false;
+  orcamentosStore.splice(idx, 1);
+  return true;
+}
+
+export function getOrcamentoComparativo(periodo: string) {
+  const targetPeriodo = !periodo || periodo === 'todos' ? getCurrentPeriod() : periodo;
+  const dr = getDemonstracaoResultados(periodo);
+  const vendas = getVendas(periodo).filter(v => v.estado !== 'Anulado' && v.tipo_documento !== 'PF');
+  const multV = (v: VendaItem) => (v.tipo_documento === 'NC' ? -1 : 1);
+  const vendasMercadoriasReal = Number(
+    vendas.filter(v => v.categoria === 'Produtos').reduce((s, v) => s + v.valor_base * multV(v), 0).toFixed(2)
+  );
+  const servicosReal = Number((dr.vendasLiquidas - vendasMercadoriasReal).toFixed(2));
+  const investReal = Number(
+    getCompras(periodo)
+      .filter(c => c.estado !== 'Cancelado' && (c.categoria === 'Equipamentos' || (c.categoria as string) === 'Equipamento'))
+      .reduce((s, c) => s + c.valor_base * (c.tipo_documento === 'NC' ? -1 : 1), 0)
+      .toFixed(2)
+  );
+
+  const rubricasBase: Array<{
+    rubrica: OrcamentoLinhaItem['rubrica'];
+    rotulo: string;
+    tipo: OrcamentoLinhaItem['tipo'];
+    realizado: number;
+  }> = [
+    { rubrica: 'Vendas_Mercadorias', rotulo: 'Vendas de Mercadorias (7.1)', tipo: 'Rendimento', realizado: vendasMercadoriasReal },
+    { rubrica: 'Prestacao_Servicos', rotulo: 'Prestação de Serviços & Outros (7.2/7.6)', tipo: 'Rendimento', realizado: servicosReal },
+    { rubrica: 'CMVMC', rotulo: 'Custo Mercadorias & Insumos (6.1)', tipo: 'Gasto', realizado: dr.custoMercadorias },
+    { rubrica: 'FST', rotulo: 'Fornecimentos e Serviços de Terceiros (6.3)', tipo: 'Gasto', realizado: dr.gastosFst },
+    { rubrica: 'Gastos_Pessoal', rotulo: 'Gastos com Pessoal e INSS (6.2)', tipo: 'Gasto', realizado: dr.gastosPessoal },
+    { rubrica: 'Amortizacoes', rotulo: 'Amortizações do Exercício (6.5)', tipo: 'Gasto', realizado: dr.amortizacoesPeriodo },
+    { rubrica: 'Investimentos', rotulo: 'Aquisição de Ativos Imobilizados (Classe 3)', tipo: 'Investimento', realizado: investReal }
+  ];
+
+  const linhas = rubricasBase.map(rb => {
+    const orc = orcamentosStore.find(o => o.periodo === targetPeriodo && o.rubrica === rb.rubrica);
+    const orcado = orc?.valor_orcado || 0;
+    const desvioValor = Number((rb.realizado - orcado).toFixed(2));
+    const desvioPct = orcado > 0 ? Number(((desvioValor / orcado) * 100).toFixed(1)) : 0;
+    const favoravel = rb.tipo === 'Rendimento' ? desvioValor >= 0 : desvioValor <= 0;
+    return {
+      id: orc?.id || `auto_${rb.rubrica}`,
+      periodo: targetPeriodo,
+      rubrica: rb.rubrica,
+      rotulo: rb.rotulo,
+      tipo: rb.tipo,
+      valor_orcado: orcado,
+      valor_realizado: rb.realizado,
+      desvio_valor: desvioValor,
+      desvio_percentual: desvioPct,
+      favoravel
+    };
+  });
+
+  return { periodo: targetPeriodo, linhas };
+}
+
+// Indicadores de Gestão Empresarial & Rácios Económico-Financeiros
+export function getIndicadoresGestao(periodo: string): IndicadoresGestao {
+  const balanco = getBalancoPatrimonial(periodo);
+  const dr = getDemonstracaoResultados(periodo);
+
+  const ac = balanco.activo.corrente.subtotal;
+  const pc = balanco.passivo.corrente.subtotal;
+  const totalAtivo = balanco.activo.totalActivo;
+  const cp = balanco.capitalProprio.totalCapitalProprio;
+  const vendasTotaisPeriodo = getVendas(periodo)
+    .filter(v => v.estado !== 'Anulado' && v.tipo_documento !== 'PF')
+    .reduce((s, v) => s + v.total_com_iva * (v.tipo_documento === 'NC' ? -1 : 1), 0);
+  const comprasTotaisPeriodo = getCompras(periodo)
+    .filter(c => c.estado !== 'Cancelado')
+    .reduce((s, c) => s + c.total_com_iva * (c.tipo_documento === 'NC' ? -1 : 1), 0);
+
+  const liquidezGeral = pc > 0 ? Number((ac / pc).toFixed(2)) : (ac > 0 ? 9.99 : 0);
+  const liquidezReduzida = pc > 0 ? Number(((balanco.activo.corrente.disponibilidades + balanco.activo.corrente.clientes) / pc).toFixed(2)) : (ac > 0 ? 9.99 : 0);
+
+  const margemBrutaPct = dr.vendasLiquidas > 0 ? Number(((dr.margemBruta / dr.vendasLiquidas) * 100).toFixed(1)) : 0;
+  const margemOperacionalPct = dr.vendasLiquidas > 0 ? Number(((dr.resultadoOperacional / dr.vendasLiquidas) * 100).toFixed(1)) : 0;
+  const margemLiquidaPct = dr.vendasLiquidas > 0 ? Number(((dr.resultadoLiquido / dr.vendasLiquidas) * 100).toFixed(1)) : 0;
+
+  const autonomiaFinanceiraPct = totalAtivo > 0 ? Number(((cp / totalAtivo) * 100).toFixed(1)) : 0;
+  const endividamentoPct = totalAtivo > 0 ? Number(((balanco.passivo.totalPassivo / totalAtivo) * 100).toFixed(1)) : 0;
+
+  const gastosFixos = dr.gastosFst + dr.gastosPessoal + dr.amortizacoesPeriodo + dr.outrosGastosOperacionais;
+  const racioMargemContrib = dr.vendasLiquidas > 0 ? dr.margemBruta / dr.vendasLiquidas : 0;
+  const pontoCriticoVendas = racioMargemContrib > 0 ? Number((gastosFixos / racioMargemContrib).toFixed(2)) : 0;
+
+  const pmr = vendasTotaisPeriodo > 0 ? Number(((balanco.activo.corrente.clientes / vendasTotaisPeriodo) * 30).toFixed(0)) : 0;
+  const pmp = comprasTotaisPeriodo > 0 ? Number(((balanco.passivo.corrente.fornecedores / comprasTotaisPeriodo) * 30).toFixed(0)) : 0;
+
+  return {
+    periodo: periodo || 'Geral',
+    liquidezGeral,
+    liquidezReduzida,
+    margemBrutaPct,
+    margemOperacionalPct,
+    margemLiquidaPct,
+    autonomiaFinanceiraPct,
+    endividamentoPct,
+    pontoCriticoVendas,
+    prazoMedioRecebimentoDias: pmr,
+    prazoMedioPagamentoDias: pmp
+  };
+}
+
 
 
 

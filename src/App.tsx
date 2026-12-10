@@ -67,6 +67,7 @@ import { CRMVendas } from './components/CRMVendas';
 import OnboardingWizard from './components/OnboardingWizard';
 import { LeftModuleNav } from './components/LeftModuleNav';
 import { ClickPayBrain } from './components/ClickPayBrain';
+import { AccountingOfficeHub, AccountingSubTab } from './components/AccountingOfficeHub';
 import AccessCredentialManagement from './components/AccessCredentialManagement';
 import SupportTicketModal, {
   buildSupportMailtoUrl,
@@ -82,6 +83,7 @@ import {
   calcularFolhaSalario, 
   getEmpFaltasInjustificadas,
   syncFinancialStores,
+  syncAccountingStores,
   baseDadosClientes, 
   selecionarClienteEmpresa,
   resetDbTotal,
@@ -202,8 +204,9 @@ function PaymentsLockedOverlay({ onGoToInvoicing }: { onGoToInvoicing: () => voi
 export default function App() {
   const { showSuccess, showError, showInfo } = useToast();
   const confirmAction = useConfirm();
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'crm' | 'employees' | 'simulator' | 'sissmo' | 'settings' | 'fintech' | 'contracts' | 'alerts' | 'clients' | 'financial' | 'brain' | 'credentials'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'crm' | 'employees' | 'simulator' | 'sissmo' | 'settings' | 'fintech' | 'contracts' | 'alerts' | 'clients' | 'financial' | 'accounting' | 'brain' | 'credentials'>('dashboard');
   const [financialSubTab, setFinancialSubTab] = useState<'caixa' | 'compras' | 'vendas' | 'iva' | 'cadastros' | 'relatorios' | 'conformidade' | 'plano_contas'>('conformidade');
+  const [accountingSubTab, setAccountingSubTab] = useState<AccountingSubTab>('diario');
   const [financialRevision, setFinancialRevision] = useState<number>(0);
   const [mobileNavOpen, setMobileNavOpen] = useState<boolean>(false);
   const [supportModalOpen, setSupportModalOpen] = useState<boolean>(false);
@@ -566,7 +569,7 @@ export default function App() {
         if (freshTok) setMemoryFirebaseToken(freshTok);
       }
       const authHeaders = getAuthHeaders();
-      const [empRes, configRes, summaryRes, logsRes, vendRes, compRes, cxRes, terRes, artRes] = await Promise.all([
+      const [empRes, configRes, summaryRes, logsRes, vendRes, compRes, cxRes, terRes, artRes, diarioRes, ativosRes, fechoRes, ccRes] = await Promise.all([
         fetch('/api/employees', { headers: authHeaders }).catch(() => null),
         fetch('/api/config', { headers: authHeaders }).catch(() => null),
         fetch(`/api/dashboard/resumo-financeiro?periodo=${encodeURIComponent(selectedPeriod)}`, { headers: authHeaders }).catch(() => null),
@@ -575,7 +578,11 @@ export default function App() {
         fetch('/api/compras?periodo=todos', { headers: authHeaders }).catch(() => null),
         fetch('/api/caixa?periodo=todos', { headers: authHeaders }).catch(() => null),
         fetch('/api/terceiros', { headers: authHeaders }).catch(() => null),
-        fetch('/api/artigos', { headers: authHeaders }).catch(() => null)
+        fetch('/api/artigos', { headers: authHeaders }).catch(() => null),
+        fetch('/api/contabilidade/diario?periodo=todos', { headers: authHeaders }).catch(() => null),
+        fetch('/api/contabilidade/ativos', { headers: authHeaders }).catch(() => null),
+        fetch('/api/contabilidade/fecho-periodo', { headers: authHeaders }).catch(() => null),
+        fetch('/api/contabilidade/centros-custo', { headers: authHeaders }).catch(() => null)
       ]);
 
       const currentTok = getAuthToken();
@@ -600,6 +607,16 @@ export default function App() {
         if (isJson(terRes)) syncPayload.terceiros = await terRes!.json();
         if (isJson(artRes)) syncPayload.artigos = await artRes!.json();
         syncFinancialStores(syncPayload);
+
+        const accPayload: any = {};
+        if (isJson(diarioRes)) accPayload.lancamentos = await diarioRes!.json();
+        if (isJson(ativosRes)) accPayload.ativos = await ativosRes!.json();
+        if (isJson(fechoRes)) accPayload.periodosFechados = await fechoRes!.json();
+        if (isJson(ccRes)) accPayload.centrosCusto = await ccRes!.json();
+        if (Object.keys(accPayload).length > 0) {
+          syncAccountingStores(accPayload);
+        }
+
         setFinancialRevision(v => v + 1);
 
         setEmployees(employeesData);
@@ -631,12 +648,15 @@ export default function App() {
   const refreshFinancialSnapshot = async () => {
     try {
       const authHeaders = getAuthHeaders();
-      const [vendRes, compRes, cxRes, terRes, artRes] = await Promise.all([
+      const [vendRes, compRes, cxRes, terRes, artRes, diarioRes, ativosRes, fechoRes] = await Promise.all([
         fetch('/api/vendas?periodo=todos', { headers: authHeaders }).catch(() => null),
         fetch('/api/compras?periodo=todos', { headers: authHeaders }).catch(() => null),
         fetch('/api/caixa?periodo=todos', { headers: authHeaders }).catch(() => null),
         fetch('/api/terceiros', { headers: authHeaders }).catch(() => null),
-        fetch('/api/artigos', { headers: authHeaders }).catch(() => null)
+        fetch('/api/artigos', { headers: authHeaders }).catch(() => null),
+        fetch('/api/contabilidade/diario?periodo=todos', { headers: authHeaders }).catch(() => null),
+        fetch('/api/contabilidade/ativos', { headers: authHeaders }).catch(() => null),
+        fetch('/api/contabilidade/fecho-periodo', { headers: authHeaders }).catch(() => null)
       ]);
       const isJson = (res: Response | null) => res && res.ok && (res.headers.get('content-type') || '').includes('application/json');
       const syncPayload: any = {};
@@ -647,6 +667,14 @@ export default function App() {
       if (isJson(artRes)) syncPayload.artigos = await artRes!.json();
       if (Object.keys(syncPayload).length > 0) {
         syncFinancialStores(syncPayload);
+      }
+
+      const accPayload: any = {};
+      if (isJson(diarioRes)) accPayload.lancamentos = await diarioRes!.json();
+      if (isJson(ativosRes)) accPayload.ativos = await ativosRes!.json();
+      if (isJson(fechoRes)) accPayload.periodosFechados = await fechoRes!.json();
+      if (Object.keys(accPayload).length > 0) {
+        syncAccountingStores(accPayload);
       }
     } catch {
       // mantém dados locais sincronizados
@@ -1264,6 +1292,7 @@ export default function App() {
         <LeftModuleNav
           activeTab={activeTab}
           financialSubTab={financialSubTab}
+          accountingSubTab={accountingSubTab}
           userRole={userRole}
           company={company}
           availableCompanies={availableCompanies}
@@ -1271,7 +1300,11 @@ export default function App() {
           selectedPeriod={selectedPeriod}
           onSelectTab={(tab, subTab) => {
             setActiveTab(tab as any);
-            if (subTab) setFinancialSubTab(subTab as any);
+            if (tab === 'accounting' && subTab) {
+              setAccountingSubTab(subTab as AccountingSubTab);
+            } else if (subTab) {
+              setFinancialSubTab(subTab as any);
+            }
           }}
           isOpenMobile={mobileNavOpen}
           onCloseMobile={() => setMobileNavOpen(false)}
@@ -1320,6 +1353,8 @@ export default function App() {
                     : financialSubTab === 'plano_contas'
                     ? 'Plano de Contas (PGC)'
                     : 'Guia & Conformidade AT'
+                  : activeTab === 'accounting'
+                  ? 'Escritório Contabilístico & Gestão Empresarial'
                   : activeTab === 'alerts'
                   ? 'Alertas Fiscais & Legislação'
                   : activeTab === 'settings'
@@ -1588,6 +1623,22 @@ export default function App() {
                         company={company}
                         selectedPeriod={selectedPeriod}
                         initialSubTab={financialSubTab}
+                        onFinancialChange={refreshFinancialSnapshot}
+                      />
+                    )
+                  )}
+                  {activeTab === 'accounting' && (
+                    company.subscription_plan === 'Bronze' ? (
+                      <LockedFeatureOverlay 
+                        featureName="Escritório Contabilístico & Controlo de Gestão" 
+                        requiredPlan="Profissional (Silver)" 
+                        description="O Escritório Contabilístico completo inclui Diário Geral (Partidas Dobradas), Razão Geral por conta PGC, Gestão de Imobilizado e Amortizações (Decreto nº 28/2014), Reconciliação Bancária, Dossier Fiscal AT/INSS com Fecho de Períodos, Orçamentação Empresarial e Rácios de Gestão."
+                      />
+                    ) : (
+                      <AccountingOfficeHub
+                        company={company}
+                        selectedPeriod={selectedPeriod}
+                        initialSubTab={accountingSubTab}
                         onFinancialChange={refreshFinancialSnapshot}
                       />
                     )

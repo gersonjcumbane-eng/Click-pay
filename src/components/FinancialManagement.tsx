@@ -81,7 +81,8 @@ import {
   getFluxoCaixa,
   getBalancoPatrimonial,
   getDemonstracaoResultados,
-  getResumoFolhaPGC
+  getResumoFolhaPGC,
+  lancamentosStore
 } from '../db_tax';
 import A4DocumentModal, { DocumentItem } from './A4DocumentModal';
 import { getAuthHeaders, PAYMENTS_MODULE_LOCKED, PAYMENTS_LOCKED_MESSAGE } from '../lib/authSession';
@@ -2898,10 +2899,31 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                           <span className="font-mono font-bold">-{(reportData.gastosPessoal || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT</span>
                         </div>
 
+                        {(reportData.amortizacoesPeriodo || 0) > 0 && (
+                          <div className="flex justify-between items-center py-2 border-b border-slate-200 text-rose-700">
+                            <span className="font-semibold">(-) Amortizações e Depreciações do Período (Conta 6.5)</span>
+                            <span className="font-mono font-bold">-{(reportData.amortizacoesPeriodo || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT</span>
+                          </div>
+                        )}
+
+                        {(reportData.outrosGastosOperacionais || 0) > 0 && (
+                          <div className="flex justify-between items-center py-2 border-b border-slate-200 text-rose-700">
+                            <span className="font-semibold">(-) Outros Gastos Operacionais (Conta 6.8)</span>
+                            <span className="font-mono font-bold">-{(reportData.outrosGastosOperacionais || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT</span>
+                          </div>
+                        )}
+
                         <div className="flex justify-between items-center py-2 bg-indigo-100/60 p-3 rounded-xl text-indigo-950 font-black">
                           <span className="uppercase">(=) RESULTADO OPERACIONAL (EBIT)</span>
                           <span className="font-mono text-base">{(reportData.resultadoOperacional || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT</span>
                         </div>
+
+                        {(reportData.resultadoFinanceiro || 0) !== 0 && (
+                          <div className="flex justify-between items-center py-2 border-b border-slate-200 text-slate-700">
+                            <span className="font-semibold">(+/-) Resultado Financeiro (Conta 8.2: 7.8 − 6.9)</span>
+                            <span className="font-mono font-bold">{(reportData.resultadoFinanceiro || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT</span>
+                          </div>
+                        )}
 
                         <div className="flex justify-between items-center py-2 border-b border-slate-200 text-amber-800">
                           <span className="font-semibold">(-) Imposto sobre o Rendimento ({reportData.regimeImpostoLabel || 'IRPC Estimado 32%'})</span>
@@ -3037,7 +3059,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                   caixa,
                   employees,
                   resumoFolha,
-                  { isRegimeIspc }
+                  { isRegimeIspc, lancamentos: lancamentosStore }
                 );
                 const resumoEquilibrio = getResumoEquilibrioPGC(contasComSaldos);
 

@@ -2375,11 +2375,35 @@ export function criarRelatorioAgrupadoERPPDF(
         doc.text(`-${Number(dados.gastosPessoal || 0).toFixed(2)}`, 440, yLinha + 4, { align: 'right', width: 100 });
         yLinha += 18;
 
+        if (Number(dados.amortizacoesPeriodo || 0) > 0) {
+          doc.rect(40, yLinha, 515, 18).fill('#f8fafc');
+          doc.fontSize(8).font('Helvetica').fillColor('#334155');
+          doc.text('(-) Amortizações e Depreciações do Período (Conta 6.5)', 50, yLinha + 4);
+          doc.text(`-${Number(dados.amortizacoesPeriodo || 0).toFixed(2)}`, 440, yLinha + 4, { align: 'right', width: 100 });
+          yLinha += 18;
+        }
+
+        if (Number(dados.outrosGastosOperacionais || 0) > 0) {
+          doc.rect(40, yLinha, 515, 18).fill('#ffffff');
+          doc.fontSize(8).font('Helvetica').fillColor('#334155');
+          doc.text('(-) Outros Gastos e Perdas Operacionais (Conta 6.8)', 50, yLinha + 4);
+          doc.text(`-${Number(dados.outrosGastosOperacionais || 0).toFixed(2)}`, 440, yLinha + 4, { align: 'right', width: 100 });
+          yLinha += 18;
+        }
+
         doc.rect(40, yLinha, 515, 20).fill('#e0e7ff');
         doc.fontSize(8.5).font('Helvetica-Bold').fillColor('#312e81');
-        doc.text('(=) RESULTADO OPERACIONAL (EBIT)', 50, yLinha + 5);
-        doc.text(Number(dados.resultadoOperacional || 0).toFixed(2), 440, yLinha + 5, { align: 'right', width: 100 });
+        doc.text('(=) RESULTADO OPERACIONAL (EBIT - Conta 8.1)', 50, yLinha + 5);
+        doc.text(Number(dados.resultadoOperacional || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 }), 440, yLinha + 5, { align: 'right', width: 100 });
         yLinha += 20;
+
+        if (Number(dados.resultadoFinanceiro || 0) !== 0) {
+          doc.rect(40, yLinha, 515, 18).fill('#f8fafc');
+          doc.fontSize(8).font('Helvetica').fillColor('#334155');
+          doc.text('(+/-) Resultado Financeiro (Conta 8.2: 7.8 - 6.9)', 50, yLinha + 4);
+          doc.text(Number(dados.resultadoFinanceiro || 0).toFixed(2), 440, yLinha + 4, { align: 'right', width: 100 });
+          yLinha += 18;
+        }
 
         doc.rect(40, yLinha, 515, 18).fill('#ffffff');
         doc.fontSize(8).font('Helvetica').fillColor('#334155');

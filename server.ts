@@ -98,9 +98,41 @@ import {
   leadsStore,
   propostasStore,
   contratosComerciaisStore,
+  centrosCustoStore,
+  lancamentosStore,
+  ativosStore,
+  extratosBancariosStore,
+  obrigacoesFiscaisStore,
+  periodosFechadosStore,
+  orcamentosStore,
   syncFinancialStores,
   syncCrmStores,
-  zerarCalculosEResetFinanceiro
+  syncAccountingStores,
+  zerarCalculosEResetFinanceiro,
+  isPeriodoFechado,
+  getPeriodosFecho,
+  alternarFechoPeriodo,
+  getCentrosCusto,
+  addCentroCusto,
+  deleteCentroCusto,
+  getLancamentosContabeis,
+  addLancamentoContabil,
+  deleteLancamentoContabil,
+  getRazaoGeralConta,
+  getAtivosImobilizados,
+  addAtivoImobilizado,
+  deleteAtivoImobilizado,
+  contabilizarAmortizacoesPeriodo,
+  getExtratosBancarios,
+  addMovimentoExtratoBancario,
+  conciliarMovimentoBancario,
+  deleteMovimentoExtratoBancario,
+  getObrigacoesFiscais,
+  atualizarObrigacaoFiscal,
+  salvarOrcamentoLinha,
+  deleteOrcamentoLinha,
+  getOrcamentoComparativo,
+  getIndicadoresGestao
 } from './src/db_tax';
 import { criarReciboSalarioPDF, criarAvisoPrevioPDF, criarExtratoFintechPDF, criarRelatorioAuditoriaPDF, criarReciboValePDF, criarRelatorioValesPDF, criarMapaSalariosPDF, criarRelatorioHistoricoPDF, criarGuiaRecolhimentoInssPDF, criarGuiaIrpsPDF, criarRelatorioAgrupadoERPPDF } from './src/pdfService';
 import { gerarCartaApoioDocx } from './src/docxService';
@@ -1152,6 +1184,13 @@ export async function createApp(options?: { skipStatic?: boolean }) {
   const leadsByCompany: Record<string, any[]> = { cli_founders: [] };
   const propostasByCompany: Record<string, any[]> = { cli_founders: [] };
   const contratosComerciaisByCompany: Record<string, any[]> = { cli_founders: [] };
+  const centrosCustoByCompany: Record<string, any[]> = { cli_founders: [] };
+  const lancamentosByCompany: Record<string, any[]> = { cli_founders: [] };
+  const ativosByCompany: Record<string, any[]> = { cli_founders: [] };
+  const extratosBancariosByCompany: Record<string, any[]> = { cli_founders: [] };
+  const obrigacoesFiscaisByCompany: Record<string, any[]> = { cli_founders: [] };
+  const periodosFechadosByCompany: Record<string, any[]> = { cli_founders: [] };
+  const orcamentosByCompany: Record<string, any[]> = { cli_founders: [] };
 
   let carteiraEmpresaFintech = {
     empresa_id: "cli_founders",
@@ -1302,6 +1341,13 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     if (!Array.isArray(leadsByCompany[companyId])) leadsByCompany[companyId] = [];
     if (!Array.isArray(propostasByCompany[companyId])) propostasByCompany[companyId] = [];
     if (!Array.isArray(contratosComerciaisByCompany[companyId])) contratosComerciaisByCompany[companyId] = [];
+    if (!Array.isArray(centrosCustoByCompany[companyId])) centrosCustoByCompany[companyId] = [];
+    if (!Array.isArray(lancamentosByCompany[companyId])) lancamentosByCompany[companyId] = [];
+    if (!Array.isArray(ativosByCompany[companyId])) ativosByCompany[companyId] = [];
+    if (!Array.isArray(extratosBancariosByCompany[companyId])) extratosBancariosByCompany[companyId] = [];
+    if (!Array.isArray(obrigacoesFiscaisByCompany[companyId])) obrigacoesFiscaisByCompany[companyId] = [];
+    if (!Array.isArray(periodosFechadosByCompany[companyId])) periodosFechadosByCompany[companyId] = [];
+    if (!Array.isArray(orcamentosByCompany[companyId])) orcamentosByCompany[companyId] = [];
   }
 
   function loadFinancialAndCrmForCompany(companyId: string) {
@@ -1324,6 +1370,15 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       propostas: propostasByCompany[companyId],
       contratosComerciais: contratosComerciaisByCompany[companyId]
     });
+    syncAccountingStores({
+      centrosCusto: centrosCustoByCompany[companyId],
+      lancamentos: lancamentosByCompany[companyId],
+      ativos: ativosByCompany[companyId],
+      extratosBancarios: extratosBancariosByCompany[companyId],
+      obrigacoesFiscais: obrigacoesFiscaisByCompany[companyId],
+      periodosFechados: periodosFechadosByCompany[companyId],
+      orcamentos: orcamentosByCompany[companyId]
+    });
   }
 
   function snapshotFinancialAndCrmForCompany(companyId: string) {
@@ -1335,6 +1390,13 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     leadsByCompany[companyId] = [...leadsStore];
     propostasByCompany[companyId] = [...propostasStore];
     contratosComerciaisByCompany[companyId] = [...contratosComerciaisStore];
+    centrosCustoByCompany[companyId] = [...centrosCustoStore];
+    lancamentosByCompany[companyId] = [...lancamentosStore];
+    ativosByCompany[companyId] = [...ativosStore];
+    extratosBancariosByCompany[companyId] = [...extratosBancariosStore];
+    obrigacoesFiscaisByCompany[companyId] = [...obrigacoesFiscaisStore];
+    periodosFechadosByCompany[companyId] = [...periodosFechadosStore];
+    orcamentosByCompany[companyId] = [...orcamentosStore];
   }
 
   function buildCompanyDataView(company: any) {
@@ -1394,6 +1456,15 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       leads: leadsByCompany[companyId],
       propostas: propostasByCompany[companyId],
       contratosComerciais: contratosComerciaisByCompany[companyId]
+    });
+    syncAccountingStores({
+      centrosCusto: centrosCustoByCompany[companyId],
+      lancamentos: lancamentosByCompany[companyId],
+      ativos: ativosByCompany[companyId],
+      extratosBancarios: extratosBancariosByCompany[companyId],
+      obrigacoesFiscais: obrigacoesFiscaisByCompany[companyId],
+      periodosFechados: periodosFechadosByCompany[companyId],
+      orcamentos: orcamentosByCompany[companyId]
     });
   }
 
@@ -1534,6 +1605,13 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         delete leadsByCompany[c.id];
         delete propostasByCompany[c.id];
         delete contratosComerciaisByCompany[c.id];
+        delete centrosCustoByCompany[c.id];
+        delete lancamentosByCompany[c.id];
+        delete ativosByCompany[c.id];
+        delete extratosBancariosByCompany[c.id];
+        delete obrigacoesFiscaisByCompany[c.id];
+        delete periodosFechadosByCompany[c.id];
+        delete orcamentosByCompany[c.id];
       } else if (isSeedPackageClient && cEmail && matchedEmails.has(cEmail) && targetUserId && !targetClientId) {
         c.password = '';
       }
@@ -1758,7 +1836,14 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         artigosByCompany,
         leadsByCompany,
         propostasByCompany,
-        contratosComerciaisByCompany
+        contratosComerciaisByCompany,
+        centrosCustoByCompany,
+        lancamentosByCompany,
+        ativosByCompany,
+        extratosBancariosByCompany,
+        obrigacoesFiscaisByCompany,
+        periodosFechadosByCompany,
+        orcamentosByCompany
       };
       fs.writeFileSync(RUNTIME_STATE_PATH, JSON.stringify(state), { encoding: 'utf8', mode: 0o600 });
     } catch (err) {
@@ -1912,6 +1997,27 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       }
       if (parsed.contratosComerciaisByCompany && typeof parsed.contratosComerciaisByCompany === 'object') {
         Object.assign(contratosComerciaisByCompany, parsed.contratosComerciaisByCompany);
+      }
+      if (parsed.centrosCustoByCompany && typeof parsed.centrosCustoByCompany === 'object') {
+        Object.assign(centrosCustoByCompany, parsed.centrosCustoByCompany);
+      }
+      if (parsed.lancamentosByCompany && typeof parsed.lancamentosByCompany === 'object') {
+        Object.assign(lancamentosByCompany, parsed.lancamentosByCompany);
+      }
+      if (parsed.ativosByCompany && typeof parsed.ativosByCompany === 'object') {
+        Object.assign(ativosByCompany, parsed.ativosByCompany);
+      }
+      if (parsed.extratosBancariosByCompany && typeof parsed.extratosBancariosByCompany === 'object') {
+        Object.assign(extratosBancariosByCompany, parsed.extratosBancariosByCompany);
+      }
+      if (parsed.obrigacoesFiscaisByCompany && typeof parsed.obrigacoesFiscaisByCompany === 'object') {
+        Object.assign(obrigacoesFiscaisByCompany, parsed.obrigacoesFiscaisByCompany);
+      }
+      if (parsed.periodosFechadosByCompany && typeof parsed.periodosFechadosByCompany === 'object') {
+        Object.assign(periodosFechadosByCompany, parsed.periodosFechadosByCompany);
+      }
+      if (parsed.orcamentosByCompany && typeof parsed.orcamentosByCompany === 'object') {
+        Object.assign(orcamentosByCompany, parsed.orcamentosByCompany);
       }
 
       // Enforce deleted seed employees stay removed on cli_founders
@@ -6177,6 +6283,13 @@ export async function createApp(options?: { skipStatic?: boolean }) {
           leadsByCompany[c.id] = [];
           propostasByCompany[c.id] = [];
           contratosComerciaisByCompany[c.id] = [];
+          centrosCustoByCompany[c.id] = [];
+          lancamentosByCompany[c.id] = [];
+          ativosByCompany[c.id] = [];
+          extratosBancariosByCompany[c.id] = [];
+          obrigacoesFiscaisByCompany[c.id] = [];
+          periodosFechadosByCompany[c.id] = [];
+          orcamentosByCompany[c.id] = [];
         });
         founderActiveCompanyId = 'cli_founders';
         syncCompanyGlobalsIfActive('cli_founders');
@@ -6197,6 +6310,13 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         leadsByCompany[ctx.companyId] = [];
         propostasByCompany[ctx.companyId] = [];
         contratosComerciaisByCompany[ctx.companyId] = [];
+        centrosCustoByCompany[ctx.companyId] = [];
+        lancamentosByCompany[ctx.companyId] = [];
+        ativosByCompany[ctx.companyId] = [];
+        extratosBancariosByCompany[ctx.companyId] = [];
+        obrigacoesFiscaisByCompany[ctx.companyId] = [];
+        periodosFechadosByCompany[ctx.companyId] = [];
+        orcamentosByCompany[ctx.companyId] = [];
         syncCompanyGlobalsIfActive(ctx.companyId);
       }
 
@@ -6224,6 +6344,10 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       comprasByCompany[ctx.companyId] = [];
       vendasByCompany[ctx.companyId] = [];
       caixaByCompany[ctx.companyId] = [];
+      lancamentosByCompany[ctx.companyId] = [];
+      extratosBancariosByCompany[ctx.companyId] = [];
+      obrigacoesFiscaisByCompany[ctx.companyId] = [];
+      periodosFechadosByCompany[ctx.companyId] = [];
 
       if (ctx.companyId === 'cli_founders' && (!ctx.session || ctx.session.role === 'SUPER_ADMIN_PAYROLL')) {
         zerarCalculosEResetFinanceiro();
@@ -6236,6 +6360,10 @@ export async function createApp(options?: { skipStatic?: boolean }) {
           comprasByCompany[client.id] = [];
           vendasByCompany[client.id] = [];
           caixaByCompany[client.id] = [];
+          lancamentosByCompany[client.id] = [];
+          extratosBancariosByCompany[client.id] = [];
+          obrigacoesFiscaisByCompany[client.id] = [];
+          periodosFechadosByCompany[client.id] = [];
         });
       }
 
@@ -7205,7 +7333,13 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
         return sendPaymentsBlocked(res, 'Pagamentos a fornecedores estão bloqueados. Registe a compra no estado Pendente.');
       }
       const payload = PAYMENTS_MODULE_LOCKED ? { ...req.body, estado: req.body?.estado || 'Pendente' } : req.body;
-      const nova = withTenantFinancialContext(req, true, () => addCompra(payload));
+      const nova = withTenantFinancialContext(req, true, () => {
+        const pAlvo = String(payload?.periodo || getCurrentPeriod());
+        if (isPeriodoFechado(pAlvo)) {
+          throw new Error(`O período "${pAlvo}" está fechado na contabilidade. Reabra o período no Dossier Fiscal para lançar compras.`);
+        }
+        return addCompra(payload);
+      });
       res.json(nova);
     } catch (err: any) {
       res.status(400).json({ error: err.message || 'Erro ao registar compra.' });
@@ -7217,7 +7351,13 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
       if (PAYMENTS_MODULE_LOCKED && String(req.body?.estado || '').toLowerCase() === 'pago') {
         return sendPaymentsBlocked(res, 'Pagamentos a fornecedores estão bloqueados.');
       }
-      const updated = withTenantFinancialContext(req, true, () => updateCompra(req.params.id, req.body));
+      const updated = withTenantFinancialContext(req, true, () => {
+        const existing = comprasStore.find(c => c.id === req.params.id);
+        if (existing && isPeriodoFechado(existing.periodo)) {
+          throw new Error(`O período "${existing.periodo}" está fechado na contabilidade.`);
+        }
+        return updateCompra(req.params.id, req.body);
+      });
       if (!updated) return res.status(404).json({ error: 'Compra não encontrada.' });
       res.json(updated);
     } catch (err: any) {
@@ -7227,11 +7367,17 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
 
   app.delete('/api/compras/:id', (req: Request, res: Response) => {
     try {
-      const ok = withTenantFinancialContext(req, true, () => deleteCompra(req.params.id));
+      const ok = withTenantFinancialContext(req, true, () => {
+        const existing = comprasStore.find(c => c.id === req.params.id);
+        if (existing && isPeriodoFechado(existing.periodo)) {
+          throw new Error(`O período "${existing.periodo}" está fechado e bloqueado para eliminações.`);
+        }
+        return deleteCompra(req.params.id);
+      });
       if (!ok) return res.status(404).json({ error: 'Compra não encontrada.' });
       res.json({ sucesso: true });
     } catch (err: any) {
-      res.status(500).json({ error: 'Erro ao eliminar compra.' });
+      res.status(400).json({ error: err.message || 'Erro ao eliminar compra.' });
     }
   });
 
@@ -7252,7 +7398,13 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
         return sendPaymentsBlocked(res, 'Cobranças/pagamentos diretos estão bloqueados. Emita a factura no estado Pendente (Apenas Facturação).');
       }
       const payload = PAYMENTS_MODULE_LOCKED ? { ...req.body, estado: req.body?.estado || 'Pendente' } : req.body;
-      const nova = withTenantFinancialContext(req, true, () => addVenda(payload));
+      const nova = withTenantFinancialContext(req, true, () => {
+        const pAlvo = String(payload?.periodo || getCurrentPeriod());
+        if (isPeriodoFechado(pAlvo)) {
+          throw new Error(`O período "${pAlvo}" está fechado na contabilidade. Reabra o período no Dossier Fiscal para facturar.`);
+        }
+        return addVenda(payload);
+      });
       res.json(nova);
     } catch (err: any) {
       res.status(400).json({ error: err.message || 'Erro ao registar venda.' });
@@ -7264,21 +7416,33 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
       if (PAYMENTS_MODULE_LOCKED && String(req.body?.estado || '').toLowerCase() === 'cobrado') {
         return sendPaymentsBlocked(res, 'Pagamentos e liquidações de facturas estão bloqueados.');
       }
-      const updated = withTenantFinancialContext(req, true, () => updateVenda(req.params.id, req.body));
+      const updated = withTenantFinancialContext(req, true, () => {
+        const existing = vendasStore.find(v => v.id === req.params.id);
+        if (existing && isPeriodoFechado(existing.periodo)) {
+          throw new Error(`O período "${existing.periodo}" está fechado na contabilidade.`);
+        }
+        return updateVenda(req.params.id, req.body);
+      });
       if (!updated) return res.status(404).json({ error: 'Venda não encontrada.' });
       res.json(updated);
     } catch (err: any) {
-      res.status(500).json({ error: 'Erro ao atualizar venda.' });
+      res.status(400).json({ error: err.message || 'Erro ao atualizar venda.' });
     }
   });
 
   app.delete('/api/vendas/:id', (req: Request, res: Response) => {
     try {
-      const ok = withTenantFinancialContext(req, true, () => deleteVenda(req.params.id));
+      const ok = withTenantFinancialContext(req, true, () => {
+        const existing = vendasStore.find(v => v.id === req.params.id);
+        if (existing && isPeriodoFechado(existing.periodo)) {
+          throw new Error(`O período "${existing.periodo}" está fechado e bloqueado para eliminações.`);
+        }
+        return deleteVenda(req.params.id);
+      });
       if (!ok) return res.status(404).json({ error: 'Venda não encontrada.' });
       res.json({ sucesso: true });
     } catch (err: any) {
-      res.status(500).json({ error: 'Erro ao eliminar venda.' });
+      res.status(400).json({ error: err.message || 'Erro ao eliminar venda.' });
     }
   });
 
@@ -7298,20 +7462,32 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
       if (PAYMENTS_MODULE_LOCKED && String(req.body?.tipo || '').toLowerCase() === 'saida') {
         return sendPaymentsBlocked(res, 'Pagamentos e saídas de caixa estão bloqueados. Utilize apenas a Facturação.');
       }
-      const novo = withTenantFinancialContext(req, true, () => addCaixaItem(req.body));
+      const novo = withTenantFinancialContext(req, true, () => {
+        const pAlvo = String(req.body?.periodo || getCurrentPeriod());
+        if (isPeriodoFechado(pAlvo)) {
+          throw new Error(`O período "${pAlvo}" está fechado na contabilidade. Reabra o período para lançar em caixa.`);
+        }
+        return addCaixaItem(req.body);
+      });
       res.json(novo);
     } catch (err: any) {
-      res.status(500).json({ error: 'Erro ao registar movimento no livro de caixa.' });
+      res.status(400).json({ error: err.message || 'Erro ao registar movimento no livro de caixa.' });
     }
   });
 
   app.delete('/api/caixa/:id', (req: Request, res: Response) => {
     try {
-      const ok = withTenantFinancialContext(req, true, () => deleteCaixaItem(req.params.id));
+      const ok = withTenantFinancialContext(req, true, () => {
+        const existing = caixaStore.find(c => c.id === req.params.id);
+        if (existing && isPeriodoFechado(existing.periodo)) {
+          throw new Error(`O período "${existing.periodo}" está fechado e bloqueado para eliminações.`);
+        }
+        return deleteCaixaItem(req.params.id);
+      });
       if (!ok) return res.status(404).json({ error: 'Lançamento de caixa não encontrado.' });
       res.json({ sucesso: true });
     } catch (err: any) {
-      res.status(500).json({ error: 'Erro ao eliminar lançamento de caixa.' });
+      res.status(400).json({ error: err.message || 'Erro ao eliminar lançamento de caixa.' });
     }
   });
 
@@ -8066,7 +8242,16 @@ Responda de forma direta, prestativa e profissional em português de Moçambique
           out += `"(=) MARGEM BRUTA DE EXPLORAÇÃO";"Subtotal";${data.margemBruta.toFixed(2)}\n`;
           out += `"(-) Fornecimentos e Serviços de Terceiros (FST)";"Conta 6.3";-${data.gastosFst.toFixed(2)}\n`;
           out += `"(-) Gastos com Pessoal (Salários + INSS 4%)";"Conta 6.2";-${data.gastosPessoal.toFixed(2)}\n`;
-          out += `"(=) RESULTADO OPERACIONAL (EBIT)";"Operacional";${data.resultadoOperacional.toFixed(2)}\n`;
+          if ((data.amortizacoesPeriodo || 0) > 0) {
+            out += `"(-) Amortizações do Período";"Conta 6.5";-${data.amortizacoesPeriodo.toFixed(2)}\n`;
+          }
+          if ((data.outrosGastosOperacionais || 0) > 0) {
+            out += `"(-) Outros Gastos Operacionais";"Conta 6.8";-${data.outrosGastosOperacionais.toFixed(2)}\n`;
+          }
+          out += `"(=) RESULTADO OPERACIONAL (EBIT)";"Conta 8.1";${data.resultadoOperacional.toFixed(2)}\n`;
+          if ((data.resultadoFinanceiro || 0) !== 0) {
+            out += `"(+/-) Resultado Financeiro (7.8 - 6.9)";"Conta 8.2";${data.resultadoFinanceiro.toFixed(2)}\n`;
+          }
           out += `"(-) ${data.regimeImpostoLabel || 'IRPC Estimado 32%'}";"Conta 8.5";-${data.impostoRendimentoEstimado.toFixed(2)}\n`;
           out += `"(=) RESULTADO LÍQUIDO DO EXERCÍCIO";"Conta 8.8";${data.resultadoLiquido.toFixed(2)}\n`;
         } else {
@@ -11051,6 +11236,258 @@ Host: https://clickpay.co.mz
     }
   });
 
+
+  // =========================================================================
+  // MÓDULO DE ESCRITÓRIO DE CONTABILIDADE & GESTÃO EMPRESARIAL (PGC-NIRF)
+  // =========================================================================
+
+  // 1. Diário Geral & Lançamentos Contabilísticos Manuais
+  app.get('/api/contabilidade/diario', (req: Request, res: Response) => {
+    try {
+      const periodo = req.query.periodo as string | undefined;
+      res.json(withTenantFinancialContext(req, false, () => getLancamentosContabeis(periodo)));
+    } catch {
+      res.status(500).json({ error: 'Erro ao listar lançamentos do Diário Geral.' });
+    }
+  });
+
+  app.post('/api/contabilidade/diario', (req: Request, res: Response) => {
+    try {
+      const result = withTenantFinancialContext(req, true, () => addLancamentoContabil(req.body));
+      if (!result.ok) {
+        return res.status(400).json({ error: 'erro' in result ? result.erro : 'Lançamento inválido.' });
+      }
+      res.json(result.item);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message || 'Erro ao registar lançamento contabilístico.' });
+    }
+  });
+
+  app.delete('/api/contabilidade/diario/:id', (req: Request, res: Response) => {
+    try {
+      const result = withTenantFinancialContext(req, true, () => deleteLancamentoContabil(req.params.id));
+      if (!result.ok) {
+        return res.status(400).json({ error: result.erro || 'Não foi possível eliminar o lançamento.' });
+      }
+      res.json({ sucesso: true });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message || 'Erro ao eliminar lançamento contabilístico.' });
+    }
+  });
+
+  // 2. Razão Geral / Extrato Cronológico por Conta PGC
+  app.get('/api/contabilidade/razao', (req: Request, res: Response) => {
+    try {
+      const conta = String(req.query.conta || '1.1').trim();
+      const periodo = req.query.periodo as string | undefined;
+      res.json(withTenantFinancialContext(req, false, () => getRazaoGeralConta(conta, periodo)));
+    } catch {
+      res.status(500).json({ error: 'Erro ao apurar Razão Geral da conta PGC.' });
+    }
+  });
+
+  // 3. Gestão de Ativo Imobilizado & Amortizações (Decreto nº 28/2014)
+  app.get('/api/contabilidade/ativos', (req: Request, res: Response) => {
+    try {
+      res.json(withTenantFinancialContext(req, false, () => getAtivosImobilizados()));
+    } catch {
+      res.status(500).json({ error: 'Erro ao listar bens do ativo imobilizado.' });
+    }
+  });
+
+  app.post('/api/contabilidade/ativos', (req: Request, res: Response) => {
+    try {
+      if (!req.body?.descricao || !String(req.body.descricao).trim()) {
+        return res.status(400).json({ error: 'A designação do bem imobilizado é obrigatória.' });
+      }
+      const novo = withTenantFinancialContext(req, true, () => addAtivoImobilizado(req.body));
+      res.json(novo);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message || 'Erro ao registar bem imobilizado.' });
+    }
+  });
+
+  app.delete('/api/contabilidade/ativos/:id', (req: Request, res: Response) => {
+    try {
+      const ok = withTenantFinancialContext(req, true, () => deleteAtivoImobilizado(req.params.id));
+      if (!ok) return res.status(404).json({ error: 'Bem imobilizado não encontrado.' });
+      res.json({ sucesso: true });
+    } catch {
+      res.status(500).json({ error: 'Erro ao eliminar bem imobilizado.' });
+    }
+  });
+
+  app.post('/api/contabilidade/ativos/amortizar', (req: Request, res: Response) => {
+    try {
+      const periodo = String(req.body?.periodo || getCurrentPeriod());
+      const result = withTenantFinancialContext(req, true, () => contabilizarAmortizacoesPeriodo(periodo));
+      if (!result.ok) {
+        return res.status(400).json({ error: result.erro });
+      }
+      res.json(result);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message || 'Erro ao contabilizar amortizações do período.' });
+    }
+  });
+
+  // 4. Reconciliação Bancária & Carteiras Móveis
+  app.get('/api/contabilidade/reconciliacao', (req: Request, res: Response) => {
+    try {
+      const periodo = req.query.periodo as string | undefined;
+      res.json(withTenantFinancialContext(req, false, () => getExtratosBancarios(periodo)));
+    } catch {
+      res.status(500).json({ error: 'Erro ao listar movimentos de extrato bancário.' });
+    }
+  });
+
+  app.post('/api/contabilidade/reconciliacao', (req: Request, res: Response) => {
+    try {
+      if (!req.body?.descricao_extrato || !String(req.body.descricao_extrato).trim()) {
+        return res.status(400).json({ error: 'A descrição do movimento bancário é obrigatória.' });
+      }
+      const novo = withTenantFinancialContext(req, true, () => addMovimentoExtratoBancario(req.body));
+      res.json(novo);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message || 'Erro ao adicionar movimento de extrato.' });
+    }
+  });
+
+  app.put('/api/contabilidade/reconciliacao/:id', (req: Request, res: Response) => {
+    try {
+      const updated = withTenantFinancialContext(req, true, () =>
+        conciliarMovimentoBancario(req.params.id, req.body || {})
+      );
+      if (!updated) return res.status(404).json({ error: 'Movimento de extrato não encontrado.' });
+      res.json(updated);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message || 'Erro ao conciliar movimento bancário.' });
+    }
+  });
+
+  app.delete('/api/contabilidade/reconciliacao/:id', (req: Request, res: Response) => {
+    try {
+      const ok = withTenantFinancialContext(req, true, () => deleteMovimentoExtratoBancario(req.params.id));
+      if (!ok) return res.status(404).json({ error: 'Movimento de extrato não encontrado.' });
+      res.json({ sucesso: true });
+    } catch {
+      res.status(500).json({ error: 'Erro ao eliminar movimento de extrato.' });
+    }
+  });
+
+  // 5. Dossier Fiscal, Obrigações AT/INSS & Fecho de Períodos
+  app.get('/api/contabilidade/obrigacoes', (req: Request, res: Response) => {
+    try {
+      const periodo = String(req.query.periodo || getCurrentPeriod());
+      res.json(withTenantFinancialContext(req, false, () => getObrigacoesFiscais(periodo)));
+    } catch {
+      res.status(500).json({ error: 'Erro ao consultar obrigações fiscais.' });
+    }
+  });
+
+  app.put('/api/contabilidade/obrigacoes/:id', (req: Request, res: Response) => {
+    try {
+      const updated = withTenantFinancialContext(req, true, () => atualizarObrigacaoFiscal(req.params.id, req.body || {}));
+      if (!updated) return res.status(404).json({ error: 'Obrigação fiscal não encontrada.' });
+      res.json(updated);
+    } catch {
+      res.status(500).json({ error: 'Erro ao atualizar obrigação fiscal.' });
+    }
+  });
+
+  app.get('/api/contabilidade/fecho-periodo', (req: Request, res: Response) => {
+    try {
+      res.json(withTenantFinancialContext(req, false, () => getPeriodosFecho()));
+    } catch {
+      res.status(500).json({ error: 'Erro ao consultar estados de fecho de período.' });
+    }
+  });
+
+  app.post('/api/contabilidade/fecho-periodo', (req: Request, res: Response) => {
+    try {
+      const periodo = String(req.body?.periodo || getCurrentPeriod());
+      const fechado = Boolean(req.body?.fechado);
+      const result = withTenantFinancialContext(req, true, (ctx) =>
+        alternarFechoPeriodo(
+          periodo,
+          fechado,
+          ctx.session?.email || 'Contabilista / Gestor',
+          req.body?.observacoes
+        )
+      );
+      res.json(result);
+    } catch {
+      res.status(500).json({ error: 'Erro ao atualizar estado de fecho do período.' });
+    }
+  });
+
+  // 6. Orçamentação Empresarial & Rácios Económico-Financeiros
+  app.get('/api/contabilidade/orcamento', (req: Request, res: Response) => {
+    try {
+      const periodo = String(req.query.periodo || getCurrentPeriod());
+      res.json(withTenantFinancialContext(req, false, () => getOrcamentoComparativo(periodo)));
+    } catch {
+      res.status(500).json({ error: 'Erro ao calcular comparativo Orçado vs Realizado.' });
+    }
+  });
+
+  app.post('/api/contabilidade/orcamento', (req: Request, res: Response) => {
+    try {
+      const saved = withTenantFinancialContext(req, true, () => salvarOrcamentoLinha(req.body));
+      res.json(saved);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message || 'Erro ao guardar meta orçamental.' });
+    }
+  });
+
+  app.delete('/api/contabilidade/orcamento/:id', (req: Request, res: Response) => {
+    try {
+      const ok = withTenantFinancialContext(req, true, () => deleteOrcamentoLinha(req.params.id));
+      if (!ok) return res.status(404).json({ error: 'Rubrica orçamental não encontrada.' });
+      res.json({ sucesso: true });
+    } catch {
+      res.status(500).json({ error: 'Erro ao eliminar rubrica orçamental.' });
+    }
+  });
+
+  app.get('/api/contabilidade/indicadores', (req: Request, res: Response) => {
+    try {
+      const periodo = String(req.query.periodo || getCurrentPeriod());
+      res.json(withTenantFinancialContext(req, false, () => getIndicadoresGestao(periodo)));
+    } catch {
+      res.status(500).json({ error: 'Erro ao calcular indicadores económico-financeiros.' });
+    }
+  });
+
+  // 7. Centros de Custo Analíticos
+  app.get('/api/contabilidade/centros-custo', (req: Request, res: Response) => {
+    try {
+      res.json(withTenantFinancialContext(req, false, () => getCentrosCusto()));
+    } catch {
+      res.status(500).json({ error: 'Erro ao listar centros de custo.' });
+    }
+  });
+
+  app.post('/api/contabilidade/centros-custo', (req: Request, res: Response) => {
+    try {
+      if (!req.body?.nome || !String(req.body.nome).trim()) {
+        return res.status(400).json({ error: 'Nome do centro de custo é obrigatório.' });
+      }
+      const novo = withTenantFinancialContext(req, true, () => addCentroCusto(req.body));
+      res.json(novo);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message || 'Erro ao criar centro de custo.' });
+    }
+  });
+
+  app.delete('/api/contabilidade/centros-custo/:id', (req: Request, res: Response) => {
+    try {
+      const ok = withTenantFinancialContext(req, true, () => deleteCentroCusto(req.params.id));
+      if (!ok) return res.status(404).json({ error: 'Centro de custo não encontrado.' });
+      res.json({ sucesso: true });
+    } catch {
+      res.status(500).json({ error: 'Erro ao eliminar centro de custo.' });
+    }
+  });
 
   // Retornar JSON 404 para rotas /api/* não existentes antes do fallback SPA
   app.all('/api/*', (req: Request, res: Response) => {

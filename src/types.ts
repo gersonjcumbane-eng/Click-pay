@@ -317,3 +317,133 @@ export interface ContratoComercialItem {
   observacoes?: string;
 }
 
+// =========================================================================
+// MÓDULO ESCRITÓRIO DE CONTABILIDADE & GESTÃO EMPRESARIAL (PGC-NIRF / MPME)
+// =========================================================================
+
+export interface CentroCustoItem {
+  id: string;
+  codigo: string;
+  nome: string;
+  responsavel?: string;
+  orcamento_mensal?: number;
+  ativo: boolean;
+}
+
+export interface LinhaDiarioContabil {
+  id: string;
+  conta_codigo: string;
+  conta_nome: string;
+  tipo: 'DEBITO' | 'CREDITO';
+  valor: number;
+  terceiro_nome?: string;
+  centro_custo?: string;
+}
+
+export interface LancamentoContabilItem {
+  id: string;
+  numero_lancamento: string;
+  data: string;
+  periodo: string;
+  diario: 'Abertura' | 'Operacoes_Diversas' | 'Bancos_Caixa' | 'Amortizacoes' | 'Salarios' | 'Apuramento_Fecho';
+  documento_ref: string;
+  descricao: string;
+  centro_custo?: string;
+  linhas: LinhaDiarioContabil[];
+  total_debito: number;
+  total_credito: number;
+  equilibrado: boolean;
+  origem?: 'Manual' | 'Automatico_Amortizacao' | 'Automatico_Reconciliacao' | 'Automatico_Fecho';
+  criado_por?: string;
+  created_at: string;
+}
+
+export interface AtivoImobilizadoItem {
+  id: string;
+  codigo: string;
+  descricao: string;
+  categoria_pgc: '3.2.1' | '3.2.2' | '3.2.3' | '3.2.4' | '3.2.6' | '3.3.5';
+  data_aquisicao: string;
+  fornecedor?: string;
+  documento_aquisicao?: string;
+  valor_aquisicao: number;
+  valor_residual: number;
+  taxa_amortizacao_anual: number; // % segundo Decreto nº 28/2014 Moçambique
+  amortizacao_acumulada: number;
+  estado: 'Ativo' | 'Totalmente_Amortizado' | 'Abatido';
+  centro_custo?: string;
+  ultimo_periodo_amortizado?: string;
+}
+
+export interface MovimentoExtratoBancario {
+  id: string;
+  conta_bancaria: string;
+  data: string;
+  periodo: string;
+  referencia_bancaria: string;
+  descricao_extrato: string;
+  tipo: 'Credito' | 'Debito'; // Credito = Entrada na conta, Debito = Saida da conta
+  valor: number;
+  estado_reconciliacao: 'Pendente' | 'Conciliado';
+  caixa_id_vinculado?: string;
+  observacao?: string;
+}
+
+export interface ObrigacaoFiscalItem {
+  id: string;
+  periodo: string;
+  codigo_obrigacao: 'INSS_SISSMO' | 'IRPS_M19' | 'IVA_MODELO_A' | 'ISPC_M30' | 'IRPC_M20' | 'FECHO_PGC';
+  titulo: string;
+  entidade: 'AT Moçambique' | 'INSS Moçambique' | 'Interno PGC';
+  data_limite: string;
+  valor_apurado: number;
+  estado: 'Pendente' | 'Em_Preparacao' | 'Submetida' | 'Paga';
+  referencia_guia?: string;
+  data_entrega?: string;
+  notas?: string;
+}
+
+export interface PeriodoFechoItem {
+  periodo: string;
+  fechado: boolean;
+  fechado_em?: string;
+  fechado_por?: string;
+  observacoes?: string;
+}
+
+export interface OrcamentoLinhaItem {
+  id: string;
+  periodo: string;
+  rubrica: 'Vendas_Mercadorias' | 'Prestacao_Servicos' | 'CMVMC' | 'FST' | 'Gastos_Pessoal' | 'Amortizacoes' | 'Investimentos';
+  rotulo: string;
+  tipo: 'Rendimento' | 'Gasto' | 'Investimento';
+  valor_orcado: number;
+  centro_custo?: string;
+}
+
+export interface RazaoContaMovimento {
+  id: string;
+  data: string;
+  documento: string;
+  origem: string;
+  descricao: string;
+  debito: number;
+  credito: number;
+  saldo_acumulado: number;
+}
+
+export interface IndicadoresGestao {
+  periodo: string;
+  liquidezGeral: number;
+  liquidezReduzida: number;
+  margemBrutaPct: number;
+  margemOperacionalPct: number;
+  margemLiquidaPct: number;
+  autonomiaFinanceiraPct: number;
+  endividamentoPct: number;
+  pontoCriticoVendas: number;
+  prazoMedioRecebimentoDias: number;
+  prazoMedioPagamentoDias: number;
+}
+
+
