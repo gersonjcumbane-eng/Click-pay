@@ -432,6 +432,21 @@ export interface RazaoContaMovimento {
   saldo_acumulado: number;
 }
 
+export interface ExtratoMovimentoGeralItem {
+  id: string;
+  data: string;
+  periodo: string;
+  documento: string;
+  entidade: string;
+  origem: 'Livro de Caixa' | 'Compras' | 'Facturação' | 'Diário Geral' | 'Folha Salarial';
+  conta_pgc: string;
+  descricao: string;
+  tipo: 'Entrada_Debito' | 'Saida_Credito';
+  valor_entrada: number;
+  valor_saida: number;
+  saldo_acumulado: number;
+}
+
 export interface IndicadoresGestao {
   periodo: string;
   liquidezGeral: number;

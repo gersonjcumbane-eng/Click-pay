@@ -119,6 +119,7 @@ import {
   addLancamentoContabil,
   deleteLancamentoContabil,
   getRazaoGeralConta,
+  getExtratoMovimentosGeral,
   getAtivosImobilizados,
   addAtivoImobilizado,
   deleteAtivoImobilizado,
@@ -11289,14 +11290,49 @@ Host: https://clickpay.co.mz
     }
   });
 
-  // 2. Razão Geral / Extrato Cronológico por Conta PGC
+  // 2. Razão Geral / Extrato Cronológico por Conta PGC (com escolha de período ou datas)
   app.get('/api/contabilidade/razao', (req: Request, res: Response) => {
     try {
       const conta = String(req.query.conta || '1.1').trim();
-      const periodo = req.query.periodo as string | undefined;
-      res.json(withTenantFinancialContext(req, false, () => getRazaoGeralConta(conta, periodo)));
+      const periodo = req.query.periodo ? String(req.query.periodo).trim() : undefined;
+      const dataInicio = req.query.dataInicio ? String(req.query.dataInicio).trim() : '';
+      const dataFim = req.query.dataFim ? String(req.query.dataFim).trim() : '';
+      res.json(
+        withTenantFinancialContext(req, false, () =>
+          getRazaoGeralConta(conta, periodo, { dataInicio, dataFim })
+        )
+      );
     } catch {
       res.status(500).json({ error: 'Erro ao apurar Razão Geral da conta PGC.' });
+    }
+  });
+
+  // 2b. Extrato Geral de Movimentos (Caixa, Compras, Vendas, Diário, Folha) com escolha de período
+  app.get('/api/contabilidade/extratos-movimentos', (req: Request, res: Response) => {
+    try {
+      const periodo = req.query.periodo ? String(req.query.periodo).trim() : 'todos';
+      const dataInicio = req.query.dataInicio ? String(req.query.dataInicio).trim() : '';
+      const dataFim = req.query.dataFim ? String(req.query.dataFim).trim() : '';
+      const origem = req.query.origem ? String(req.query.origem).trim() : 'Todas';
+      const rawTipo = String(req.query.tipo || 'Todos').trim();
+      const tipo: 'Todos' | 'Entrada_Debito' | 'Saida_Credito' =
+        rawTipo === 'Entrada_Debito' || rawTipo === 'Saida_Credito' ? rawTipo : 'Todos';
+      const pesquisa = req.query.pesquisa ? String(req.query.pesquisa).trim() : '';
+
+      res.json(
+        withTenantFinancialContext(req, false, () =>
+          getExtratoMovimentosGeral({
+            periodo,
+            dataInicio,
+            dataFim,
+            origem,
+            tipo,
+            pesquisa
+          })
+        )
+      );
+    } catch {
+      res.status(500).json({ error: 'Erro ao apurar Extrato Geral de Movimentos.' });
     }
   });
 

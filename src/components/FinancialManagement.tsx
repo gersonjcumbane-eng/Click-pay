@@ -41,7 +41,8 @@ import {
   TerceiroItem,
   ArtigoItem,
   TipoDocumentoFiscal,
-  CompanyData
+  CompanyData,
+  RazaoContaMovimento
 } from '../types';
 import { useToast, useConfirm } from '../context/ToastContext';
 import { ComplianceAssist } from './ComplianceAssist';
@@ -82,9 +83,13 @@ import {
   getBalancoPatrimonial,
   getDemonstracaoResultados,
   getResumoFolhaPGC,
+  getRazaoGeralConta,
+  getAvailablePeriods,
   lancamentosStore
 } from '../db_tax';
 import A4DocumentModal, { DocumentItem } from './A4DocumentModal';
+import { SectorKeywordAutocomplete } from './SectorKeywordAutocomplete';
+import { BusinessSectorId, normalizeSearchText } from '../data/sectorKeywords';
 import { getAuthHeaders, PAYMENTS_MODULE_LOCKED, PAYMENTS_LOCKED_MESSAGE } from '../lib/authSession';
 import {
   downloadOrFallbackPdf,
@@ -137,10 +142,45 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
   // Universal Interactive Filters across all financial areas
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [filterType, setFilterType] = useState<string>('todos');
+  const [caixaPeriodoFilter, setCaixaPeriodoFilter] = useState<string>(selectedPeriod || 'todos');
+  const [caixaDataInicio, setCaixaDataInicio] = useState<string>('');
+  const [caixaDataFim, setCaixaDataFim] = useState<string>('');
+  const [caixaCategoriaFilter, setCaixaCategoriaFilter] = useState<string>('todos');
+  const [caixaExtratoList, setCaixaExtratoList] = useState<LivroCaixaItem[] | null>(null);
+
   const [vendasSearch, setVendasSearch] = useState<string>('');
   const [vendasStatusFilter, setVendasStatusFilter] = useState<string>('todos');
   const [comprasSearch, setComprasSearch] = useState<string>('');
   const [comprasStatusFilter, setComprasStatusFilter] = useState<string>('todos');
+
+  // Sector & Live Autocomplete Filters in Registration Modals
+  const [selectedSector, setSelectedSector] = useState<BusinessSectorId>(
+    (company?.sector_negocio as BusinessSectorId) || 'todos'
+  );
+  const [fornecedorSearch, setFornecedorSearch] = useState<string>('');
+  const [clienteSearch, setClienteSearch] = useState<string>('');
+  const [artigoCompraSearch, setArtigoCompraSearch] = useState<string>('');
+  const [artigoVendaSearch, setArtigoVendaSearch] = useState<string>('');
+
+  // Extrato de Conta PGC Modal (from Plano de Contas)
+  const [extratoContaModal, setExtratoContaModal] = useState<{
+    contaCodigo: string;
+    contaNome: string;
+  } | null>(null);
+  const [extratoModalPeriodo, setExtratoModalPeriodo] = useState<string>(selectedPeriod || 'todos');
+  const [extratoModalInicio, setExtratoModalInicio] = useState<string>('');
+  const [extratoModalFim, setExtratoModalFim] = useState<string>('');
+  const [extratoModalData, setExtratoModalData] = useState<{
+    contaCodigo: string;
+    contaNome: string;
+    natureza: string;
+    saldoAnterior?: number;
+    movimentos: RazaoContaMovimento[];
+    totalDebito: number;
+    totalCredito: number;
+    saldoFinal: number;
+  } | null>(null);
+  const periodosDisponiveis = React.useMemo(() => getAvailablePeriods(), []);
 
   const buildLocalReportData = (tipo: string, periodo: string) => {
     if (tipo === 'custos_despesas') return getRelatorioCustosEDespesas(periodo);
@@ -611,8 +651,75 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
   };
 
   useEffect(() => {
+    setCaixaPeriodoFilter(selectedPeriod || 'todos');
+    setExtratoModalPeriodo(selectedPeriod || 'todos');
     loadFinancialData();
   }, [selectedPeriod]);
+
+  useEffect(() => {
+    const hasDates = Boolean(caixaDataInicio || caixaDataFim);
+    const targetPeriod = hasDates ? 'todos' : caixaPeriodoFilter;
+    if (targetPeriod === selectedPeriod && !hasDates) {
+      setCaixaExtratoList(null);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(`/api/caixa?periodo=${encodeURIComponent(targetPeriod)}`, {
+          headers: getAuthHeaders()
+        });
+        if (!cancelled && res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
+          const data = await res.json();
+          setCaixaExtratoList(Array.isArray(data) ? data : getCaixa(targetPeriod));
+          return;
+        }
+      } catch {
+        // fallback local
+      }
+      if (!cancelled) {
+        setCaixaExtratoList(getCaixa(targetPeriod));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [caixaPeriodoFilter, caixaDataInicio, caixaDataFim, selectedPeriod, caixa]);
+
+  useEffect(() => {
+    if (!extratoContaModal) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const params = new URLSearchParams({
+          conta: extratoContaModal.contaCodigo,
+          periodo: extratoModalPeriodo || 'todos'
+        });
+        if (extratoModalInicio) params.set('dataInicio', extratoModalInicio);
+        if (extratoModalFim) params.set('dataFim', extratoModalFim);
+        const res = await fetch(`/api/contabilidade/razao?${params.toString()}`, {
+          headers: getAuthHeaders()
+        });
+        if (!cancelled && res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
+          setExtratoModalData(await res.json());
+          return;
+        }
+      } catch {
+        // fallback local
+      }
+      if (!cancelled) {
+        setExtratoModalData(
+          getRazaoGeralConta(extratoContaModal.contaCodigo, extratoModalPeriodo, {
+            dataInicio: extratoModalInicio,
+            dataFim: extratoModalFim
+          })
+        );
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [extratoContaModal, extratoModalPeriodo, extratoModalInicio, extratoModalFim]);
 
   // Handle Nova Compra
   const handleSaveCompra = async (e: React.FormEvent) => {
@@ -1304,127 +1411,223 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                 </div>
               </div>
 
-              {/* Table Controls */}
+              {/* Table Controls + Period & Date Range Filter */}
               <div className="bg-white rounded-2xl p-5 shadow-sm border border-slate-100 space-y-4">
-                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
-                  <div className="relative w-full sm:w-72">
-                    <Search className="absolute left-3 top-2.5 text-slate-400" size={16} />
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 bg-slate-50 border border-slate-200 rounded-xl p-3">
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Período do Extrato</label>
+                    <select
+                      value={caixaDataInicio || caixaDataFim ? 'todos' : caixaPeriodoFilter}
+                      disabled={Boolean(caixaDataInicio || caixaDataFim)}
+                      onChange={e => setCaixaPeriodoFilter(e.target.value)}
+                      className="w-full text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-2 font-semibold text-slate-700 disabled:bg-slate-100"
+                    >
+                      <option value="todos">Todos os Períodos</option>
+                      {periodosDisponiveis.map(p => (
+                        <option key={p.value} value={p.value}>{p.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Data Inicial</label>
                     <input
-                      type="text"
-                      placeholder="Pesquisar movimento, entidade..."
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-900"
+                      type="date"
+                      value={caixaDataInicio}
+                      onChange={e => setCaixaDataInicio(e.target.value)}
+                      className="w-full text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-2 font-mono"
                     />
                   </div>
-
-                  <div className="flex items-center gap-2 w-full sm:w-auto">
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Data Final</label>
+                    <div className="flex gap-1">
+                      <input
+                        type="date"
+                        value={caixaDataFim}
+                        onChange={e => setCaixaDataFim(e.target.value)}
+                        className="w-full text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-2 font-mono"
+                      />
+                      {(caixaDataInicio || caixaDataFim) && (
+                        <button
+                          type="button"
+                          onClick={() => { setCaixaDataInicio(''); setCaixaDataFim(''); }}
+                          className="px-2 py-1 text-xs border border-slate-200 rounded-lg bg-white text-slate-600 hover:text-slate-900 cursor-pointer"
+                          title="Limpar datas"
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Tipo</label>
                     <select
                       value={filterType}
                       onChange={(e) => setFilterType(e.target.value)}
-                      className="text-xs bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-semibold text-slate-700 focus:outline-none cursor-pointer"
+                      className="w-full text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-2 font-semibold text-slate-700 cursor-pointer"
                     >
                       <option value="todos">Todos os Tipos</option>
                       <option value="Entrada">Apenas Entradas</option>
                       <option value="Saida">Apenas Saídas</option>
                     </select>
-
-                    <button
-                      onClick={handleExportLivroCaixaCSV}
-                      className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Categoria</label>
+                    <select
+                      value={caixaCategoriaFilter}
+                      onChange={(e) => setCaixaCategoriaFilter(e.target.value)}
+                      className="w-full text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-2 font-semibold text-slate-700 cursor-pointer"
                     >
-                      <Download size={14} />
-                      Exportar CSV
-                    </button>
+                      <option value="todos">Todas Categorias</option>
+                      <option value="Venda">Venda</option>
+                      <option value="Compra">Compra</option>
+                      <option value="Salarios">Salários</option>
+                      <option value="INSS_IRPS">INSS / IRPS</option>
+                      <option value="Renda">Renda</option>
+                      <option value="Servicos">Serviços</option>
+                      <option value="Aporte_Capital">Aporte Capital</option>
+                      <option value="Outros">Outros</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Pesquisar / Exportar</label>
+                    <div className="flex gap-1.5">
+                      <div className="relative flex-1">
+                        <Search className="absolute left-2.5 top-2.5 text-slate-400" size={14} />
+                        <input
+                          type="text"
+                          placeholder="Movimento..."
+                          value={searchQuery}
+                          onChange={(e) => setSearchQuery(e.target.value)}
+                          className="w-full pl-7 pr-2 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-900"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleExportLivroCaixaCSV}
+                        className="px-2.5 py-2 bg-slate-900 hover:bg-slate-950 text-white rounded-lg text-xs font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                        title="Exportar Extrato CSV"
+                      >
+                        <Download size={14} />
+                      </button>
+                    </div>
                   </div>
                 </div>
 
                 {/* Cashbook Table */}
-                <div className="overflow-x-auto border border-slate-100 rounded-xl">
-                  <table className="w-full text-left text-xs">
-                    <thead>
-                      <tr className="bg-slate-50 text-slate-600 font-bold border-b border-slate-100">
-                        <th className="p-3">Data</th>
-                        <th className="p-3">Tipo</th>
-                        <th className="p-3">Descrição do Movimento</th>
-                        <th className="p-3">Entidade / Terceiro</th>
-                        <th className="p-3">Categoria</th>
-                        <th className="p-3">Método</th>
-                        <th className="p-3 text-right">Valor (MT)</th>
-                        <th className="p-3 text-center">Acção</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {caixa
-                        .filter(item => {
-                          if (filterType !== 'todos' && item.tipo !== filterType) return false;
-                          if (searchQuery) {
-                            const query = searchQuery.toLowerCase();
-                            return (
-                              item.descricao.toLowerCase().includes(query) ||
-                              (item.entidade && item.entidade.toLowerCase().includes(query)) ||
-                              item.categoria.toLowerCase().includes(query)
-                            );
-                          }
-                          return true;
-                        })
-                        .map(item => (
-                          <tr key={item.id} className="hover:bg-slate-50/80 transition-colors">
-                            <td className="p-3 font-mono text-slate-600">{item.data}</td>
-                            <td className="p-3">
-                              <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-bold text-[10px] ${
-                                item.tipo === 'Entrada' 
-                                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-100' 
-                                  : 'bg-rose-50 text-rose-700 border border-rose-100'
-                              }`}>
-                                {item.tipo === 'Entrada' ? <ArrowUpRight size={12} /> : <ArrowDownRight size={12} />}
-                                {item.tipo}
-                              </span>
-                            </td>
-                            <td className="p-3 font-semibold text-slate-800">{item.descricao}</td>
-                            <td className="p-3 text-slate-600">{item.entidade || 'N/D'}</td>
-                            <td className="p-3">
-                              <span className="bg-slate-100 text-slate-700 font-medium px-2 py-0.5 rounded text-[10px]">
-                                {item.categoria}
-                              </span>
-                            </td>
-                            <td className="p-3 text-slate-600 font-medium">{item.metodo.replace('_', ' ')}</td>
-                            <td className={`p-3 text-right font-mono font-bold ${
-                              item.tipo === 'Entrada' ? 'text-emerald-800' : 'text-rose-600'
-                            }`}>
-                              {item.tipo === 'Entrada' ? '+' : '-'}{item.valor.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT
-                            </td>
-                            <td className="p-3 text-center">
-                              <div className="flex items-center justify-center gap-1.5">
-                                <button
-                                  onClick={() => openCaixaA4(item)}
-                                  className="px-2 py-1 bg-slate-900 hover:bg-slate-950 text-white rounded-lg text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
-                                  title="Visualizar / Imprimir Recibo A4"
-                                >
-                                  <Printer size={12} />
-                                  <span>Recibo A4</span>
-                                </button>
-                                <button
-                                  onClick={() => handleDeleteCaixa(item.id)}
-                                  className="p-1 text-slate-400 hover:text-rose-600 transition-colors cursor-pointer"
-                                  title="Eliminar Lançamento"
-                                >
-                                  <Trash2 size={14} />
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        ))}
-                      {caixa.length === 0 && (
-                        <tr>
-                          <td colSpan={8} className="p-8 text-center text-slate-400 text-xs italic">
-                            Nenhum movimento registado no Livro de Caixa para o período seleccionado.
-                          </td>
-                        </tr>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
+                {(() => {
+                  const baseCaixa = caixaExtratoList !== null ? caixaExtratoList : caixa;
+                  const filteredCaixa = baseCaixa.filter(item => {
+                    if (caixaDataInicio && item.data < caixaDataInicio) return false;
+                    if (caixaDataFim && item.data > caixaDataFim) return false;
+                    if (filterType !== 'todos' && item.tipo !== filterType) return false;
+                    if (caixaCategoriaFilter !== 'todos' && item.categoria !== caixaCategoriaFilter) return false;
+                    if (searchQuery) {
+                      const query = normalizeSearchText(searchQuery);
+                      return (
+                        normalizeSearchText(item.descricao).includes(query) ||
+                        (item.entidade && normalizeSearchText(item.entidade).includes(query)) ||
+                        normalizeSearchText(item.categoria).includes(query)
+                      );
+                    }
+                    return true;
+                  });
+                  const entFiltrado = filteredCaixa.filter(i => i.tipo === 'Entrada').reduce((s, i) => s + i.valor, 0);
+                  const saiFiltrado = filteredCaixa.filter(i => i.tipo === 'Saida').reduce((s, i) => s + i.valor, 0);
+
+                  return (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs px-1 text-slate-600">
+                        <span>
+                          Exibindo <strong>{filteredCaixa.length}</strong> movimento(s) no período selecionado
+                        </span>
+                        <div className="flex flex-wrap items-center gap-4 font-mono tabular-nums">
+                          <span className="text-emerald-800 font-semibold">
+                            Entradas: +{entFiltrado.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT
+                          </span>
+                          <span className="text-rose-700 font-semibold">
+                            Saídas: -{saiFiltrado.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT
+                          </span>
+                          <span className="text-slate-950 font-bold">
+                            Saldo Período: {(entFiltrado - saiFiltrado).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="overflow-x-auto border border-slate-100 rounded-xl">
+                        <table className="w-full text-left text-xs">
+                          <thead>
+                            <tr className="bg-slate-50 text-slate-600 font-bold border-b border-slate-100">
+                              <th className="p-3">Data</th>
+                              <th className="p-3">Tipo</th>
+                              <th className="p-3">Descrição do Movimento</th>
+                              <th className="p-3">Entidade / Terceiro</th>
+                              <th className="p-3">Categoria</th>
+                              <th className="p-3">Método</th>
+                              <th className="p-3 text-right">Valor (MT)</th>
+                              <th className="p-3 text-center">Acção</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {filteredCaixa.map(item => (
+                              <tr key={item.id} className="hover:bg-slate-50/80 transition-colors">
+                                <td className="p-3 font-mono text-slate-600">{item.data}</td>
+                                <td className="p-3">
+                                  <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-bold text-[10px] ${
+                                    item.tipo === 'Entrada' 
+                                      ? 'bg-emerald-50 text-emerald-800 border border-emerald-100' 
+                                      : 'bg-rose-50 text-rose-700 border border-rose-100'
+                                  }`}>
+                                    {item.tipo === 'Entrada' ? <ArrowUpRight size={12} /> : <ArrowDownRight size={12} />}
+                                    {item.tipo}
+                                  </span>
+                                </td>
+                                <td className="p-3 font-semibold text-slate-800">{item.descricao}</td>
+                                <td className="p-3 text-slate-600">{item.entidade || 'N/D'}</td>
+                                <td className="p-3">
+                                  <span className="bg-slate-100 text-slate-700 font-medium px-2 py-0.5 rounded text-[10px]">
+                                    {item.categoria}
+                                  </span>
+                                </td>
+                                <td className="p-3 text-slate-600 font-medium">{item.metodo.replace('_', ' ')}</td>
+                                <td className={`p-3 text-right font-mono font-bold ${
+                                  item.tipo === 'Entrada' ? 'text-emerald-800' : 'text-rose-600'
+                                }`}>
+                                  {item.tipo === 'Entrada' ? '+' : '-'}{item.valor.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT
+                                </td>
+                                <td className="p-3 text-center">
+                                  <div className="flex items-center justify-center gap-1.5">
+                                    <button
+                                      onClick={() => openCaixaA4(item)}
+                                      className="px-2 py-1 bg-slate-900 hover:bg-slate-950 text-white rounded-lg text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                                      title="Visualizar / Imprimir Recibo A4"
+                                    >
+                                      <Printer size={12} />
+                                      <span>Recibo A4</span>
+                                    </button>
+                                    <button
+                                      onClick={() => handleDeleteCaixa(item.id)}
+                                      className="p-1 text-slate-400 hover:text-rose-600 transition-colors cursor-pointer"
+                                      title="Eliminar Lançamento"
+                                    >
+                                      <Trash2 size={14} />
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            ))}
+                            {filteredCaixa.length === 0 && (
+                              <tr>
+                                <td colSpan={8} className="p-8 text-center text-slate-400 text-xs italic">
+                                  Nenhum movimento registado no Livro de Caixa para o período e filtros seleccionados.
+                                </td>
+                              </tr>
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
             </div>
           )}
@@ -2034,14 +2237,28 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                       </div>
                     </div>
                     <div>
-                      <label className="block font-bold text-slate-700 mb-1">Designação *</label>
-                      <input
-                        type="text"
-                        required
-                        placeholder="Ex: Toner HP 26A ou Consultoria Fiscal"
+                      <label className="block font-bold text-slate-700 mb-1">Designação (Filtro por Sector &amp; Palavras-chave) *</label>
+                      <SectorKeywordAutocomplete
                         value={formArtigo.nome}
-                        onChange={(e) => setFormArtigo({ ...formArtigo, nome: e.target.value })}
-                        className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                        onChangeText={(txt) => setFormArtigo({ ...formArtigo, nome: txt })}
+                        sector={selectedSector}
+                        onChangeSector={setSelectedSector}
+                        context="todos"
+                        accentColor="emerald"
+                        required
+                        placeholder="Escreva primeiras palavras (ex: cimento, software, racao)..."
+                        onSelectSuggestion={(sel) => {
+                          const kw = sel.keyword;
+                          if (kw) {
+                            setFormArtigo(prev => ({
+                              ...prev,
+                              nome: sel.text,
+                              tipo: kw.categoriaVenda === 'Servicos' && kw.categoriaCompra !== 'Mercadorias' ? 'Servico' : prev.tipo,
+                              unidade: kw.unidade || prev.unidade,
+                              taxa_iva: isRegimeIspc ? 0 : (typeof kw.taxaIva === 'number' ? kw.taxaIva : prev.taxa_iva)
+                            }));
+                          }
+                        }}
                       />
                     </div>
                     <div className="grid grid-cols-2 gap-2">
@@ -3208,8 +3425,8 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                             </div>
                           </div>
 
-                          {/* Live Balance Footer */}
-                          <div className="pt-3 border-t border-slate-100 bg-indigo-50/30 p-3 rounded-xl space-y-1.5">
+                          {/* Live Balance Footer + Ver Extrato */}
+                          <div className="pt-3 border-t border-slate-100 bg-indigo-50/30 p-3 rounded-xl space-y-2">
                             <p className="text-[10px] font-bold text-indigo-950 uppercase flex justify-between">
                               <span>{conta.nivel === 'Integradora' ? 'Subtotal Agrupado:' : `Movimentos (${selectedPeriod}):`}</span>
                               <span className="font-mono text-indigo-900 font-black">
@@ -3224,6 +3441,19 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                                 Crédito: {(conta.credito || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })}
                               </div>
                             </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setExtratoModalPeriodo(selectedPeriod || 'todos');
+                                setExtratoModalInicio('');
+                                setExtratoModalFim('');
+                                setExtratoContaModal({ contaCodigo: conta.codigo, contaNome: conta.nome });
+                              }}
+                              className="w-full py-1.5 bg-white hover:bg-indigo-900 hover:text-white text-indigo-900 border border-indigo-200 rounded-lg text-[11px] font-bold transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                            >
+                              <Eye size={13} />
+                              <span>Ver Extrato da Conta (Por Período)</span>
+                            </button>
                           </div>
                         </div>
                       ))}
@@ -3352,7 +3582,14 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                     </select>
                   </div>
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Fornecedor Cadastrado (Opcional)</label>
+                    <label className="block font-bold text-slate-700 mb-1">Filtrar &amp; Selecionar Fornecedor</label>
+                    <input
+                      type="text"
+                      placeholder="Filtrar fornecedor por nome/NUIT..."
+                      value={fornecedorSearch}
+                      onChange={(e) => setFornecedorSearch(e.target.value)}
+                      className="w-full px-3 py-1.5 mb-1.5 border border-slate-200 rounded-lg text-[11px] bg-slate-50 focus:bg-white focus:outline-none focus:ring-1 focus:ring-blue-900"
+                    />
                     <select
                       value={formCompra.terceiro_id}
                       onChange={(e) => {
@@ -3371,9 +3608,19 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                       className="w-full px-3 py-2 border border-slate-200 rounded-xl font-semibold"
                     >
                       <option value="">-- Introduzir manualmente --</option>
-                      {terceiros.filter(t => t.tipo === 'Fornecedor' || t.tipo === 'Ambos').map(t => (
-                        <option key={t.id} value={t.id}>{t.nome} ({t.nuit || 'Sem NUIT'})</option>
-                      ))}
+                      {terceiros
+                        .filter(t => {
+                          if (t.tipo !== 'Fornecedor' && t.tipo !== 'Ambos') return false;
+                          if (!fornecedorSearch.trim()) return true;
+                          const q = normalizeSearchText(fornecedorSearch);
+                          return (
+                            normalizeSearchText(t.nome).includes(q) ||
+                            normalizeSearchText(t.nuit || '').includes(q)
+                          );
+                        })
+                        .map(t => (
+                          <option key={t.id} value={t.id}>{t.nome} ({t.nuit || 'Sem NUIT'})</option>
+                        ))}
                     </select>
                   </div>
                 </div>
@@ -3384,11 +3631,30 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                     <input
                       type="text"
                       required
-                      placeholder="Ex: Movelaria Maputo Lda"
+                      list="lista-fornecedores-erp"
+                      placeholder="Escreva primeiras letras do fornecedor..."
                       value={formCompra.fornecedor}
-                      onChange={(e) => setFormCompra({ ...formCompra, fornecedor: e.target.value })}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        const match = terceiros.find(
+                          t => (t.tipo === 'Fornecedor' || t.tipo === 'Ambos') && normalizeSearchText(t.nome) === normalizeSearchText(val)
+                        );
+                        setFormCompra({
+                          ...formCompra,
+                          fornecedor: val,
+                          terceiro_id: match ? match.id : formCompra.terceiro_id,
+                          nuit_fornecedor: match?.nuit ? match.nuit : formCompra.nuit_fornecedor
+                        });
+                      }}
                       className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-900"
                     />
+                    <datalist id="lista-fornecedores-erp">
+                      {terceiros
+                        .filter(t => t.tipo === 'Fornecedor' || t.tipo === 'Ambos')
+                        .map(t => (
+                          <option key={t.id} value={t.nome}>{t.nuit || ''}</option>
+                        ))}
+                    </datalist>
                   </div>
                   <div>
                     <label className="block font-bold text-slate-700 mb-1">NUIT do Fornecedor</label>
@@ -3425,7 +3691,14 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                     />
                   </div>
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Artigo / Stock (Opcional)</label>
+                    <label className="block font-bold text-slate-700 mb-1">Artigo / Stock (Filtrar)</label>
+                    <input
+                      type="text"
+                      placeholder="Filtrar artigo por nome/SKU..."
+                      value={artigoCompraSearch}
+                      onChange={(e) => setArtigoCompraSearch(e.target.value)}
+                      className="w-full px-3 py-1.5 mb-1.5 border border-slate-200 rounded-lg text-[11px] bg-slate-50 focus:bg-white focus:outline-none focus:ring-1 focus:ring-blue-900"
+                    />
                     <select
                       value={formCompra.artigo_id}
                       onChange={(e) => {
@@ -3447,23 +3720,54 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                       className="w-full px-3 py-2 border border-slate-200 rounded-xl font-semibold"
                     >
                       <option value="">-- Descrição livre --</option>
-                      {artigos.map(a => (
-                        <option key={a.id} value={a.id}>{a.codigo} — {a.nome} ({a.preco_compra.toLocaleString('pt-MZ')} MT)</option>
-                      ))}
+                      {artigos
+                        .filter(a => {
+                          if (!artigoCompraSearch.trim()) return true;
+                          const q = normalizeSearchText(artigoCompraSearch);
+                          return normalizeSearchText(a.nome).includes(q) || normalizeSearchText(a.codigo).includes(q);
+                        })
+                        .map(a => (
+                          <option key={a.id} value={a.id}>{a.codigo} — {a.nome} ({a.preco_compra.toLocaleString('pt-MZ')} MT)</option>
+                        ))}
                     </select>
                   </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                   <div className="sm:col-span-3">
-                    <label className="block font-bold text-slate-700 mb-1">Descrição do Serviço / Insumo *</label>
-                    <input
-                      type="text"
-                      required
-                      placeholder="Ex: Compra de mobiliário e resmas de papel para o escritório"
+                    <label className="block font-bold text-slate-700 mb-1">Descrição do Serviço / Insumo (Filtro por Sector) *</label>
+                    <SectorKeywordAutocomplete
                       value={formCompra.descricao}
-                      onChange={(e) => setFormCompra({ ...formCompra, descricao: e.target.value })}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-900"
+                      onChangeText={(txt) => setFormCompra({ ...formCompra, descricao: txt })}
+                      sector={selectedSector}
+                      onChangeSector={setSelectedSector}
+                      context="compra"
+                      artigos={artigos}
+                      accentColor="blue"
+                      required
+                      placeholder="Escreva primeiras palavras (ex: cimento, gasoleo, energia, renda)..."
+                      onSelectSuggestion={(sel) => {
+                        if (sel.source === 'artigo' && sel.artigo) {
+                          const art = sel.artigo;
+                          const qty = Math.max(1, Number(formCompra.quantidade) || 1);
+                          setFormCompra(prev => ({
+                            ...prev,
+                            artigo_id: art.id,
+                            descricao: art.nome,
+                            categoria: art.tipo === 'Servico' ? 'Servicos' : 'Mercadorias',
+                            taxa_iva: isRegimeIspc ? 0 : art.taxa_iva,
+                            valor_base: art.preco_compra > 0 ? Number((art.preco_compra * qty).toFixed(2)) : prev.valor_base
+                          }));
+                        } else if (sel.keyword) {
+                          const kw = sel.keyword;
+                          setFormCompra(prev => ({
+                            ...prev,
+                            descricao: sel.text,
+                            categoria: kw.categoriaCompra || prev.categoria,
+                            taxa_iva: isRegimeIspc ? 0 : (typeof kw.taxaIva === 'number' ? kw.taxaIva : prev.taxa_iva)
+                          }));
+                        }
+                      }}
                     />
                   </div>
                   <div>
@@ -3697,7 +4001,14 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                     </select>
                   </div>
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Cliente Cadastrado (Opcional)</label>
+                    <label className="block font-bold text-slate-700 mb-1">Filtrar &amp; Selecionar Cliente</label>
+                    <input
+                      type="text"
+                      placeholder="Filtrar cliente por nome/NUIT..."
+                      value={clienteSearch}
+                      onChange={(e) => setClienteSearch(e.target.value)}
+                      className="w-full px-3 py-1.5 mb-1.5 border border-slate-200 rounded-lg text-[11px] bg-slate-50 focus:bg-white focus:outline-none focus:ring-1 focus:ring-emerald-800"
+                    />
                     <select
                       value={formVenda.terceiro_id}
                       onChange={(e) => {
@@ -3716,9 +4027,19 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                       className="w-full px-3 py-2 border border-slate-200 rounded-xl font-semibold"
                     >
                       <option value="">-- Introduzir manualmente --</option>
-                      {terceiros.filter(t => t.tipo === 'Cliente' || t.tipo === 'Ambos').map(t => (
-                        <option key={t.id} value={t.id}>{t.nome} ({t.nuit || 'Sem NUIT'})</option>
-                      ))}
+                      {terceiros
+                        .filter(t => {
+                          if (t.tipo !== 'Cliente' && t.tipo !== 'Ambos') return false;
+                          if (!clienteSearch.trim()) return true;
+                          const q = normalizeSearchText(clienteSearch);
+                          return (
+                            normalizeSearchText(t.nome).includes(q) ||
+                            normalizeSearchText(t.nuit || '').includes(q)
+                          );
+                        })
+                        .map(t => (
+                          <option key={t.id} value={t.id}>{t.nome} ({t.nuit || 'Sem NUIT'})</option>
+                        ))}
                     </select>
                   </div>
                 </div>
@@ -3729,11 +4050,30 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                     <input
                       type="text"
                       required
-                      placeholder="Ex: Companhia Agrícola de Chókwè SA"
+                      list="lista-clientes-erp"
+                      placeholder="Escreva primeiras letras do cliente..."
                       value={formVenda.cliente}
-                      onChange={(e) => setFormVenda({ ...formVenda, cliente: e.target.value })}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        const match = terceiros.find(
+                          t => (t.tipo === 'Cliente' || t.tipo === 'Ambos') && normalizeSearchText(t.nome) === normalizeSearchText(val)
+                        );
+                        setFormVenda({
+                          ...formVenda,
+                          cliente: val,
+                          terceiro_id: match ? match.id : formVenda.terceiro_id,
+                          nuit_cliente: match?.nuit ? match.nuit : formVenda.nuit_cliente
+                        });
+                      }}
                       className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-800"
                     />
+                    <datalist id="lista-clientes-erp">
+                      {terceiros
+                        .filter(t => t.tipo === 'Cliente' || t.tipo === 'Ambos')
+                        .map(t => (
+                          <option key={t.id} value={t.nome}>{t.nuit || ''}</option>
+                        ))}
+                    </datalist>
                   </div>
                   <div>
                     <label className="block font-bold text-slate-700 mb-1">NUIT do Cliente</label>
@@ -3770,7 +4110,14 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                     />
                   </div>
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Artigo / Serviço (Opcional)</label>
+                    <label className="block font-bold text-slate-700 mb-1">Artigo / Serviço (Filtrar)</label>
+                    <input
+                      type="text"
+                      placeholder="Filtrar artigo/serviço..."
+                      value={artigoVendaSearch}
+                      onChange={(e) => setArtigoVendaSearch(e.target.value)}
+                      className="w-full px-3 py-1.5 mb-1.5 border border-slate-200 rounded-lg text-[11px] bg-slate-50 focus:bg-white focus:outline-none focus:ring-1 focus:ring-emerald-800"
+                    />
                     <select
                       value={formVenda.artigo_id}
                       onChange={(e) => {
@@ -3792,23 +4139,54 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                       className="w-full px-3 py-2 border border-slate-200 rounded-xl font-semibold"
                     >
                       <option value="">-- Descrição livre --</option>
-                      {artigos.map(a => (
-                        <option key={a.id} value={a.id}>{a.codigo} — {a.nome} ({a.preco_venda.toLocaleString('pt-MZ')} MT)</option>
-                      ))}
+                      {artigos
+                        .filter(a => {
+                          if (!artigoVendaSearch.trim()) return true;
+                          const q = normalizeSearchText(artigoVendaSearch);
+                          return normalizeSearchText(a.nome).includes(q) || normalizeSearchText(a.codigo).includes(q);
+                        })
+                        .map(a => (
+                          <option key={a.id} value={a.id}>{a.codigo} — {a.nome} ({a.preco_venda.toLocaleString('pt-MZ')} MT)</option>
+                        ))}
                     </select>
                   </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                   <div className="sm:col-span-3">
-                    <label className="block font-bold text-slate-700 mb-1">Descrição do Serviço / Produto *</label>
-                    <input
-                      type="text"
-                      required
-                      placeholder="Ex: Licenciamento do software ERP e serviços de implementação"
+                    <label className="block font-bold text-slate-700 mb-1">Descrição do Serviço / Produto (Filtro por Sector) *</label>
+                    <SectorKeywordAutocomplete
                       value={formVenda.descricao}
-                      onChange={(e) => setFormVenda({ ...formVenda, descricao: e.target.value })}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-800"
+                      onChangeText={(txt) => setFormVenda({ ...formVenda, descricao: txt })}
+                      sector={selectedSector}
+                      onChangeSector={setSelectedSector}
+                      context="venda"
+                      artigos={artigos}
+                      accentColor="emerald"
+                      required
+                      placeholder="Escreva primeiras palavras (ex: licenciamento, empreitada, refeicoes)..."
+                      onSelectSuggestion={(sel) => {
+                        if (sel.source === 'artigo' && sel.artigo) {
+                          const art = sel.artigo;
+                          const qty = Math.max(1, Number(formVenda.quantidade) || 1);
+                          setFormVenda(prev => ({
+                            ...prev,
+                            artigo_id: art.id,
+                            descricao: art.nome,
+                            categoria: art.tipo === 'Produto' ? 'Produtos' : 'Servicos',
+                            taxa_iva: isRegimeIspc ? 0 : art.taxa_iva,
+                            valor_base: art.preco_venda > 0 ? Number((art.preco_venda * qty).toFixed(2)) : prev.valor_base
+                          }));
+                        } else if (sel.keyword) {
+                          const kw = sel.keyword;
+                          setFormVenda(prev => ({
+                            ...prev,
+                            descricao: sel.text,
+                            categoria: kw.categoriaVenda || prev.categoria,
+                            taxa_iva: isRegimeIspc ? 0 : (typeof kw.taxaIva === 'number' ? kw.taxaIva : prev.taxa_iva)
+                          }));
+                        }
+                      }}
                     />
                   </div>
                   <div>
@@ -4042,14 +4420,27 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                 </div>
 
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">Descrição do Movimento *</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="Ex: Pagamento de taxa de licença comercial ou aporte"
+                  <label className="block font-bold text-slate-700 mb-1">Descrição do Movimento (Filtro por Sector) *</label>
+                  <SectorKeywordAutocomplete
                     value={formCaixa.descricao}
-                    onChange={(e) => setFormCaixa({ ...formCaixa, descricao: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900"
+                    onChangeText={(txt) => setFormCaixa({ ...formCaixa, descricao: txt })}
+                    sector={selectedSector}
+                    onChangeSector={setSelectedSector}
+                    context="caixa"
+                    artigos={artigos}
+                    accentColor="slate"
+                    required
+                    placeholder="Escreva primeiras palavras (ex: alvara, energia, renda, comissao)..."
+                    onSelectSuggestion={(sel) => {
+                      if (sel.keyword) {
+                        const kw = sel.keyword;
+                        setFormCaixa(prev => ({
+                          ...prev,
+                          descricao: sel.text,
+                          categoria: kw.categoriaCaixa || prev.categoria
+                        }));
+                      }
+                    }}
                   />
                 </div>
 
@@ -4058,11 +4449,17 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                     <label className="block font-bold text-slate-700 mb-1">Entidade / Terceiro</label>
                     <input
                       type="text"
+                      list="lista-terceiros-caixa"
                       placeholder="Ex: Millennium BIM / Fornecedor / Cliente"
                       value={formCaixa.entidade}
                       onChange={(e) => setFormCaixa({ ...formCaixa, entidade: e.target.value })}
                       className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900"
                     />
+                    <datalist id="lista-terceiros-caixa">
+                      {terceiros.map(t => (
+                        <option key={t.id} value={t.nome}>{t.tipo}</option>
+                      ))}
+                    </datalist>
                   </div>
                   <div>
                     <label className="block font-bold text-slate-700 mb-1">Valor Total (MT) *</label>
@@ -4133,6 +4530,169 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
           </div>
         )}
       </AnimatePresence>
+
+      {/* MODAL EXTRATO DE CONTA PGC COM ESCOLHA DE PERÍODO */}
+      {extratoContaModal && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 p-6 max-w-4xl w-full shadow-2xl space-y-4 max-h-[90vh] flex flex-col">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-3">
+              <div>
+                <span className="text-[11px] font-mono font-bold text-indigo-900 uppercase">
+                  Extrato de Conta PGC · {extratoContaModal.contaCodigo}
+                </span>
+                <h3 className="text-base font-bold text-slate-950">{extratoContaModal.contaNome}</h3>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const rows = ['Data;Documento;Origem;Descricao;Debito_MZN;Credito_MZN;Saldo_Acumulado_MZN'];
+                    (extratoModalData?.movimentos || []).forEach(m => {
+                      rows.push(
+                        `"${m.data}";"${m.documento}";"${m.origem}";"${m.descricao.replace(/"/g, '""')}";${m.debito.toFixed(2)};${m.credito.toFixed(2)};${m.saldo_acumulado.toFixed(2)}`
+                      );
+                    });
+                    const csv = '\uFEFF' + rows.join('\n');
+                    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `extrato_pgc_${extratoContaModal.contaCodigo}.csv`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                  }}
+                  className="px-3 py-1.5 bg-slate-900 hover:bg-slate-950 text-white rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Download size={13} />
+                  <span>Exportar CSV</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setExtratoContaModal(null)}
+                  className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold cursor-pointer"
+                >
+                  Fechar ✕
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs">
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Período</label>
+                <select
+                  value={extratoModalInicio || extratoModalFim ? 'todos' : extratoModalPeriodo}
+                  disabled={Boolean(extratoModalInicio || extratoModalFim)}
+                  onChange={e => setExtratoModalPeriodo(e.target.value)}
+                  className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg bg-white disabled:bg-slate-100"
+                >
+                  <option value="todos">Todos os Períodos</option>
+                  {periodosDisponiveis.map(p => (
+                    <option key={p.value} value={p.value}>{p.label}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Data Inicial</label>
+                <input
+                  type="date"
+                  value={extratoModalInicio}
+                  onChange={e => setExtratoModalInicio(e.target.value)}
+                  className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg bg-white font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Data Final</label>
+                <div className="flex gap-1.5">
+                  <input
+                    type="date"
+                    value={extratoModalFim}
+                    onChange={e => setExtratoModalFim(e.target.value)}
+                    className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg bg-white font-mono"
+                  />
+                  {(extratoModalInicio || extratoModalFim) && (
+                    <button
+                      type="button"
+                      onClick={() => { setExtratoModalInicio(''); setExtratoModalFim(''); }}
+                      className="px-2 py-1 border border-slate-200 rounded-lg bg-white text-slate-600 cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+              <div className="border border-slate-200 rounded-lg p-2.5">
+                <span className="text-[10px] text-slate-500 block">Saldo Anterior</span>
+                <span className="font-mono tabular-nums font-bold text-slate-800">
+                  {(extratoModalData?.saldoAnterior || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT
+                </span>
+              </div>
+              <div className="border border-slate-200 rounded-lg p-2.5">
+                <span className="text-[10px] text-slate-500 block">Total Débito</span>
+                <span className="font-mono tabular-nums font-bold text-blue-900">
+                  {(extratoModalData?.totalDebito || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT
+                </span>
+              </div>
+              <div className="border border-slate-200 rounded-lg p-2.5">
+                <span className="text-[10px] text-slate-500 block">Total Crédito</span>
+                <span className="font-mono tabular-nums font-bold text-indigo-900">
+                  {(extratoModalData?.totalCredito || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT
+                </span>
+              </div>
+              <div className="border border-slate-200 rounded-lg p-2.5 bg-slate-900 text-white">
+                <span className="text-[10px] text-slate-300 block">Saldo Final</span>
+                <span className="font-mono tabular-nums font-bold">
+                  {(extratoModalData?.saldoFinal || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT
+                </span>
+              </div>
+            </div>
+
+            <div className="overflow-y-auto border border-slate-200 rounded-xl flex-1">
+              <table className="w-full text-left text-xs">
+                <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                  <tr>
+                    <th className="p-2.5">Data</th>
+                    <th className="p-2.5">Documento</th>
+                    <th className="p-2.5">Origem</th>
+                    <th className="p-2.5">Descrição</th>
+                    <th className="p-2.5 text-right">Débito</th>
+                    <th className="p-2.5 text-right">Crédito</th>
+                    <th className="p-2.5 text-right">Saldo Acumulado</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {(extratoModalData?.movimentos || []).map(mov => (
+                    <tr key={mov.id} className="hover:bg-slate-50/80">
+                      <td className="p-2.5 font-mono text-slate-600 whitespace-nowrap">{mov.data}</td>
+                      <td className="p-2.5 font-mono font-semibold text-slate-800 whitespace-nowrap">{mov.documento}</td>
+                      <td className="p-2.5 text-slate-600 whitespace-nowrap">{mov.origem}</td>
+                      <td className="p-2.5 text-slate-900">{mov.descricao}</td>
+                      <td className="p-2.5 text-right font-mono tabular-nums text-blue-900">
+                        {mov.debito > 0 ? `${mov.debito.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT` : '—'}
+                      </td>
+                      <td className="p-2.5 text-right font-mono tabular-nums text-indigo-900">
+                        {mov.credito > 0 ? `${mov.credito.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT` : '—'}
+                      </td>
+                      <td className="p-2.5 text-right font-mono tabular-nums font-bold text-slate-950">
+                        {mov.saldo_acumulado.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT
+                      </td>
+                    </tr>
+                  ))}
+                  {(extratoModalData?.movimentos || []).length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="p-8 text-center text-slate-400">
+                        Nenhum movimento encontrado nesta conta para o período selecionado.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* MODAL DE VISUALIZAÇÃO E IMPRESSÃO A4 PROFISSIONAL */}
       {selectedDocA4 && (

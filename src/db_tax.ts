@@ -30,6 +30,7 @@ import {
   PeriodoFechoItem,
   OrcamentoLinhaItem,
   RazaoContaMovimento,
+  ExtratoMovimentoGeralItem,
   IndicadoresGestao
 } from './types';
 import {
@@ -2595,11 +2596,19 @@ export function deleteLancamentoContabil(id: string): { ok: boolean; erro?: stri
   return { ok: true };
 }
 
-// Razão Geral (Extrato Cronológico de qualquer conta PGC)
-export function getRazaoGeralConta(contaCodigo: string, periodo?: string): {
+// Razão Geral (Extrato Cronológico de qualquer conta PGC com opção de Período ou Intervalo de Datas)
+export function getRazaoGeralConta(
+  contaCodigo: string,
+  periodo?: string,
+  opcoes?: { dataInicio?: string; dataFim?: string }
+): {
   contaCodigo: string;
   contaNome: string;
   natureza: string;
+  periodo: string;
+  dataInicio: string;
+  dataFim: string;
+  saldoAnterior: number;
   movimentos: RazaoContaMovimento[];
   totalDebito: number;
   totalCredito: number;
@@ -2607,6 +2616,10 @@ export function getRazaoGeralConta(contaCodigo: string, periodo?: string): {
 } {
   const info = PLANO_CONTAS_PGC_MOZAMBIQUE.find(c => c.codigo === contaCodigo);
   const natureza = info?.natureza || 'Devedora';
+  const dataInicio = (opcoes?.dataInicio || '').trim();
+  const dataFim = (opcoes?.dataFim || '').trim();
+  const hasDateRange = Boolean(dataInicio || dataFim);
+  const sourcePeriod = hasDateRange ? 'todos' : periodo;
   const raw: Array<Omit<RazaoContaMovimento, 'saldo_acumulado'>> = [];
 
   const matchesCode = (target: string) => {
@@ -2617,9 +2630,9 @@ export function getRazaoGeralConta(contaCodigo: string, periodo?: string): {
     return target === contaCodigo;
   };
 
-  const vendas = getVendas(periodo).filter(v => v.estado !== 'Anulado' && v.tipo_documento !== 'PF');
-  const compras = getCompras(periodo).filter(c => c.estado !== 'Cancelado');
-  const caixa = getCaixa(periodo);
+  const vendas = getVendas(sourcePeriod).filter(v => v.estado !== 'Anulado' && v.tipo_documento !== 'PF');
+  const compras = getCompras(sourcePeriod).filter(c => c.estado !== 'Cancelado');
+  const caixa = getCaixa(sourcePeriod);
   const vendaIds = new Set(vendas.map(v => v.id));
   const compraIds = new Set(compras.map(c => c.id));
 
@@ -2718,15 +2731,16 @@ export function getRazaoGeralConta(contaCodigo: string, periodo?: string): {
 
   const folha = summarizeFolhaReal(employees);
   const dtNow = getCurrentDateFormatted();
+  const folhaPeriodTag = periodo && periodo !== 'todos' ? periodo : getCurrentPeriod();
   if (folha.salariosBrutosAjustados > 0) {
-    if (matchesCode('6.2.2')) pushMov('folha_622', dtNow, `FOLHA-${periodo || 'MES'}`, 'Folha Salarial', 'Remunerações Ilíquidas do Período', 'D', folha.salariosBrutosAjustados);
-    if (matchesCode('6.2.3')) pushMov('folha_623', dtNow, `FOLHA-${periodo || 'MES'}`, 'Folha Salarial', 'Encargos Patronais INSS (4%)', 'D', folha.inssEmpresa);
-    if (matchesCode('4.4.2.1')) pushMov('folha_4421', dtNow, `FOLHA-${periodo || 'MES'}`, 'Folha Salarial', 'IRPS Retido na Fonte (M/19)', 'C', folha.irpsRetido);
-    if (matchesCode('4.4.9.1')) pushMov('folha_4491', dtNow, `FOLHA-${periodo || 'MES'}`, 'Folha Salarial', 'INSS Global a Pagar (7%)', 'C', Number((folha.inssTrabalhador + folha.inssEmpresa).toFixed(2)));
-    if (matchesCode('4.5.2.1')) pushMov('folha_4521', dtNow, `FOLHA-${periodo || 'MES'}`, 'Folha Salarial', 'Salários Líquidos a Pagar', 'C', folha.salariosLiquidos);
+    if (matchesCode('6.2.2')) pushMov('folha_622', dtNow, `FOLHA-${folhaPeriodTag}`, 'Folha Salarial', 'Remunerações Ilíquidas do Período', 'D', folha.salariosBrutosAjustados);
+    if (matchesCode('6.2.3')) pushMov('folha_623', dtNow, `FOLHA-${folhaPeriodTag}`, 'Folha Salarial', 'Encargos Patronais INSS (4%)', 'D', folha.inssEmpresa);
+    if (matchesCode('4.4.2.1')) pushMov('folha_4421', dtNow, `FOLHA-${folhaPeriodTag}`, 'Folha Salarial', 'IRPS Retido na Fonte (M/19)', 'C', folha.irpsRetido);
+    if (matchesCode('4.4.9.1')) pushMov('folha_4491', dtNow, `FOLHA-${folhaPeriodTag}`, 'Folha Salarial', 'INSS Global a Pagar (7%)', 'C', Number((folha.inssTrabalhador + folha.inssEmpresa).toFixed(2)));
+    if (matchesCode('4.5.2.1')) pushMov('folha_4521', dtNow, `FOLHA-${folhaPeriodTag}`, 'Folha Salarial', 'Salários Líquidos a Pagar', 'C', folha.salariosLiquidos);
   }
 
-  getLancamentosContabeis(periodo).forEach(lanc => {
+  getLancamentosContabeis(sourcePeriod).forEach(lanc => {
     (lanc.linhas || []).forEach(lin => {
       if (matchesCode(lin.conta_codigo)) {
         pushMov(
@@ -2743,11 +2757,28 @@ export function getRazaoGeralConta(contaCodigo: string, periodo?: string): {
   });
 
   raw.sort((a, b) => a.data.localeCompare(b.data));
-  let saldo = 0;
+
+  let saldoAnterior = 0;
+  const filteredRaw = raw.filter(m => {
+    if (dataInicio && m.data < dataInicio) {
+      if (natureza === 'Credora') {
+        saldoAnterior = Number((saldoAnterior + m.credito - m.debito).toFixed(2));
+      } else {
+        saldoAnterior = Number((saldoAnterior + m.debito - m.credito).toFixed(2));
+      }
+      return false;
+    }
+    if (dataFim && m.data > dataFim) {
+      return false;
+    }
+    return true;
+  });
+
+  let saldo = saldoAnterior;
   let totalDebito = 0;
   let totalCredito = 0;
 
-  const movimentos: RazaoContaMovimento[] = raw.map(m => {
+  const movimentos: RazaoContaMovimento[] = filteredRaw.map(m => {
     totalDebito = Number((totalDebito + m.debito).toFixed(2));
     totalCredito = Number((totalCredito + m.credito).toFixed(2));
     if (natureza === 'Credora') {
@@ -2762,10 +2793,242 @@ export function getRazaoGeralConta(contaCodigo: string, periodo?: string): {
     contaCodigo,
     contaNome: info?.nome || `Conta ${contaCodigo}`,
     natureza,
+    periodo: periodo || 'todos',
+    dataInicio,
+    dataFim,
+    saldoAnterior,
     movimentos,
     totalDebito,
     totalCredito,
     saldoFinal: saldo
+  };
+}
+
+// Extrato Geral de Movimentos (Caixa, Compras, Vendas, Diário Geral e Folha Salarial) com escolha de período
+export function getExtratoMovimentosGeral(opcoes?: {
+  periodo?: string;
+  dataInicio?: string;
+  dataFim?: string;
+  origem?: string;
+  tipo?: 'Todos' | 'Entrada_Debito' | 'Saida_Credito';
+  pesquisa?: string;
+}): {
+  periodo: string;
+  dataInicio: string;
+  dataFim: string;
+  saldoAnterior: number;
+  movimentos: ExtratoMovimentoGeralItem[];
+  totalEntradas: number;
+  totalSaidas: number;
+  saldoFinal: number;
+  periodosDisponiveis: { value: string; label: string }[];
+} {
+  const periodo = (opcoes?.periodo || 'todos').trim() || 'todos';
+  const dataInicio = (opcoes?.dataInicio || '').trim();
+  const dataFim = (opcoes?.dataFim || '').trim();
+  const origemFilter = (opcoes?.origem || 'Todas').trim();
+  const tipoFilter = opcoes?.tipo || 'Todos';
+  const pesquisa = (opcoes?.pesquisa || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+
+  const hasDateRange = Boolean(dataInicio || dataFim);
+  const srcPeriod = hasDateRange ? 'todos' : periodo;
+
+  const raw: Array<Omit<ExtratoMovimentoGeralItem, 'saldo_acumulado'>> = [];
+
+  const pushEntry = (item: Omit<ExtratoMovimentoGeralItem, 'saldo_acumulado' | 'valor_entrada' | 'valor_saida'> & { valor: number }) => {
+    const val = Number((Number(item.valor) || 0).toFixed(2));
+    if (val <= 0) return;
+    raw.push({
+      id: item.id,
+      data: item.data || getCurrentDateFormatted(),
+      periodo: item.periodo || getCurrentPeriod(),
+      documento: item.documento,
+      entidade: item.entidade,
+      origem: item.origem,
+      conta_pgc: item.conta_pgc,
+      descricao: item.descricao,
+      tipo: item.tipo,
+      valor_entrada: item.tipo === 'Entrada_Debito' ? val : 0,
+      valor_saida: item.tipo === 'Saida_Credito' ? val : 0
+    });
+  };
+
+  getCaixa(srcPeriod).forEach(cx => {
+    pushEntry({
+      id: `ext_cx_${cx.id}`,
+      data: cx.data,
+      periodo: cx.periodo,
+      documento: cx.documento_ref || `CX-${cx.id.slice(-4)}`,
+      entidade: cx.entidade || 'Tesouraria / Caixa',
+      origem: 'Livro de Caixa',
+      conta_pgc: cx.metodo === 'Caixa' ? '1.1' : '1.2.1',
+      descricao: cx.descricao,
+      tipo: cx.tipo === 'Entrada' ? 'Entrada_Debito' : 'Saida_Credito',
+      valor: cx.valor
+    });
+  });
+
+  getCompras(srcPeriod)
+    .filter(c => c.estado !== 'Cancelado')
+    .forEach(c => {
+      const isNC = c.tipo_documento === 'NC';
+      const contaPgc =
+        c.categoria === 'Mercadorias' || c.categoria === 'Insumos'
+          ? '6.1.1.2'
+          : c.categoria === 'Equipamentos'
+          ? '3.2.2'
+          : c.categoria === 'Renda'
+          ? '6.3.2.3.2'
+          : c.categoria === 'Transporte'
+          ? '6.3.2.1.3'
+          : '6.3.2';
+      pushEntry({
+        id: `ext_cp_${c.id}`,
+        data: c.data,
+        periodo: c.periodo,
+        documento: c.numero_factura,
+        entidade: c.fornecedor,
+        origem: 'Compras',
+        conta_pgc: contaPgc,
+        descricao: `${c.descricao} (${c.estado})`,
+        tipo: isNC ? 'Entrada_Debito' : 'Saida_Credito',
+        valor: Number(c.total_com_iva || c.valor_base + (c.valor_iva || 0))
+      });
+    });
+
+  getVendas(srcPeriod)
+    .filter(v => v.estado !== 'Anulado' && v.tipo_documento !== 'PF')
+    .forEach(v => {
+      const isNC = v.tipo_documento === 'NC';
+      const contaPgc = v.categoria === 'Produtos' ? '7.1.1' : v.categoria === 'Outros' ? '7.6' : '7.2';
+      pushEntry({
+        id: `ext_vd_${v.id}`,
+        data: v.data,
+        periodo: v.periodo,
+        documento: v.numero_factura,
+        entidade: v.cliente,
+        origem: 'Facturação',
+        conta_pgc: contaPgc,
+        descricao: `${v.descricao} (${v.estado})`,
+        tipo: isNC ? 'Saida_Credito' : 'Entrada_Debito',
+        valor: Number(v.total_com_iva || v.valor_base + (v.valor_iva || 0))
+      });
+    });
+
+  getLancamentosContabeis(srcPeriod).forEach(lanc => {
+    (lanc.linhas || []).forEach(lin => {
+      pushEntry({
+        id: `ext_di_${lanc.id}_${lin.id}`,
+        data: lanc.data,
+        periodo: lanc.periodo,
+        documento: lanc.numero_lancamento,
+        entidade: lin.terceiro_nome || lanc.diario.replace('_', ' '),
+        origem: 'Diário Geral',
+        conta_pgc: lin.conta_codigo,
+        descricao: `${lanc.descricao} · ${lin.conta_nome}`,
+        tipo: lin.tipo === 'DEBITO' ? 'Entrada_Debito' : 'Saida_Credito',
+        valor: lin.valor
+      });
+    });
+  });
+
+  const folha = summarizeFolhaReal(employees);
+  const dtNow = getCurrentDateFormatted();
+  const perFolha = periodo !== 'todos' ? periodo : getCurrentPeriod();
+  if (folha.salariosBrutosAjustados > 0) {
+    pushEntry({
+      id: 'ext_folha_liq',
+      data: dtNow,
+      periodo: perFolha,
+      documento: `FOLHA-${perFolha}`,
+      entidade: 'Colaboradores (Líquido)',
+      origem: 'Folha Salarial',
+      conta_pgc: '4.5.2.1',
+      descricao: 'Salários Líquidos Processados do Período',
+      tipo: 'Saida_Credito',
+      valor: folha.salariosLiquidos
+    });
+    pushEntry({
+      id: 'ext_folha_inss',
+      data: dtNow,
+      periodo: perFolha,
+      documento: `INSS-${perFolha}`,
+      entidade: 'INSS Moçambique (7%)',
+      origem: 'Folha Salarial',
+      conta_pgc: '4.4.9.1',
+      descricao: 'Contribuição Segurança Social (3% Trab + 4% Emp)',
+      tipo: 'Saida_Credito',
+      valor: Number((folha.inssTrabalhador + folha.inssEmpresa).toFixed(2))
+    });
+    if (folha.irpsRetido > 0) {
+      pushEntry({
+        id: `ext_folha_irps`,
+        data: dtNow,
+        periodo: perFolha,
+        documento: `IRPS-${perFolha}`,
+        entidade: 'AT Moçambique (M/19)',
+        origem: 'Folha Salarial',
+        conta_pgc: '4.4.2.1',
+        descricao: 'IRPS Retido na Fonte sobre Remunerações',
+        tipo: 'Saida_Credito',
+        valor: folha.irpsRetido
+      });
+    }
+  }
+
+  raw.sort((a, b) => a.data.localeCompare(b.data));
+
+  const matchesNonDateFilters = (item: Omit<ExtratoMovimentoGeralItem, 'saldo_acumulado'>) => {
+    if (origemFilter && origemFilter !== 'Todas' && item.origem !== origemFilter) return false;
+    if (tipoFilter !== 'Todos' && item.tipo !== tipoFilter) return false;
+    if (pesquisa) {
+      const hay = `${item.documento} ${item.entidade} ${item.origem} ${item.conta_pgc} ${item.descricao}`
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase();
+      if (!hay.includes(pesquisa)) return false;
+    }
+    return true;
+  };
+
+  let saldoAnterior = 0;
+  const filtered = raw.filter(item => {
+    if (!matchesNonDateFilters(item)) return false;
+    if (dataInicio && item.data < dataInicio) {
+      saldoAnterior = Number((saldoAnterior + item.valor_entrada - item.valor_saida).toFixed(2));
+      return false;
+    }
+    if (dataFim && item.data > dataFim) {
+      return false;
+    }
+    return true;
+  });
+
+  let saldo = saldoAnterior;
+  let totalEntradas = 0;
+  let totalSaidas = 0;
+
+  const movimentos: ExtratoMovimentoGeralItem[] = filtered.map(item => {
+    totalEntradas = Number((totalEntradas + item.valor_entrada).toFixed(2));
+    totalSaidas = Number((totalSaidas + item.valor_saida).toFixed(2));
+    saldo = Number((saldo + item.valor_entrada - item.valor_saida).toFixed(2));
+    return { ...item, saldo_acumulado: saldo };
+  });
+
+  return {
+    periodo,
+    dataInicio,
+    dataFim,
+    saldoAnterior,
+    movimentos,
+    totalEntradas,
+    totalSaidas,
+    saldoFinal: saldo,
+    periodosDisponiveis: getAvailablePeriods()
   };
 }
 

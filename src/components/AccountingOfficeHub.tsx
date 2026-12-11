@@ -16,7 +16,9 @@ import {
   AlertCircle,
   CheckCircle2,
   Scale,
-  Calculator
+  Calculator,
+  Printer,
+  Search
 } from 'lucide-react';
 import {
   CompanyData,
@@ -28,6 +30,7 @@ import {
   PeriodoFechoItem,
   CentroCustoItem,
   RazaoContaMovimento,
+  ExtratoMovimentoGeralItem,
   IndicadoresGestao
 } from '../types';
 import { getAuthHeaders } from '../lib/authSession';
@@ -38,6 +41,8 @@ import {
   addLancamentoContabil,
   deleteLancamentoContabil,
   getRazaoGeralConta,
+  getExtratoMovimentosGeral,
+  getAvailablePeriods,
   getAtivosImobilizados,
   addAtivoImobilizado,
   deleteAtivoImobilizado,
@@ -62,6 +67,8 @@ import {
   getCurrentPeriod,
   syncAccountingStores
 } from '../db_tax';
+import { SectorKeywordAutocomplete } from './SectorKeywordAutocomplete';
+import { BusinessSectorId } from '../data/sectorKeywords';
 
 export type AccountingSubTab =
   | 'diario'
@@ -126,15 +133,41 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
   const [indicadores, setIndicadores] = useState<IndicadoresGestao | null>(null);
   const [orcamentoLinhas, setOrcamentoLinhas] = useState<any[]>([]);
 
-  // Razão Geral state
+  // Razão Geral & Extratos de Movimentos state
+  const [selectedSector, setSelectedSector] = useState<BusinessSectorId>(
+    (company?.sector_negocio as BusinessSectorId) || 'todos'
+  );
+  const [extratoViewMode, setExtratoViewMode] = useState<'conta' | 'movimentos'>('conta');
+  const [extratoPeriodo, setExtratoPeriodo] = useState<string>(selectedPeriod || 'todos');
+  const [extratoDataInicio, setExtratoDataInicio] = useState<string>('');
+  const [extratoDataFim, setExtratoDataFim] = useState<string>('');
+  const [extratoOrigem, setExtratoOrigem] = useState<string>('Todas');
+  const [extratoTipo, setExtratoTipo] = useState<'Todos' | 'Entrada_Debito' | 'Saida_Credito'>('Todos');
+  const [extratoPesquisa, setExtratoPesquisa] = useState<string>('');
+  const periodosDisponiveis = useMemo(() => getAvailablePeriods(), []);
+
   const [contaRazao, setContaRazao] = useState<string>('1.2.1');
   const [razaoData, setRazaoData] = useState<{
     contaCodigo: string;
     contaNome: string;
     natureza: string;
+    periodo?: string;
+    dataInicio?: string;
+    dataFim?: string;
+    saldoAnterior?: number;
     movimentos: RazaoContaMovimento[];
     totalDebito: number;
     totalCredito: number;
+    saldoFinal: number;
+  } | null>(null);
+  const [extratoGeralData, setExtratoGeralData] = useState<{
+    periodo: string;
+    dataInicio: string;
+    dataFim: string;
+    saldoAnterior: number;
+    movimentos: ExtratoMovimentoGeralItem[];
+    totalEntradas: number;
+    totalSaidas: number;
     saldoFinal: number;
   } | null>(null);
 
@@ -261,16 +294,26 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
   };
 
   useEffect(() => {
+    setExtratoPeriodo(selectedPeriod || 'todos');
+  }, [selectedPeriod]);
+
+  useEffect(() => {
     loadAllAccounting();
   }, [selectedPeriod, company?.nuit]);
 
   useEffect(() => {
     const fetchRazao = async () => {
       try {
-        const res = await fetch(
-          `/api/contabilidade/razao?conta=${encodeURIComponent(contaRazao)}&periodo=${encodeURIComponent(selectedPeriod || 'todos')}`,
-          { headers: getAuthHeaders() }
-        );
+        const params = new URLSearchParams({
+          conta: contaRazao,
+          periodo: extratoPeriodo || 'todos'
+        });
+        if (extratoDataInicio) params.set('dataInicio', extratoDataInicio);
+        if (extratoDataFim) params.set('dataFim', extratoDataFim);
+
+        const res = await fetch(`/api/contabilidade/razao?${params.toString()}`, {
+          headers: getAuthHeaders()
+        });
         if (res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
           setRazaoData(await res.json());
           return;
@@ -278,10 +321,51 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
       } catch {
         // fallback local
       }
-      setRazaoData(getRazaoGeralConta(contaRazao, selectedPeriod));
+      setRazaoData(
+        getRazaoGeralConta(contaRazao, extratoPeriodo, {
+          dataInicio: extratoDataInicio,
+          dataFim: extratoDataFim
+        })
+      );
     };
     fetchRazao();
-  }, [contaRazao, selectedPeriod]);
+  }, [contaRazao, extratoPeriodo, extratoDataInicio, extratoDataFim, lancamentos]);
+
+  useEffect(() => {
+    const fetchExtratoGeral = async () => {
+      try {
+        const params = new URLSearchParams({
+          periodo: extratoPeriodo || 'todos',
+          origem: extratoOrigem,
+          tipo: extratoTipo
+        });
+        if (extratoDataInicio) params.set('dataInicio', extratoDataInicio);
+        if (extratoDataFim) params.set('dataFim', extratoDataFim);
+        if (extratoPesquisa.trim()) params.set('pesquisa', extratoPesquisa.trim());
+
+        const res = await fetch(`/api/contabilidade/extratos-movimentos?${params.toString()}`, {
+          headers: getAuthHeaders()
+        });
+        if (res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
+          setExtratoGeralData(await res.json());
+          return;
+        }
+      } catch {
+        // fallback local
+      }
+      setExtratoGeralData(
+        getExtratoMovimentosGeral({
+          periodo: extratoPeriodo,
+          dataInicio: extratoDataInicio,
+          dataFim: extratoDataFim,
+          origem: extratoOrigem,
+          tipo: extratoTipo,
+          pesquisa: extratoPesquisa
+        })
+      );
+    };
+    fetchExtratoGeral();
+  }, [extratoPeriodo, extratoDataInicio, extratoDataFim, extratoOrigem, extratoTipo, extratoPesquisa, lancamentos]);
 
   // CSV Download Helper (UTF-8 BOM)
   const exportCsvFile = (filename: string, rows: string[]) => {
@@ -963,15 +1047,32 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
                   ))}
                 </select>
               </div>
-              <div>
-                <label className="block text-[11px] font-medium text-slate-600 mb-1">Histórico / Descrição</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="Descrição contabilística clara..."
+              <div className="lg:col-span-2">
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">Histórico / Descrição (Filtro por Sector)</label>
+                <SectorKeywordAutocomplete
                   value={diarioDesc}
-                  onChange={e => setDiarioDesc(e.target.value)}
-                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+                  onChangeText={setDiarioDesc}
+                  sector={selectedSector}
+                  onChangeSector={setSelectedSector}
+                  context="todos"
+                  accentColor="blue"
+                  required
+                  placeholder="Escreva primeiras letras (ex: renda, energia, comissao)..."
+                  onSelectSuggestion={sel => {
+                    const kw = sel.keyword;
+                    if (kw?.contaPgc) {
+                      const contaFound = contasMovimento.find(c => c.codigo === kw.contaPgc);
+                      if (contaFound) {
+                        setDiarioLinhas(prev =>
+                          prev.map((lin, idx) =>
+                            idx === 0
+                              ? { ...lin, conta_codigo: contaFound.codigo, conta_nome: contaFound.nome }
+                              : lin
+                          )
+                        );
+                      }
+                    }
+                  }}
                 />
               </div>
             </div>
@@ -1221,106 +1322,367 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
         </div>
       )}
 
-      {/* 2. RAZÃO GERAL (EXTRATO DE CONTA PGC) */}
+      {/* 2. EXTRATOS DE CONTAS & MOVIMENTOS (COM ESCOLHA DE PERÍODO) */}
       {activeSubTab === 'razao' && (
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-4 border-b border-slate-200">
-            <div className="space-y-1 flex-1 max-w-xl">
-              <label className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wider">
-                Conta PGC para Extrato do Razão Geral
-              </label>
-              <select
-                value={contaRazao}
-                onChange={e => setContaRazao(e.target.value)}
-                className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white font-mono"
+        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-5">
+          {/* Sub-switch & Period Controls */}
+          <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 pb-4 border-b border-slate-200">
+            <div className="space-y-1">
+              <h3 className="text-sm font-semibold text-slate-950">
+                Extratos de Contas (Razão PGC) e Movimentos Consolidados
+              </h3>
+              <p className="text-xs text-slate-500">
+                Consulte o extrato cronológico de qualquer conta PGC ou de todos os movimentos empresariais por período ou intervalo de datas.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex border border-slate-200 rounded-lg p-1 bg-slate-50">
+                <button
+                  type="button"
+                  onClick={() => setExtratoViewMode('conta')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer transition-colors ${
+                    extratoViewMode === 'conta' ? 'bg-blue-900 text-white' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Extrato por Conta PGC
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setExtratoViewMode('movimentos')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer transition-colors ${
+                    extratoViewMode === 'movimentos' ? 'bg-blue-900 text-white' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Extrato Geral de Movimentos
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="px-3 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
               >
-                {PLANO_CONTAS_PGC_MOZAMBIQUE.filter(c => c.nivel !== 'Integradora' || ['1.2', '6.3'].includes(c.codigo)).map(c => (
-                  <option key={c.codigo} value={c.codigo}>
-                    {c.codigo} — {c.nome} ({c.natureza})
+                <Printer size={14} />
+                <span>Imprimir</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (extratoViewMode === 'conta') {
+                    const rows = ['Data;Documento;Origem;Descricao;Debito_MZN;Credito_MZN;Saldo_Acumulado_MZN'];
+                    (razaoData?.movimentos || []).forEach(m => {
+                      rows.push(
+                        `"${m.data}";"${m.documento}";"${m.origem}";"${m.descricao.replace(/"/g, '""')}";${m.debito.toFixed(2)};${m.credito.toFixed(2)};${m.saldo_acumulado.toFixed(2)}`
+                      );
+                    });
+                    exportCsvFile(`extrato_conta_${contaRazao}_${extratoPeriodo.replace(/\s+/g, '_')}.csv`, rows);
+                  } else {
+                    const rows = ['Data;Documento;Entidade;Origem;Conta_PGC;Descricao;Entrada_Debito_MZN;Saida_Credito_MZN;Saldo_Acumulado_MZN'];
+                    (extratoGeralData?.movimentos || []).forEach(m => {
+                      rows.push(
+                        `"${m.data}";"${m.documento}";"${m.entidade.replace(/"/g, '""')}";"${m.origem}";"${m.conta_pgc}";"${m.descricao.replace(/"/g, '""')}";${m.valor_entrada.toFixed(2)};${m.valor_saida.toFixed(2)};${m.saldo_acumulado.toFixed(2)}`
+                      );
+                    });
+                    exportCsvFile(`extrato_movimentos_${extratoPeriodo.replace(/\s+/g, '_')}.csv`, rows);
+                  }
+                }}
+                className="px-3 py-2 bg-slate-900 hover:bg-slate-950 text-white rounded-lg text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download size={14} />
+                <span>Exportar CSV</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Filter Grid: Periodo + Date Range + Account / Origin */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 bg-slate-50 border border-slate-200 rounded-xl p-4">
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Período Contabilístico</label>
+              <select
+                value={extratoDataInicio || extratoDataFim ? 'todos' : extratoPeriodo}
+                disabled={Boolean(extratoDataInicio || extratoDataFim)}
+                onChange={e => setExtratoPeriodo(e.target.value)}
+                className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white disabled:bg-slate-100"
+              >
+                <option value="todos">Todos os Períodos</option>
+                {periodosDisponiveis.map(p => (
+                  <option key={p.value} value={p.value}>
+                    {p.label}
                   </option>
                 ))}
               </select>
             </div>
 
-            <div className="flex flex-wrap items-center gap-4 text-xs">
-              <div>
-                <span className="text-slate-500 block text-[11px]">Total Débitos</span>
-                <span className="font-mono tabular-nums font-semibold text-blue-900">
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Data Inicial</label>
+              <input
+                type="date"
+                value={extratoDataInicio}
+                onChange={e => setExtratoDataInicio(e.target.value)}
+                className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white font-mono"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Data Final</label>
+              <div className="flex gap-1.5">
+                <input
+                  type="date"
+                  value={extratoDataFim}
+                  onChange={e => setExtratoDataFim(e.target.value)}
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white font-mono"
+                />
+                {(extratoDataInicio || extratoDataFim) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExtratoDataInicio('');
+                      setExtratoDataFim('');
+                    }}
+                    className="px-2 py-1 text-[11px] font-semibold text-slate-600 hover:text-slate-950 border border-slate-200 rounded-lg bg-white cursor-pointer"
+                    title="Limpar datas"
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {extratoViewMode === 'conta' ? (
+              <div className="sm:col-span-2 lg:col-span-3">
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">Conta PGC para Extrato</label>
+                <select
+                  value={contaRazao}
+                  onChange={e => setContaRazao(e.target.value)}
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white font-mono"
+                >
+                  {PLANO_CONTAS_PGC_MOZAMBIQUE.filter(c => c.nivel !== 'Integradora' || ['1.2', '6.3'].includes(c.codigo)).map(c => (
+                    <option key={c.codigo} value={c.codigo}>
+                      {c.codigo} — {c.nome} ({c.natureza})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : (
+              <>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">Módulo de Origem</label>
+                  <select
+                    value={extratoOrigem}
+                    onChange={e => setExtratoOrigem(e.target.value)}
+                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+                  >
+                    <option value="Todas">Todas as Origens</option>
+                    <option value="Livro de Caixa">Livro de Caixa</option>
+                    <option value="Facturação">Facturação / Vendas</option>
+                    <option value="Compras">Compras / Fornecedores</option>
+                    <option value="Diário Geral">Diário Geral PGC</option>
+                    <option value="Folha Salarial">Folha Salarial</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">Natureza</label>
+                  <select
+                    value={extratoTipo}
+                    onChange={e => setExtratoTipo(e.target.value as any)}
+                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+                  >
+                    <option value="Todos">Entradas &amp; Saídas</option>
+                    <option value="Entrada_Debito">Apenas Entradas / Débitos</option>
+                    <option value="Saida_Credito">Apenas Saídas / Créditos</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">Pesquisar Movimento</label>
+                  <div className="relative">
+                    <Search className="absolute left-2.5 top-2.5 text-slate-400" size={14} />
+                    <input
+                      type="text"
+                      placeholder="Doc, entidade, conta..."
+                      value={extratoPesquisa}
+                      onChange={e => setExtratoPesquisa(e.target.value)}
+                      className="w-full pl-8 pr-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+                    />
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+
+          {/* Summary KPI Bar */}
+          {extratoViewMode === 'conta' ? (
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="border border-slate-200 rounded-xl p-3.5 bg-white">
+                <span className="text-[11px] text-slate-500 block">Saldo Anterior (Transportado)</span>
+                <span className="font-mono tabular-nums font-bold text-slate-800 text-sm">
+                  {fmtMzn(razaoData?.saldoAnterior || 0)}
+                </span>
+              </div>
+              <div className="border border-slate-200 rounded-xl p-3.5 bg-white">
+                <span className="text-[11px] text-slate-500 block">Total Débitos no Período</span>
+                <span className="font-mono tabular-nums font-bold text-blue-900 text-sm">
                   {fmtMzn(razaoData?.totalDebito || 0)}
                 </span>
               </div>
-              <div>
-                <span className="text-slate-500 block text-[11px]">Total Créditos</span>
-                <span className="font-mono tabular-nums font-semibold text-indigo-900">
+              <div className="border border-slate-200 rounded-xl p-3.5 bg-white">
+                <span className="text-[11px] text-slate-500 block">Total Créditos no Período</span>
+                <span className="font-mono tabular-nums font-bold text-indigo-900 text-sm">
                   {fmtMzn(razaoData?.totalCredito || 0)}
                 </span>
               </div>
-              <div className="pl-3 border-l border-slate-200">
-                <span className="text-slate-500 block text-[11px]">Saldo Final ({razaoData?.natureza || 'Devedora'})</span>
-                <span className="font-mono tabular-nums font-bold text-slate-950 text-sm">
+              <div className="border border-slate-200 rounded-xl p-3.5 bg-slate-900 text-white">
+                <span className="text-[11px] text-slate-300 block">Saldo Final ({razaoData?.natureza || 'Devedora'})</span>
+                <span className="font-mono tabular-nums font-bold text-base">
                   {fmtMzn(razaoData?.saldoFinal || 0)}
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  const rows = ['Data;Documento;Origem;Descricao;Debito_MZN;Credito_MZN;Saldo_Acumulado_MZN'];
-                  (razaoData?.movimentos || []).forEach(m => {
-                    rows.push(
-                      `"${m.data}";"${m.documento}";"${m.origem}";"${m.descricao.replace(/"/g, '""')}";${m.debito.toFixed(2)};${m.credito.toFixed(2)};${m.saldo_acumulado.toFixed(2)}`
-                    );
-                  });
-                  exportCsvFile(`razao_${contaRazao}_${effectivePeriod.replace(/\s+/g, '_')}.csv`, rows);
-                }}
-                className="px-3 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-              >
-                <Download size={14} />
-                <span>CSV</span>
-              </button>
             </div>
-          </div>
+          ) : (
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="border border-slate-200 rounded-xl p-3.5 bg-white">
+                <span className="text-[11px] text-slate-500 block">Saldo Anterior</span>
+                <span className="font-mono tabular-nums font-bold text-slate-800 text-sm">
+                  {fmtMzn(extratoGeralData?.saldoAnterior || 0)}
+                </span>
+              </div>
+              <div className="border border-slate-200 rounded-xl p-3.5 bg-white">
+                <span className="text-[11px] text-slate-500 block">Total Entradas / Débitos</span>
+                <span className="font-mono tabular-nums font-bold text-emerald-800 text-sm">
+                  +{fmtMzn(extratoGeralData?.totalEntradas || 0)}
+                </span>
+              </div>
+              <div className="border border-slate-200 rounded-xl p-3.5 bg-white">
+                <span className="text-[11px] text-slate-500 block">Total Saídas / Créditos</span>
+                <span className="font-mono tabular-nums font-bold text-rose-700 text-sm">
+                  -{fmtMzn(extratoGeralData?.totalSaidas || 0)}
+                </span>
+              </div>
+              <div className="border border-slate-200 rounded-xl p-3.5 bg-slate-900 text-white">
+                <span className="text-[11px] text-slate-300 block">Saldo Líquido do Extrato</span>
+                <span className="font-mono tabular-nums font-bold text-base">
+                  {fmtMzn(extratoGeralData?.saldoFinal || 0)}
+                </span>
+              </div>
+            </div>
+          )}
 
-          <div className="overflow-x-auto border border-slate-200 rounded-lg">
-            <table className="w-full text-left text-xs">
-              <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
-                  <th className="p-3">Data</th>
-                  <th className="p-3">Documento</th>
-                  <th className="p-3">Módulo Origem</th>
-                  <th className="p-3">Descrição do Movimento</th>
-                  <th className="p-3 text-right">Débito</th>
-                  <th className="p-3 text-right">Crédito</th>
-                  <th className="p-3 text-right">Saldo Acumulado</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200">
-                {(razaoData?.movimentos || []).map(mov => (
-                  <tr key={mov.id} className="hover:bg-slate-50/70">
-                    <td className="p-3 font-mono tabular-nums text-slate-600 whitespace-nowrap">{mov.data}</td>
-                    <td className="p-3 font-mono font-semibold text-slate-800 whitespace-nowrap">{mov.documento}</td>
-                    <td className="p-3 text-slate-600 whitespace-nowrap">{mov.origem}</td>
-                    <td className="p-3 text-slate-900">{mov.descricao}</td>
-                    <td className="p-3 text-right font-mono tabular-nums text-blue-900">
-                      {mov.debito > 0 ? fmtMzn(mov.debito) : '—'}
-                    </td>
-                    <td className="p-3 text-right font-mono tabular-nums text-indigo-900">
-                      {mov.credito > 0 ? fmtMzn(mov.credito) : '—'}
-                    </td>
-                    <td className="p-3 text-right font-mono tabular-nums font-semibold text-slate-950">
-                      {fmtMzn(mov.saldo_acumulado)}
-                    </td>
+          {/* Statement Table */}
+          {extratoViewMode === 'conta' ? (
+            <div className="overflow-x-auto border border-slate-200 rounded-lg">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                    <th className="p-3">Data</th>
+                    <th className="p-3">Documento</th>
+                    <th className="p-3">Módulo Origem</th>
+                    <th className="p-3">Descrição do Movimento</th>
+                    <th className="p-3 text-right">Débito</th>
+                    <th className="p-3 text-right">Crédito</th>
+                    <th className="p-3 text-right">Saldo Acumulado</th>
                   </tr>
-                ))}
-                {(razaoData?.movimentos || []).length === 0 && (
-                  <tr>
-                    <td colSpan={7} className="p-8 text-center text-slate-400 text-xs">
-                      Sem movimentos contabilísticos nesta conta PGC durante o período selecionado.
-                    </td>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {(razaoData?.saldoAnterior || 0) !== 0 && (
+                    <tr className="bg-slate-50/80 font-semibold text-slate-700">
+                      <td className="p-3 font-mono">{extratoDataInicio || '—'}</td>
+                      <td className="p-3 font-mono">SALDO-ANT</td>
+                      <td className="p-3">Transporte</td>
+                      <td className="p-3">Saldo transportado de movimentos anteriores</td>
+                      <td className="p-3 text-right">—</td>
+                      <td className="p-3 text-right">—</td>
+                      <td className="p-3 text-right font-mono tabular-nums">{fmtMzn(razaoData?.saldoAnterior || 0)}</td>
+                    </tr>
+                  )}
+                  {(razaoData?.movimentos || []).map(mov => (
+                    <tr key={mov.id} className="hover:bg-slate-50/70">
+                      <td className="p-3 font-mono tabular-nums text-slate-600 whitespace-nowrap">{mov.data}</td>
+                      <td className="p-3 font-mono font-semibold text-slate-800 whitespace-nowrap">{mov.documento}</td>
+                      <td className="p-3 text-slate-600 whitespace-nowrap">{mov.origem}</td>
+                      <td className="p-3 text-slate-900">{mov.descricao}</td>
+                      <td className="p-3 text-right font-mono tabular-nums text-blue-900">
+                        {mov.debito > 0 ? fmtMzn(mov.debito) : '—'}
+                      </td>
+                      <td className="p-3 text-right font-mono tabular-nums text-indigo-900">
+                        {mov.credito > 0 ? fmtMzn(mov.credito) : '—'}
+                      </td>
+                      <td className="p-3 text-right font-mono tabular-nums font-semibold text-slate-950">
+                        {fmtMzn(mov.saldo_acumulado)}
+                      </td>
+                    </tr>
+                  ))}
+                  {(razaoData?.movimentos || []).length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="p-8 text-center text-slate-400 text-xs">
+                        Sem movimentos contabilísticos nesta conta PGC durante o período selecionado.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="overflow-x-auto border border-slate-200 rounded-lg">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                    <th className="p-3">Data</th>
+                    <th className="p-3">Documento</th>
+                    <th className="p-3">Origem / Conta</th>
+                    <th className="p-3">Entidade / Terceiro</th>
+                    <th className="p-3">Descrição</th>
+                    <th className="p-3 text-right">Entrada / Débito</th>
+                    <th className="p-3 text-right">Saída / Crédito</th>
+                    <th className="p-3 text-right">Saldo Acumulado</th>
                   </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {(extratoGeralData?.saldoAnterior || 0) !== 0 && (
+                    <tr className="bg-slate-50/80 font-semibold text-slate-700">
+                      <td className="p-3 font-mono">{extratoDataInicio || '—'}</td>
+                      <td className="p-3 font-mono">SALDO-ANT</td>
+                      <td className="p-3">Transporte</td>
+                      <td className="p-3">—</td>
+                      <td className="p-3">Saldo transportado de movimentos anteriores</td>
+                      <td className="p-3 text-right">—</td>
+                      <td className="p-3 text-right">—</td>
+                      <td className="p-3 text-right font-mono tabular-nums">
+                        {fmtMzn(extratoGeralData?.saldoAnterior || 0)}
+                      </td>
+                    </tr>
+                  )}
+                  {(extratoGeralData?.movimentos || []).map(mov => (
+                    <tr key={mov.id} className="hover:bg-slate-50/70">
+                      <td className="p-3 font-mono tabular-nums text-slate-600 whitespace-nowrap">{mov.data}</td>
+                      <td className="p-3 font-mono font-semibold text-slate-800 whitespace-nowrap">{mov.documento}</td>
+                      <td className="p-3 whitespace-nowrap">
+                        <span className="font-medium text-slate-800 block">{mov.origem}</span>
+                        <span className="text-[11px] font-mono text-slate-500">Conta {mov.conta_pgc}</span>
+                      </td>
+                      <td className="p-3 text-slate-700">{mov.entidade}</td>
+                      <td className="p-3 text-slate-900">{mov.descricao}</td>
+                      <td className="p-3 text-right font-mono tabular-nums text-emerald-800 font-medium">
+                        {mov.valor_entrada > 0 ? `+${fmtMzn(mov.valor_entrada)}` : '—'}
+                      </td>
+                      <td className="p-3 text-right font-mono tabular-nums text-rose-700 font-medium">
+                        {mov.valor_saida > 0 ? `-${fmtMzn(mov.valor_saida)}` : '—'}
+                      </td>
+                      <td className="p-3 text-right font-mono tabular-nums font-semibold text-slate-950">
+                        {fmtMzn(mov.saldo_acumulado)}
+                      </td>
+                    </tr>
+                  ))}
+                  {(extratoGeralData?.movimentos || []).length === 0 && (
+                    <tr>
+                      <td colSpan={8} className="p-8 text-center text-slate-400 text-xs">
+                        Nenhum movimento encontrado para os critérios e período selecionados.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 
@@ -1377,14 +1739,16 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
                 </select>
               </div>
               <div className="lg:col-span-2">
-                <label className="block text-[11px] font-medium text-slate-600 mb-1">Designação do Bem</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="Ex: MacBook Pro / Viatura Toyota Hilux"
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">Designação do Bem (Filtro por Sector)</label>
+                <SectorKeywordAutocomplete
                   value={imobDesc}
-                  onChange={e => setImobDesc(e.target.value)}
-                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+                  onChangeText={setImobDesc}
+                  sector={selectedSector}
+                  onChangeSector={setSelectedSector}
+                  context="imobilizado"
+                  accentColor="slate"
+                  required
+                  placeholder="Ex: Computadores, terminal POS, mobiliário..."
                 />
               </div>
               <div>
@@ -1593,14 +1957,16 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
                 />
               </div>
               <div className="lg:col-span-2">
-                <label className="block text-[11px] font-medium text-slate-600 mb-1">Descrição no Extrato</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="Ex: Transferência recebida cliente / Comissão banco"
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">Descrição no Extrato (Sugestões por Sector)</label>
+                <SectorKeywordAutocomplete
                   value={reconDesc}
-                  onChange={e => setReconDesc(e.target.value)}
-                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+                  onChangeText={setReconDesc}
+                  sector={selectedSector}
+                  onChangeSector={setSelectedSector}
+                  context="caixa"
+                  accentColor="blue"
+                  required
+                  placeholder="Ex: Comissão bancária, pagamento renda, energia..."
                 />
               </div>
               <div>
