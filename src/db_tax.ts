@@ -951,16 +951,28 @@ export function getApuramentoISPC(periodo?: string): ApuramentoISPC {
   const taxaIspc = 3;
   const impostoISPC = Number((volumeNegociosBase * 0.03).toFixed(2));
 
-  // Total acumulado no ano corrente para verificação do limite legal de 2.500.000 MT
+  // Total acumulado no ano fiscal alvo para verificação do limite legal de 2.500.000 MT
+  const yearMatch = /\b(20\d{2})\b/.exec(String(periodo || ''));
+  const targetYear = yearMatch ? yearMatch[1] : String(new Date().getFullYear());
   const totalAnual = Math.max(
     0,
     vendasStore
-      .filter(v => v.estado !== 'Anulado' && v.tipo_documento !== 'PF')
+      .filter(v => {
+        if (v.estado === 'Anulado' || v.tipo_documento === 'PF') return false;
+        const vp = String(v.periodo || '');
+        const vd = String(v.data || '');
+        if (/\b20\d{2}\b/.test(vp)) return vp.includes(targetYear);
+        if (/^20\d{2}-/.test(vd)) return vd.startsWith(targetYear);
+        return true;
+      })
       .reduce((s, v) => s + v.valor_base * multV(v), 0)
   );
 
-  const mesNow = new Date().getMonth() + 1;
-  const trim = mesNow <= 3 ? '1º Trimestre (Jan–Mar)' : mesNow <= 6 ? '2º Trimestre (Abr–Jun)' : mesNow <= 9 ? '3º Trimestre (Jul–Set)' : '4º Trimestre (Out–Dez)';
+  const mesesOrdem = ['janeiro', 'fevereiro', 'marco', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
+  const normP = String(periodo || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const idxMes = mesesOrdem.findIndex(m => normP.includes(m));
+  const mesRef = idxMes >= 0 ? idxMes + 1 : new Date().getMonth() + 1;
+  const trim = mesRef <= 3 ? '1º Trimestre (Jan–Mar)' : mesRef <= 6 ? '2º Trimestre (Abr–Jun)' : mesRef <= 9 ? '3º Trimestre (Jul–Set)' : '4º Trimestre (Out–Dez)';
 
   return {
     periodo: periodo || getCurrentPeriod(),
@@ -1021,7 +1033,7 @@ export function getResumoFolhaPGC(funcionarios: Employee[]) {
 export function getRelatorioCustosEDespesas(periodo?: string) {
   const compras = getCompras(periodo).filter(c => c.estado !== 'Cancelado');
   const caixaSaidas = getCaixa(periodo).filter(c => c.tipo === 'Saida');
-  const compraIds = new Set(compras.map(c => c.id));
+  const compraIds = new Set(comprasStore.map(c => c.id));
   
   const categoriasMap: Record<string, { categoria: string; valor_base: number; valor_iva: number; total: number; qtd: number }> = {};
   
@@ -1173,8 +1185,8 @@ export function getBalanceteVerificacao(periodo?: string) {
   const caixa = getCaixa(periodo);
   const folha = summarizeFolhaReal(employees);
 
-  const vendaIds = new Set(vendas.map(v => v.id));
-  const compraIds = new Set(compras.map(c => c.id));
+  const vendaIds = new Set(vendasStore.map(v => v.id));
+  const compraIds = new Set(comprasStore.map(c => c.id));
 
   const led: Record<string, { d: number; c: number }> = {};
   const post = (codigo: string, tipo: 'D' | 'C', valor: number) => {
@@ -1213,13 +1225,19 @@ export function getBalanceteVerificacao(periodo?: string) {
       } else if (cx.categoria === 'INSS_IRPS') {
         const isIrps = (cx.descricao || '').toUpperCase().includes('IRPS');
         post(isIrps ? '4.4.2.1' : '4.4.9.1', 'D', val);
+      } else if ((cx.categoria as string) === 'Renda') {
+        post('6.3.2.3.2', 'D', val);
+      } else if ((cx.categoria as string) === 'Transporte') {
+        post('6.3.2.1.3', 'D', val);
+      } else if ((cx.categoria as string) === 'Equipamentos' || (cx.categoria as string) === 'Equipamento') {
+        post('3.2.2', 'D', val);
       } else {
         post('6.3', 'D', val);
       }
     }
   });
 
-  // 2. Compras (inclui NC e fallback de pagamento se registado sem caixa)
+  // 2. Compras (inclui NC e separa IVA Dedutível em 4.4.3.2)
   compras.forEach(c => {
     const isNC = c.tipo_documento === 'NC';
     const base = round2(c.valor_base);
@@ -1234,11 +1252,11 @@ export function getBalanceteVerificacao(periodo?: string) {
 
     if (!isNC) {
       post(contaDestino, 'D', base);
-      post('4.4.3.4', 'D', iva);
+      post('4.4.3.2', 'D', iva);
       post('4.2.1', 'C', total);
     } else {
       post(contaDestino, 'C', base);
-      post('4.4.3.4', 'C', iva);
+      post('4.4.3.2', 'C', iva);
       post('4.2.1', 'D', total);
     }
 
@@ -1254,7 +1272,7 @@ export function getBalanceteVerificacao(periodo?: string) {
     }
   });
 
-  // 3. Vendas (inclui NC, separa 7.1.1 Mercadorias, 7.2 Serviços, 7.6 Outros)
+  // 3. Vendas (inclui NC, separa 7.1.1 Mercadorias, 7.2 Serviços, 7.6 Outros e IVA Liquidado em 4.4.3.3)
   vendas.forEach(v => {
     const isNC = v.tipo_documento === 'NC';
     const base = round2(v.valor_base);
@@ -1265,11 +1283,11 @@ export function getBalanceteVerificacao(periodo?: string) {
     if (!isNC) {
       post('4.1.1', 'D', total);
       post(contaReceita, 'C', base);
-      post('4.4.3.4', 'C', iva);
+      post('4.4.3.3', 'C', iva);
     } else {
       post('4.1.1', 'C', total);
       post(contaReceita, 'D', base);
-      post('4.4.3.4', 'D', iva);
+      post('4.4.3.3', 'D', iva);
     }
 
     if (v.estado === 'Cobrado' && !caixa.some(cx => cx.referencia_origem === v.id)) {
@@ -1317,6 +1335,8 @@ export function getBalanceteVerificacao(periodo?: string) {
     ['4.1.1', 'Clientes Conta Corrente (A Receber)'],
     ['4.2.1', 'Fornecedores Conta Corrente (A Pagar)'],
     ['4.4.2.1', 'Estado — IRPS Retido na Fonte (Guia M/19)'],
+    ['4.4.3.2', 'Estado — IVA Dedutível (Compras / Investimentos)'],
+    ['4.4.3.3', 'Estado — IVA Liquidado (Vendas / Serviços)'],
     ['4.4.3.4', 'Estado — IVA Apuramento (Modelo A)'],
     ['4.4.9.1', 'Estado — Segurança Social INSS (3% + 4%)'],
     ['4.5.2.1', 'Pessoal — Remunerações Líquidas a Pagar'],
@@ -1357,7 +1377,7 @@ export function getBalanceteVerificacao(periodo?: string) {
   const contasRaw = baseCodes.map(([code, name]) => mkRow(code, name));
 
   const contas = contasRaw.filter(
-    c => c.debito !== 0 || c.credito !== 0 || ['1.1', '1.2', '4.1.1', '4.2.1', '4.4.3.4', '4.4.9.1', '4.5.2.1', '6.1.1', '6.2.2', '6.2.3', '7.1.1', '7.2'].includes(c.codigo)
+    c => c.debito !== 0 || c.credito !== 0 || ['1.1', '1.2', '4.1.1', '4.2.1', '4.4.3.2', '4.4.3.3', '4.4.9.1', '4.5.2.1', '6.1.1', '6.2.2', '6.2.3', '7.1.1', '7.2'].includes(c.codigo)
   );
 
   const totalDebito = round2(contas.reduce((a, b) => a + b.debito, 0));
@@ -1457,6 +1477,7 @@ export function getBalancoPatrimonial(periodo?: string) {
 
   let disponibilidades = 0;
   let descobertoTesouraria = 0;
+  let inventarios = 0;
   let clientes = 0;
   let adiantamentosClientes = 0;
   let ivaARecuperar = 0;
@@ -1464,13 +1485,18 @@ export function getBalancoPatrimonial(periodo?: string) {
   let equipamentosEInstalacoes = 0;
 
   let fornecedores = 0;
+  let adiantamentosFornecedores = 0;
+  let emprestimosFinanceiros = 0;
   let pessoalAPagar = 0;
   let ivaAPagar = 0;
   let impostosRetidosAPagar = 0;
 
   let capitalSocial = 0;
+  let reservas = 0;
+  let resultadosAcumulados = 0;
   let classe7 = 0;
   let classe6 = 0;
+  let classe8 = 0;
 
   balancete.contas.forEach(acc => {
     const code = acc.codigo;
@@ -1481,8 +1507,7 @@ export function getBalancoPatrimonial(periodo?: string) {
       disponibilidades += sd;
       descobertoTesouraria += sc;
     } else if (code.startsWith('2.')) {
-      outrosCreditosEstado += sd;
-      fornecedores += sc;
+      inventarios += netDev(acc);
     } else if (code === '3.8') {
       equipamentosEInstalacoes -= netCred(acc);
     } else if (code.startsWith('3.')) {
@@ -1491,8 +1516,11 @@ export function getBalancoPatrimonial(periodo?: string) {
       clientes += sd;
       adiantamentosClientes += sc;
     } else if (code.startsWith('4.2')) {
-      outrosCreditosEstado += sd;
+      adiantamentosFornecedores += sd;
       fornecedores += sc;
+    } else if (code.startsWith('4.3')) {
+      outrosCreditosEstado += sd;
+      emprestimosFinanceiros += sc;
     } else if (code.startsWith('4.4.3')) {
       ivaARecuperar += sd;
       ivaAPagar += sc;
@@ -1505,36 +1533,46 @@ export function getBalancoPatrimonial(periodo?: string) {
     } else if (code.startsWith('4.')) {
       outrosCreditosEstado += sd;
       impostosRetidosAPagar += sc;
+    } else if (code.startsWith('5.4')) {
+      reservas += netCred(acc);
+    } else if (code.startsWith('5.5') || code.startsWith('5.9')) {
+      resultadosAcumulados += netCred(acc);
     } else if (code.startsWith('5.')) {
       capitalSocial += netCred(acc);
     } else if (code.startsWith('7.')) {
       classe7 += netCred(acc);
     } else if (code.startsWith('6.')) {
       classe6 += netDev(acc);
+    } else if (code.startsWith('8.')) {
+      classe8 += netCred(acc);
     }
   });
 
   disponibilidades = Number(disponibilidades.toFixed(2));
   descobertoTesouraria = Number(descobertoTesouraria.toFixed(2));
+  inventarios = Number(inventarios.toFixed(2));
   clientes = Number(clientes.toFixed(2));
   adiantamentosClientes = Number(adiantamentosClientes.toFixed(2));
+  adiantamentosFornecedores = Number(adiantamentosFornecedores.toFixed(2));
   ivaARecuperar = Number(ivaARecuperar.toFixed(2));
-  outrosCreditosEstado = Number(outrosCreditosEstado.toFixed(2));
+  outrosCreditosEstado = Number((outrosCreditosEstado + adiantamentosFornecedores).toFixed(2));
   equipamentosEInstalacoes = Number(equipamentosEInstalacoes.toFixed(2));
 
-  const totalActivoCorrente = Number((disponibilidades + clientes + ivaARecuperar + outrosCreditosEstado).toFixed(2));
+  const totalActivoCorrente = Number((disponibilidades + inventarios + clientes + ivaARecuperar + outrosCreditosEstado).toFixed(2));
   const totalActivoNaoCorrente = equipamentosEInstalacoes;
   const totalActivo = Number((totalActivoCorrente + totalActivoNaoCorrente).toFixed(2));
 
   fornecedores = Number(fornecedores.toFixed(2));
+  emprestimosFinanceiros = Number(emprestimosFinanceiros.toFixed(2));
   pessoalAPagar = Number(pessoalAPagar.toFixed(2));
   ivaAPagar = Number(ivaAPagar.toFixed(2));
-  impostosRetidosAPagar = Number((impostosRetidosAPagar + descobertoTesouraria + adiantamentosClientes).toFixed(2));
+  impostosRetidosAPagar = Number((impostosRetidosAPagar + descobertoTesouraria + adiantamentosClientes + emprestimosFinanceiros).toFixed(2));
   const totalPassivoCorrente = Number((fornecedores + pessoalAPagar + ivaAPagar + impostosRetidosAPagar).toFixed(2));
 
   capitalSocial = Number(capitalSocial.toFixed(2));
-  const resultadoPeriodo = Number((classe7 - classe6).toFixed(2));
-  const resultadosAcumulados = 0;
+  reservas = Number(reservas.toFixed(2));
+  resultadosAcumulados = Number((resultadosAcumulados + reservas).toFixed(2));
+  const resultadoPeriodo = Number(((classe7 - classe6) + classe8).toFixed(2));
 
   const totalCapitalProprio = Number((capitalSocial + resultadoPeriodo + resultadosAcumulados).toFixed(2));
   const totalPassivoEPatrimonio = Number((totalPassivoCorrente + totalCapitalProprio).toFixed(2));
@@ -1544,6 +1582,7 @@ export function getBalancoPatrimonial(periodo?: string) {
     activo: {
       corrente: {
         disponibilidades,
+        inventarios,
         clientes,
         ivaARecuperar,
         outrosCreditosEstado,
@@ -1558,6 +1597,7 @@ export function getBalancoPatrimonial(periodo?: string) {
     passivo: {
       corrente: {
         fornecedores,
+        emprestimosFinanceiros,
         pessoalAPagar,
         ivaAPagar,
         impostosRetidosAPagar,
@@ -1567,6 +1607,7 @@ export function getBalancoPatrimonial(periodo?: string) {
     },
     capitalProprio: {
       capitalSocial,
+      reservas,
       resultadoPeriodo,
       resultadosAcumulados,
       totalCapitalProprio
@@ -1595,8 +1636,8 @@ export function getDemonstracaoResultados(periodo?: string) {
   const multV = (v: VendaItem) => (v.tipo_documento === 'NC' ? -1 : 1);
   const multC = (c: CompraItem) => (c.tipo_documento === 'NC' ? -1 : 1);
 
-  const vendaIds = new Set(vendas.map(v => v.id));
-  const compraIds = new Set(compras.map(c => c.id));
+  const vendaIds = new Set(vendasStore.map(v => v.id));
+  const compraIds = new Set(comprasStore.map(c => c.id));
 
   let delta7Operacional = 0;
   let delta61 = 0;
@@ -1899,6 +1940,14 @@ export const matrizFiscaisMoçambique: EscalaoFiscalMoz[] = [
   }
 ];
 
+function encontrarEscalaoIRPS(salarioTributavelIRPS: number, matrix: EscalaoFiscalMoz[]): EscalaoFiscalMoz {
+  const ordered = [...matrix].sort((a, b) => a.limite_minimo - b.limite_minimo);
+  return (
+    ordered.find(e => e.limite_maximo === null || salarioTributavelIRPS <= e.limite_maximo) ||
+    ordered[ordered.length - 1]
+  );
+}
+
 /**
  * MOTOR DE CÁLCULO DE PAYROLL OFICIAL E AUDITADO PARA MOÇAMBIQUE
  */
@@ -1908,67 +1957,63 @@ export async function processarSalarioOficial(
   numeroDependentes: number,
   matrizIRPS: EscalaoFiscalMoz[] = configuracaoFiscal.escaloes_irps && configuracaoFiscal.escaloes_irps.length > 0 ? configuracaoFiscal.escaloes_irps : matrizFiscaisMoçambique
 ) {
+  const round2 = (n: number) => Number((Number(n) || 0).toFixed(2));
+  const base = round2(Math.max(0, Number(salarioBase) || 0));
+  const faltas = Math.max(0, Number(diasFaltas) || 0);
+  const deps = Math.max(0, Number(numeroDependentes) || 0);
+
   // 1. CÁLCULO DO DESCONTO DE FALTAS (Lei nº 13/2023 - Comercial 30 dias por defeito)
   const divisor = configuracaoFiscal.divisor_dias_faltas || 30;
-  const valorDiario = salarioBase / divisor;
-  const descontoFaltas = valorDiario * diasFaltas;
-  const salarioBrutoAjustado = salarioBase - descontoFaltas;
+  const valorDiario = base / divisor;
+  const descontoFaltas = round2(valorDiario * faltas);
+  const salarioBrutoAjustado = round2(Math.max(0, base - descontoFaltas));
 
   // 2. CÁLCULO DEDUÇÃO DO INSS TRABALHADOR (Padrão 3%)
   const inssRate = (configuracaoFiscal.taxa_inss_trabalhador !== undefined ? configuracaoFiscal.taxa_inss_trabalhador : 3.0) / 100;
-  const descontoINSS = salarioBrutoAjustado * inssRate;
+  const descontoINSS = round2(salarioBrutoAjustado * inssRate);
 
   // 3. DETERMINAÇÃO DA MATÉRIA COLETÁVEL (Salário Tributável para IRPS)
-  const salarioTributavelIRPS = salarioBrutoAjustado - descontoINSS;
+  const salarioTributavelIRPS = round2(Math.max(0, salarioBrutoAjustado - descontoINSS));
 
-  // 4. LOCALIZAR O INTERVALO FISCAL CORRETO
-  const escalao = matrizIRPS.find(e => 
-    salarioTributavelIRPS >= e.limite_minimo && 
-    (e.limite_maximo === null || salarioTributavelIRPS <= e.limite_maximo)
-  );
+  // 4. LOCALIZAR O INTERVALO FISCAL CORRETO (sem lacunas de arredondamento)
+  const escalao = encontrarEscalaoIRPS(salarioTributavelIRPS, matrizIRPS);
 
   let irpsFinal = 0;
 
   if (escalao && escalao.coeficiente_taxa > 0) {
-    // Passo A: Calcular o excesso sobre o limite mínimo do escalão
-    const excesso = salarioTributavelIRPS - escalao.limite_minimo;
-    
-    // Passo B: Multiplicar o excesso pela taxa marginal
+    const excesso = Math.max(0, salarioTributavelIRPS - escalao.limite_minimo);
     const impostoSobreExcesso = excesso * escalao.coeficiente_taxa;
 
-    // Passo C: Mapear a Dedução por Dependentes (Parcela a Abater)
     let deducaoDependentes = 0;
-    if (numeroDependentes === 0) deducaoDependentes = escalao.deducao_por_dependente.dep_0;
-    else if (numeroDependentes === 1) deducaoDependentes = escalao.deducao_por_dependente.dep_1;
-    else if (numeroDependentes === 2) deducaoDependentes = escalao.deducao_por_dependente.dep_2;
-    else if (numeroDependentes === 3) deducaoDependentes = escalao.deducao_por_dependente.dep_3;
-    else if (numeroDependentes >= 4) deducaoDependentes = escalao.deducao_por_dependente.dep_4_mais;
+    if (deps === 0) deducaoDependentes = escalao.deducao_por_dependente.dep_0;
+    else if (deps === 1) deducaoDependentes = escalao.deducao_por_dependente.dep_1;
+    else if (deps === 2) deducaoDependentes = escalao.deducao_por_dependente.dep_2;
+    else if (deps === 3) deducaoDependentes = escalao.deducao_por_dependente.dep_3;
+    else if (deps >= 4) deducaoDependentes = escalao.deducao_por_dependente.dep_4_mais;
 
-    // FÓRMULA OFICIAL CORRIGIDA: Valor Fixo + Imposto Excesso - Dedução Dependentes
     irpsFinal = escalao.valor_fixo_irps + impostoSobreExcesso - deducaoDependentes;
   }
 
-  // O imposto nunca pode ser inferior a zero
-  irpsFinal = Math.max(0, irpsFinal);
+  irpsFinal = round2(Math.max(0, irpsFinal));
 
   // 5. CÁLCULO DO SALÁRIO LÍQUIDO FINAL DO TRABALHADOR
-  const totalDescontos = descontoINSS + irpsFinal;
-  const salarioLiquido = salarioBrutoAjustado - totalDescontos;
+  const totalDescontos = round2(descontoINSS + irpsFinal);
+  const salarioLiquido = round2(Math.max(0, salarioBrutoAjustado - totalDescontos));
 
   const inssCompanyRate = (configuracaoFiscal.taxa_inss_entidade !== undefined ? configuracaoFiscal.taxa_inss_entidade : 4.0) / 100;
 
   return {
-    salarioBase: Number(salarioBase.toFixed(2)),
-    descontoFaltas: Number(descontoFaltas.toFixed(2)),
-    diasFaltas,
-    inssTrabalhador: Number(descontoINSS.toFixed(2)),
-    inssEmpresa: Number((salarioBrutoAjustado * inssCompanyRate).toFixed(2)), // standard 4% patronal
-    materiaColetavelIRPS: Number(salarioTributavelIRPS.toFixed(2)),
-    salarioTributavel: Number(salarioTributavelIRPS.toFixed(2)),
-    irpsRetido: Number(irpsFinal.toFixed(2)),
-    irpsConstatado: Number(irpsFinal.toFixed(2)),
-    totalDescontos: Number(totalDescontos.toFixed(2)),
-    salarioLiquido: Number(salarioLiquido.toFixed(2)),
+    salarioBase: base,
+    descontoFaltas,
+    diasFaltas: faltas,
+    inssTrabalhador: descontoINSS,
+    inssEmpresa: round2(salarioBrutoAjustado * inssCompanyRate),
+    materiaColetavelIRPS: salarioTributavelIRPS,
+    salarioTributavel: salarioTributavelIRPS,
+    irpsRetido: irpsFinal,
+    irpsConstatado: irpsFinal,
+    totalDescontos,
+    salarioLiquido,
     ipaDesconto: 0,
     periodo: getCurrentPeriod()
   };
@@ -1982,9 +2027,11 @@ export function calcularFolhaSalario(
 ): PayrollCalculation {
   const round2 = (n: number) => Number((Number(n) || 0).toFixed(2));
   const base = round2(Math.max(0, Number(salarioBase) || 0));
+  const faltas = Math.max(0, Number(diasFaltas) || 0);
+  const deps = Math.max(0, Number(numeroDependentes) || 0);
   const divisor = configuracaoFiscal.divisor_dias_faltas || 30;
   const valorDiario = base / divisor;
-  const descontoFaltas = round2(valorDiario * Math.max(0, Number(diasFaltas) || 0));
+  const descontoFaltas = round2(valorDiario * faltas);
   const salarioAposFaltas = round2(Math.max(0, base - descontoFaltas));
 
   const inssTrabalhador = round2(salarioAposFaltas * (configuracaoFiscal.taxa_inss_trabalhador / 100));
@@ -1995,21 +2042,18 @@ export function calcularFolhaSalario(
     ? configuracaoFiscal.escaloes_irps
     : matrizFiscaisMoçambique;
 
-  const escalao = matrix.find(e =>
-    salarioTributavelIRPS >= e.limite_minimo &&
-    (e.limite_maximo === null || salarioTributavelIRPS <= e.limite_maximo)
-  ) || matrix[0];
+  const escalao = encontrarEscalaoIRPS(salarioTributavelIRPS, matrix);
 
   let irpsConstatado = 0;
   if (escalao && escalao.coeficiente_taxa > 0) {
-    const excesso = salarioTributavelIRPS - escalao.limite_minimo;
+    const excesso = Math.max(0, salarioTributavelIRPS - escalao.limite_minimo);
     const impostoSobreExcesso = excesso * escalao.coeficiente_taxa;
     let deducaoDependentes = 0;
-    if (numeroDependentes === 0) deducaoDependentes = escalao.deducao_por_dependente.dep_0;
-    else if (numeroDependentes === 1) deducaoDependentes = escalao.deducao_por_dependente.dep_1;
-    else if (numeroDependentes === 2) deducaoDependentes = escalao.deducao_por_dependente.dep_2;
-    else if (numeroDependentes === 3) deducaoDependentes = escalao.deducao_por_dependente.dep_3;
-    else if (numeroDependentes >= 4) deducaoDependentes = escalao.deducao_por_dependente.dep_4_mais;
+    if (deps === 0) deducaoDependentes = escalao.deducao_por_dependente.dep_0;
+    else if (deps === 1) deducaoDependentes = escalao.deducao_por_dependente.dep_1;
+    else if (deps === 2) deducaoDependentes = escalao.deducao_por_dependente.dep_2;
+    else if (deps === 3) deducaoDependentes = escalao.deducao_por_dependente.dep_3;
+    else if (deps >= 4) deducaoDependentes = escalao.deducao_por_dependente.dep_4_mais;
 
     irpsConstatado = escalao.valor_fixo_irps + impostoSobreExcesso - deducaoDependentes;
   }
@@ -2021,7 +2065,7 @@ export function calcularFolhaSalario(
   return {
     salarioBase: base,
     descontoFaltas,
-    diasFaltas,
+    diasFaltas: faltas,
     inssTrabalhador,
     inssEmpresa,
     salarioTributavel: salarioTributavelIRPS,
@@ -2132,10 +2176,23 @@ export interface Contract {
 
 export let baseDadosContratosGerais: Contract[] = [];
 
+function parseContractLocalDate(dateStr?: string): Date {
+  if (!dateStr) {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  }
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(dateStr).trim());
+  if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const d = new Date(dateStr);
+  return Number.isNaN(d.getTime()) ? new Date() : new Date(d.getFullYear(), d.getMonth(), d.getDate());
+}
+
 export function auditarContratoLei132023(contrato: Contract) {
-  // Real-time current date
-  const hoje = new Date();
-  const inicio = new Date(contrato.data_inicio);
+  const now = new Date();
+  const hoje = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const inicio = parseContractLocalDate(contrato.data_inicio);
+  const fim = contrato.data_fim ? parseContractLocalDate(contrato.data_fim) : null;
+  const duracaoTotalDias = fim ? Math.floor((fim.getTime() - inicio.getTime()) / (1000 * 60 * 60 * 24)) : 0;
 
   // 1. Calcular limite de experiência em dias
   let limiteExperiencia = 90;
@@ -2144,14 +2201,10 @@ export function auditarContratoLei132023(contrato: Contract) {
   } else if (contrato.tipo_contrato === 'Prazo Certo') {
     if (contrato.cargo_complexo) {
       limiteExperiencia = 90;
+    } else if (fim) {
+      limiteExperiencia = duracaoTotalDias <= 180 ? 15 : 30; // 6 meses = 180 dias
     } else {
-      if (contrato.data_fim) {
-        const fim = new Date(contrato.data_fim);
-        const diffDias = Math.floor((fim.getTime() - inicio.getTime()) / (1000 * 60 * 60 * 24));
-        limiteExperiencia = diffDias <= 180 ? 15 : 30; // 6 meses = 180 dias
-      } else {
-        limiteExperiencia = 30;
-      }
+      limiteExperiencia = 30;
     }
   } else if (contrato.tipo_contrato === 'Prazo Incerto') {
     limiteExperiencia = 15;
@@ -2162,9 +2215,15 @@ export function auditarContratoLei132023(contrato: Contract) {
   const diasRestantesExperiencia = limiteExperiencia - diasDecorridos;
   const emExperiencia = diasDecorridos >= 0 && diasDecorridos <= limiteExperiencia;
 
-  // 2. Verificação de caducidade e aviso prévio (apenas Prazo Certo)
-  if (contrato.tipo_contrato === 'Prazo Certo' && contrato.data_fim) {
-    const fim = new Date(contrato.data_fim);
+  if (diasDecorridos < 0) {
+    return {
+      statusRisco: "VERDE" as const,
+      mensagemLegal: `Contrato agendado (início em ${Math.abs(diasDecorridos)} dias) sob a Lei nº 13/2023.`
+    };
+  }
+
+  // 2. Verificação de caducidade, aviso prévio e duração máxima (apenas Prazo Certo)
+  if (contrato.tipo_contrato === 'Prazo Certo' && fim) {
     const diffFim = fim.getTime() - hoje.getTime();
     const diasParaFim = Math.ceil(diffFim / (1000 * 60 * 60 * 24));
 
@@ -2177,6 +2236,11 @@ export function auditarContratoLei132023(contrato: Contract) {
       return {
         statusRisco: "VERMELHO" as const,
         mensagemLegal: `Falta de Aviso Prévio: O contrato caduca em ${diasParaFim} dias. É obrigatório emitir a notificação por escrito com 30 dias de antecedência (Art. 41).`
+      };
+    } else if (duracaoTotalDias > 730) {
+      return {
+        statusRisco: "AMARELO" as const,
+        mensagemLegal: `Duração a Prazo Certo (${duracaoTotalDias} dias) excede o limite geral de 2 anos (Art. 42–44 Lei nº 13/2023): recomenda-se conversão para Indeterminado ou enquadramento legal especial.`
       };
     }
   }
@@ -2633,8 +2697,8 @@ export function getRazaoGeralConta(
   const vendas = getVendas(sourcePeriod).filter(v => v.estado !== 'Anulado' && v.tipo_documento !== 'PF');
   const compras = getCompras(sourcePeriod).filter(c => c.estado !== 'Cancelado');
   const caixa = getCaixa(sourcePeriod);
-  const vendaIds = new Set(vendas.map(v => v.id));
-  const compraIds = new Set(compras.map(c => c.id));
+  const vendaIds = new Set(vendasStore.map(v => v.id));
+  const compraIds = new Set(comprasStore.map(c => c.id));
 
   const pushMov = (id: string, data: string, documento: string, origem: string, descricao: string, tipo: 'D' | 'C', val: number) => {
     const v = Number((Number(val) || 0).toFixed(2));
@@ -2675,8 +2739,12 @@ export function getRazaoGeralConta(
           ? '4.5.2.1'
           : cx.categoria === 'INSS_IRPS'
           ? ((cx.descricao || '').toUpperCase().includes('IRPS') ? '4.4.2.1' : '4.4.9.1')
-          : cx.categoria === 'Renda'
+          : (cx.categoria as string) === 'Renda'
           ? '6.3.2.3.2'
+          : (cx.categoria as string) === 'Transporte'
+          ? '6.3.2.1.3'
+          : (cx.categoria as string) === 'Equipamentos' || (cx.categoria as string) === 'Equipamento'
+          ? '3.2.2'
           : '6.3.2';
       if (matchesCode(contra)) pushMov(`cx_${cx.id}_2`, cx.data, doc, 'Livro de Caixa', cx.descricao, 'D', cx.valor);
     }
@@ -2879,7 +2947,7 @@ export function getExtratoMovimentosGeral(opcoes?: {
       const contaPgc =
         c.categoria === 'Mercadorias' || c.categoria === 'Insumos'
           ? '6.1.1.2'
-          : c.categoria === 'Equipamentos'
+          : c.categoria === 'Equipamentos' || (c.categoria as string) === 'Equipamento'
           ? '3.2.2'
           : c.categoria === 'Renda'
           ? '6.3.2.3.2'

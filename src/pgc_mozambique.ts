@@ -810,7 +810,7 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     classeNome: 'Classe 4 — Contas a receber, contas a pagar, acréscimos e diferimentos',
     natureza: 'Credora',
     tipo: 'Patrimonial',
-    descricao: 'Contribuições obrigatórias de Segurança Social apuradas no mapa mensal SISSMO a pagar até dia 15.',
+    descricao: 'Contribuições obrigatórias de Segurança Social apuradas no mapa mensal SISSMO a pagar até dia 10 do mês seguinte (Decreto nº 51/2017).',
     regrasLancamento: 'Crédito: Lançamento do mapa salarial (3% retido + 4% encargo patronal). Débito: Pagamento da guia SISSMO.'
   },
   {
@@ -1470,7 +1470,7 @@ export function getPlanoContasComSaldos(
 
   const m6112 = getMov('6.1.1.2');
   const m62 = sumCodes(['6.2.1', '6.2.2', '6.2.3', '6.2.7']);
-  const m63 = sumCodes(['6.3.2', '6.3.2.1.3', '6.3.2.2.5', '6.3.2.3.2']);
+  const m63 = sumCodes(['6.3.2', '6.3.2.1.1', '6.3.2.1.2', '6.3.2.1.3', '6.3.2.2.4', '6.3.2.2.5', '6.3.2.3.2']);
   const m65 = getMov('6.5');
   const m68 = getMov('6.8');
   const m69 = getMov('6.9');

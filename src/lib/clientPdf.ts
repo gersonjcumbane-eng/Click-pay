@@ -1246,6 +1246,13 @@ export function generateRelatorioErpPdfBlob(
   return doc.output('blob');
 }
 
+function sanitizeCsvCell(val: unknown, quote = false): string {
+  const raw = String(val ?? '').replace(/\r?\n/g, ' ').trim();
+  const neutral = /^[=+\-@\t\r]/.test(raw) && !/^-\d+(\.\d+)?$/.test(raw) ? `'${raw}` : raw;
+  const escaped = neutral.replace(/"/g, '""');
+  return quote ? `"${escaped}"` : (escaped.includes(';') || escaped.includes('"') ? `"${escaped}"` : escaped);
+}
+
 // 12. CSV FALLBACKS (SISSMO & MAPA SALÁRIOS)
 export function generateSissmoCsvContent(employees: Employee[]): string {
   let csv = 'N_INSS;NUIT_FUNCIONARIO;NOME_TRABALHADOR;SALARIO_BRUTO;DIAS_FALTAS\n';
@@ -1254,7 +1261,7 @@ export function generateSissmoCsvContent(employees: Employee[]): string {
     const c = calcularFolhaSalario(emp.salario_base, faltas, emp.numero_dependentes || 0);
     const remunSujeita = Math.max(0, c.salarioBase - c.descontoFaltas);
     const inssClean = String(emp.inss_numero || '').replace('INSS-', '');
-    csv += `${inssClean};${emp.nuit || ''};${String(emp.nome || '').toUpperCase()};${remunSujeita.toFixed(2)};${faltas}\n`;
+    csv += `${sanitizeCsvCell(inssClean)};${sanitizeCsvCell(emp.nuit || '')};${sanitizeCsvCell(String(emp.nome || '').toUpperCase())};${remunSujeita.toFixed(2)};${faltas}\n`;
   });
   return csv;
 }
@@ -1264,7 +1271,7 @@ export function generateMapaSalariosCsvContent(employees: Employee[]): string {
   employees.forEach((emp) => {
     const faltas = getEmpFaltasInjustificadas(emp);
     const c = calcularFolhaSalario(emp.salario_base, faltas, emp.numero_dependentes || 0);
-    csv += `"${emp.nome}";"${emp.cargo}";"${emp.nuit}";"${emp.inss_numero}";${c.salarioBase.toFixed(2)};${faltas};${c.descontoFaltas.toFixed(2)};${c.inssTrabalhador.toFixed(2)};${c.irpsConstatado.toFixed(2)};${c.inssEmpresa.toFixed(2)};${c.salarioLiquido.toFixed(2)}\n`;
+    csv += `${sanitizeCsvCell(emp.nome, true)};${sanitizeCsvCell(emp.cargo, true)};${sanitizeCsvCell(emp.nuit, true)};${sanitizeCsvCell(emp.inss_numero, true)};${c.salarioBase.toFixed(2)};${faltas};${c.descontoFaltas.toFixed(2)};${c.inssTrabalhador.toFixed(2)};${c.irpsConstatado.toFixed(2)};${c.inssEmpresa.toFixed(2)};${c.salarioLiquido.toFixed(2)}\n`;
   });
   return csv;
 }

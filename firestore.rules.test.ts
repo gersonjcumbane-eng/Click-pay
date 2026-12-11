@@ -70,6 +70,8 @@ async function runSecurityTests() {
   assert.equal(/isValidId\(/.test(rulesText), true, 'firestore.rules must enforce isValidId');
   assert.equal(/isValidSupportTicket\(/.test(rulesText), true, 'firestore.rules must enforce isValidSupportTicket');
   assert.equal(/data\.logo\s+is\s+string\s*&&\s*data\.logo\.size\(\)\s*<=\s*150000/.test(rulesText), true, 'firestore.rules must validate per-company logo string size <= 150000');
+  assert.equal(/match\s+\/erp_backups\/\{backupId\}[\s\S]*?allow\s+create,\s*update:\s*if\s+isValidId\(backupId\)\s*&&\s*isSuperAdmin\(\)/.test(rulesText), true, 'erp_backups writes must require isSuperAdmin()');
+  assert.equal(/match\s+\/backups\/\{backupId\}[\s\S]*?allow\s+create,\s*update:\s*if\s+isValidId\(backupId\)\s*&&\s*isSuperAdmin\(\)/.test(rulesText), true, 'backups writes must require isSuperAdmin()');
 
   console.log('ALL SECURITY & ANTIVIRUS CHECKS PASSED.');
 }

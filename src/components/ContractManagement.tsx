@@ -77,18 +77,32 @@ export default function ContractManagement({ company, employees, onReload }: Con
     return `clickpay_tenant_${cid}`;
   };
 
+  const parseLocalDate = (dateStr?: string): Date => {
+    if (!dateStr) {
+      const now = new Date();
+      return new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    }
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(dateStr).trim());
+    if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    const d = new Date(dateStr);
+    return Number.isNaN(d.getTime()) ? new Date() : new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  };
+
   const buildLocalContractAudit = (ct: Contract): Contract => {
-    const hoje = new Date();
-    const inicio = new Date(ct.data_inicio);
+    const now = new Date();
+    const hoje = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const inicio = parseLocalDate(ct.data_inicio);
+    const fim = ct.data_fim ? parseLocalDate(ct.data_fim) : null;
+    const duracaoTotalDias = fim ? Math.floor((fim.getTime() - inicio.getTime()) / (1000 * 60 * 60 * 24)) : 0;
+
     let limiteExp = 90;
     if (ct.tipo_contrato === 'Indeterminado') {
       limiteExp = ct.cargo_complexo ? 180 : 90;
     } else if (ct.tipo_contrato === 'Prazo Certo') {
       if (ct.cargo_complexo) {
         limiteExp = 90;
-      } else if (ct.data_fim) {
-        const diffDias = Math.floor((new Date(ct.data_fim).getTime() - inicio.getTime()) / (1000 * 60 * 60 * 24));
-        limiteExp = diffDias <= 180 ? 15 : 30;
+      } else if (fim) {
+        limiteExp = duracaoTotalDias <= 180 ? 15 : 30;
       } else {
         limiteExp = 30;
       }
@@ -98,8 +112,18 @@ export default function ContractManagement({ company, employees, onReload }: Con
     const diasDecorridos = Math.floor((hoje.getTime() - inicio.getTime()) / (1000 * 60 * 60 * 24));
     const diasRestantesExp = limiteExp - diasDecorridos;
 
-    if (ct.tipo_contrato === 'Prazo Certo' && ct.data_fim) {
-      const diffDays = Math.ceil((new Date(ct.data_fim).getTime() - hoje.getTime()) / (1000 * 60 * 60 * 24));
+    if (diasDecorridos < 0) {
+      return {
+        ...ct,
+        auditoria: {
+          statusRisco: 'VERDE',
+          mensagemLegal: `Contrato agendado (início em ${Math.abs(diasDecorridos)} dias) sob a Lei nº 13/2023.`
+        }
+      };
+    }
+
+    if (ct.tipo_contrato === 'Prazo Certo' && fim) {
+      const diffDays = Math.ceil((fim.getTime() - hoje.getTime()) / (1000 * 60 * 60 * 24));
       if (diffDays <= 0) {
         return {
           ...ct,
@@ -115,6 +139,15 @@ export default function ContractManagement({ company, employees, onReload }: Con
           auditoria: {
             statusRisco: 'VERMELHO',
             mensagemLegal: `Falta de Aviso Prévio (Art. 41 Lei 13/2023): Faltam ${diffDays} dias para caducidade.`
+          }
+        };
+      }
+      if (duracaoTotalDias > 730) {
+        return {
+          ...ct,
+          auditoria: {
+            statusRisco: 'AMARELO',
+            mensagemLegal: `Duração a Prazo Certo (${duracaoTotalDias} dias) excede o limite geral de 2 anos (Art. 42–44 Lei 13/2023): recomenda-se conversão para Indeterminado ou enquadramento especial.`
           }
         };
       }
@@ -140,7 +173,7 @@ export default function ContractManagement({ company, employees, onReload }: Con
     return {
       ...ct,
       auditoria: {
-        statusRisco: ct.tipo_contrato === 'Indeterminado' ? 'VERDE' : 'VERDE',
+        statusRisco: 'VERDE',
         mensagemLegal: 'Contrato em vigor sob a Lei nº 13/2023.'
       }
     };

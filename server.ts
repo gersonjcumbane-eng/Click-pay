@@ -403,6 +403,58 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     }
   });
 
+  // Gate global fail-closed de autenticação para todas as rotas /api/* (exceto allowlist pública estrita)
+  const PUBLIC_API_ALLOWLIST = new Set<string>([
+    'GET /health',
+    'GET /auth/bootstrap-status',
+    'POST /auth/login',
+    'POST /auth/verify-otp',
+    'POST /auth/resend-otp',
+    'POST /auth/google',
+    'POST /auth/google-firebase',
+    'POST /auth/reset-password-via-google',
+    'POST /auth/register-onboarding',
+    'GET /onboarding/status',
+    'POST /onboarding/activate-code',
+    'POST /auth/request-credentials',
+    'POST /support/ticket',
+    'GET /nuel/consultar',
+    'GET /domain-info',
+    'GET /download/logo-clickpay-png',
+    'GET /download/logo-clickpay-transparent-png',
+    'GET /download/logo-payroll-png',
+    'GET /logo-payroll.png',
+    'GET /download/logo-clickpay-jpg',
+    'GET /logo-clickpay.jpg',
+    'POST /webhooks/mpesa',
+    'POST /webhooks/emola',
+    'POST /webhooks/mkesh'
+  ]);
+
+  app.use('/api', async (req: Request, res: Response, next: any) => {
+    const cleanPath = (req.path || '/').replace(/\/+$/, '') || '/';
+    const routeKey = `${req.method.toUpperCase()} ${cleanPath}`;
+    if (req.method.toUpperCase() === 'OPTIONS' || PUBLIC_API_ALLOWLIST.has(routeKey)) {
+      return next();
+    }
+    try {
+      const session = await resolveAuthenticatedSession(req);
+      if (!session) {
+        return res.status(401).json({
+          erro: 'Autenticação obrigatória. Inicie sessão para aceder aos recursos do ERP.',
+          error: 'Unauthorized'
+        });
+      }
+      (req as any).authSession = session;
+      return next();
+    } catch {
+      return res.status(401).json({
+        erro: 'Sessão inválida ou expirada. Inicie sessão novamente.',
+        error: 'Unauthorized'
+      });
+    }
+  });
+
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({
       ok: true,
@@ -647,6 +699,27 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     } catch {
       return false;
     }
+  }
+
+  function sanitizeCsvCell(value: unknown, quote = false): string {
+    let str = String(value ?? '').replace(/[\r\n\0]+/g, ' ').trim();
+    if (/^[=+\-@\t]/.test(str)) {
+      str = `'${str}`;
+    }
+    if (quote) {
+      return `"${str.replace(/"/g, '""')}"`;
+    }
+    return str.replace(/;/g, ',');
+  }
+
+  function sanitizeHeaderFilename(value: string, fallback = 'documento'): string {
+    const clean = String(value || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-zA-Z0-9._-]/g, '_')
+      .replace(/_+/g, '_')
+      .replace(/^[._-]+|[._-]+$/g, '');
+    return clean || fallback;
   }
 
   function generateSecurePassword(length = 14): string {
@@ -977,6 +1050,12 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       { userEmail: email, otpCode, status: 'pendente' }
     );
 
+    const hasExternalEmailGateway = Boolean(
+      process.env.RESEND_API_KEY ||
+      process.env.SUPPORT_EMAIL_WEBHOOK_URL ||
+      (process.env.EMAILJS_SERVICE_ID && process.env.EMAILJS_TEMPLATE_ID && process.env.EMAILJS_USER_ID)
+    );
+
     return res.json({
       sucesso: false,
       otpRequired: true,
@@ -984,7 +1063,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       email,
       mensagem: "Código de segurança OTP de 6 dígitos enviado para a Administração ClickPay.",
       notificadoEmail: "Administração ClickPay",
-      debugOtpCode: otpCode
+      ...(hasExternalEmailGateway ? {} : { debugOtpCode: otpCode })
     });
   }
 
@@ -1968,6 +2047,25 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       }
       if (parsed.bankAccountsByCompany && typeof parsed.bankAccountsByCompany === 'object') {
         Object.assign(bankAccountsByCompany, parsed.bankAccountsByCompany);
+        // Higienizar senhas legadas em texto claro para não ficarem expostas em memória após carregamento
+        for (const compId of Object.keys(bankAccountsByCompany)) {
+          const list = bankAccountsByCompany[compId];
+          if (Array.isArray(list)) {
+            list.forEach((acc: any) => {
+              if (acc && typeof acc.senha === 'string' && acc.senha.trim() && !acc.senhaHash) {
+                const rawPin = acc.senha.trim();
+                delete acc.senha;
+                hashPassword(rawPin)
+                  .then((h) => {
+                    acc.senhaHash = h;
+                  })
+                  .catch(() => {});
+              } else if (acc && 'senha' in acc && acc.senhaHash) {
+                delete acc.senha;
+              }
+            });
+          }
+        }
       }
       if (parsed.historicoByCompany && typeof parsed.historicoByCompany === 'object') {
         Object.assign(historicoByCompany, parsed.historicoByCompany);
@@ -2110,7 +2208,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
   }
 
   function resolveTenantContext(req: Request) {
-    const session = extractSessionFromRequest(req);
+    const session = ((req as any).authSession as AuthSessionPayload | undefined) || extractSessionFromRequest(req);
     let targetCompanyId = founderActiveCompanyId || 'cli_founders';
 
     if (session) {
@@ -2152,7 +2250,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     return {
       company,
       companyId: company.id,
-      session,
+      session: session || null,
       bankAccounts: bankAccountsByCompany[company.id],
       historico: historicoByCompany[company.id],
       auditLogs: auditLogsByCompany[company.id]
@@ -2180,11 +2278,17 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     }
   }
 
-  // Middleware de autorização sob demanda (usa sessão HMAC primeiro)
+  // Middleware de autorização estrito (fail-closed: exige sessão HMAC ou Firebase ID Token verificada)
   const verificarAcesso = (papeisPermitidos: string[]) => {
-    return (req: any, res: any, next: any) => {
-      const session = extractSessionFromRequest(req);
-      if (session) {
+    return async (req: any, res: any, next: any) => {
+      try {
+        const session =
+          (req.authSession as AuthSessionPayload | undefined) ||
+          (await resolveAuthenticatedSession(req));
+        if (!session) {
+          return res.status(401).json({ erro: 'Autenticação obrigatória para aceder a este recurso.' });
+        }
+        req.authSession = session;
         const ctx = resolveTenantContext(req);
         const allowed =
           session.role === 'SUPER_ADMIN_PAYROLL' ||
@@ -2194,10 +2298,9 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         }
         req.usuario = { funcao: session.role, empresa_id: ctx.companyId, email: session.email };
         return next();
+      } catch {
+        return res.status(401).json({ erro: 'Sessão inválida ou expirada.' });
       }
-      const ctx = resolveTenantContext(req);
-      req.usuario = { funcao: "CLIENTE_EMPRESA", empresa_id: ctx.companyId };
-      return next();
     };
   };
 
@@ -2799,11 +2902,16 @@ export async function createApp(options?: { skipStatic?: boolean }) {
           { userEmail: statelessPayload.email, otpCode: newOtp, status: 'pendente' }
         );
 
+        const hasExternalEmailGateway = Boolean(
+          process.env.RESEND_API_KEY ||
+          process.env.SUPPORT_EMAIL_WEBHOOK_URL ||
+          (process.env.EMAILJS_SERVICE_ID && process.env.EMAILJS_TEMPLATE_ID && process.env.EMAILJS_USER_ID)
+        );
         return res.json({
           sucesso: true,
           tentativaId: newTentativaId,
           mensagem: "Novo código OTP de 6 dígitos gerado e enviado com sucesso!",
-          debugOtpCode: newOtp
+          ...(hasExternalEmailGateway ? {} : { debugOtpCode: newOtp })
         });
       }
 
@@ -2835,11 +2943,17 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         { userEmail: existing.email, otpCode: newOtp, status: 'pendente' }
       );
 
+      const hasExternalEmailGateway = Boolean(
+        process.env.RESEND_API_KEY ||
+        process.env.SUPPORT_EMAIL_WEBHOOK_URL ||
+        (process.env.EMAILJS_SERVICE_ID && process.env.EMAILJS_TEMPLATE_ID && process.env.EMAILJS_USER_ID)
+      );
+
       return res.json({
         sucesso: true,
         tentativaId: newTentativaId,
         mensagem: "Novo código OTP de 6 dígitos gerado e enviado com sucesso!",
-        debugOtpCode: newOtp
+        ...(hasExternalEmailGateway ? {} : { debugOtpCode: newOtp })
       });
     } catch (err: any) {
       console.error('[Resend OTP Error]:', err);
@@ -6010,18 +6124,24 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     try {
       const ctx = resolveTenantContext(req);
       const { nome, nuit, inss_numero, cargo, salario_base, numero_dependentes, carteira_movel } = req.body;
-      if (!nome || !salario_base) {
-        return res.status(400).json({ error: 'Nome e Salário Base são obrigatórios.' });
+      const nomeLimpo = String(nome || '').trim();
+      const salarioNum = Number(salario_base);
+      const dependentesNum = Number(numero_dependentes ?? 0);
+      if (!nomeLimpo || !Number.isFinite(salarioNum) || salarioNum <= 0) {
+        return res.status(400).json({ error: 'Nome válido e Salário Base positivo em MZN são obrigatórios.' });
+      }
+      if (!Number.isFinite(dependentesNum) || dependentesNum < 0 || !Number.isInteger(dependentesNum)) {
+        return res.status(400).json({ error: 'O número de dependentes deve ser um inteiro igual ou superior a 0.' });
       }
       const novo: Employee = {
         id: `emp-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-        nome,
-        nuit: nuit || '',
-        inss_numero: inss_numero || '',
-        cargo: cargo || 'Trabalhador',
-        salario_base: Number(salario_base),
-        numero_dependentes: Number(numero_dependentes) || 0,
-        carteira_movel: carteira_movel || ''
+        nome: nomeLimpo,
+        nuit: String(nuit || '').trim(),
+        inss_numero: String(inss_numero || '').trim(),
+        cargo: String(cargo || 'Trabalhador').trim() || 'Trabalhador',
+        salario_base: salarioNum,
+        numero_dependentes: dependentesNum,
+        carteira_movel: String(carteira_movel || '').trim()
       };
       ctx.company.employees.push(novo);
 
@@ -6029,11 +6149,11 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       ctx.company.contratos.push({
         id: `ct_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
         empresa_id: ctx.companyId,
-        nome_funcionario: nome,
-        cargo: cargo || 'Trabalhador',
+        nome_funcionario: nomeLimpo,
+        cargo: novo.cargo,
         tipo_contrato: 'Indeterminado',
         data_inicio: new Date().toISOString().split('T')[0],
-        salario_base: Number(salario_base),
+        salario_base: salarioNum,
         cargo_complexo: false
       });
 
@@ -6189,21 +6309,35 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       }
 
       const antigoNome = ctx.company.employees[idx].nome;
+      const nextSalario =
+        req.body.salario_base !== undefined ? Number(req.body.salario_base) : ctx.company.employees[idx].salario_base;
+      const nextDependentes =
+        req.body.numero_dependentes !== undefined
+          ? Number(req.body.numero_dependentes)
+          : ctx.company.employees[idx].numero_dependentes;
+      if (!Number.isFinite(nextSalario) || nextSalario <= 0) {
+        return res.status(400).json({ error: 'O Salário Base deve ser um valor numérico positivo em MZN.' });
+      }
+      if (!Number.isFinite(nextDependentes) || nextDependentes < 0 || !Number.isInteger(nextDependentes)) {
+        return res.status(400).json({ error: 'O número de dependentes deve ser um inteiro igual ou superior a 0.' });
+      }
+
       const updated: Employee = {
         ...ctx.company.employees[idx],
         ...req.body,
         id,
-        salario_base: req.body.salario_base !== undefined ? Number(req.body.salario_base) : ctx.company.employees[idx].salario_base,
-        numero_dependentes: req.body.numero_dependentes !== undefined ? Number(req.body.numero_dependentes) : ctx.company.employees[idx].numero_dependentes
+        nome: req.body.nome !== undefined ? String(req.body.nome).trim() : ctx.company.employees[idx].nome,
+        salario_base: nextSalario,
+        numero_dependentes: nextDependentes
       };
       ctx.company.employees[idx] = updated;
 
       if (antigoNome) {
         ctx.company.contratos.forEach(ct => {
           if (ct.nome_funcionario === antigoNome) {
-            if (req.body.nome) ct.nome_funcionario = req.body.nome;
-            if (req.body.cargo) ct.cargo = req.body.cargo;
-            if (req.body.salario_base !== undefined) ct.salario_base = Number(req.body.salario_base);
+            if (req.body.nome) ct.nome_funcionario = String(req.body.nome).trim();
+            if (req.body.cargo) ct.cargo = String(req.body.cargo).trim();
+            if (req.body.salario_base !== undefined) ct.salario_base = nextSalario;
           }
         });
       }
@@ -6264,7 +6398,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
   app.post('/api/mvp/reset-total', (req: Request, res: Response) => {
     try {
       const ctx = resolveTenantContext(req);
-      if (ctx.companyId === 'cli_founders' && (!ctx.session || ctx.session.role === 'SUPER_ADMIN_PAYROLL')) {
+      if (ctx.companyId === 'cli_founders' && ctx.session?.role === 'SUPER_ADMIN_PAYROLL') {
         resetDbTotal();
         deletedSeedEmployeeIds.clear();
         ['emp-gerson', 'emp-miguel', 'emp-cleton'].forEach(id => deletedSeedEmployeeIds.add(id));
@@ -6353,7 +6487,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       obrigacoesFiscaisByCompany[ctx.companyId] = [];
       periodosFechadosByCompany[ctx.companyId] = [];
 
-      if (ctx.companyId === 'cli_founders' && (!ctx.session || ctx.session.role === 'SUPER_ADMIN_PAYROLL')) {
+      if (ctx.companyId === 'cli_founders' && ctx.session?.role === 'SUPER_ADMIN_PAYROLL') {
         zerarCalculosEResetFinanceiro();
         baseDadosClientes.forEach(client => {
           client.paymentLogs = [];
@@ -6385,7 +6519,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
   });
 
   // Endpoint to seed the database with demo/test data (exclusively Founder demo reset)
-  app.post('/api/mvp/seed-demo', (req: Request, res: Response) => {
+  app.post('/api/mvp/seed-demo', requireSuperAdmin, (req: Request, res: Response) => {
     try {
       const ctx = resolveTenantContext(req);
       if (ctx.companyId !== 'cli_founders') {
@@ -6473,10 +6607,25 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         const emp = ctx.company.employees.find(e => e.id === item.id);
         if (!emp) continue;
 
-        const calculo = calcularFolhaSalario(emp.salario_base, item.diasFaltas || 0, emp.numero_dependentes);
+        const calculo: any = calcularFolhaSalario(emp.salario_base, item.diasFaltas || 0, emp.numero_dependentes);
         calculo.periodo = activePeriod;
 
-        const nomeFicheiro = `recibo_${ctx.companyId}_${emp.id}_${activePeriod.replace(/\s+/g, '_')}.pdf`;
+        const valesDoMes = ctx.company.vales.filter(
+          v => v.funcionario_id === emp.id && v.status === 'APROVADO_E_TRANSFERIDO'
+        );
+        const totalDescontoVales = Number(
+          valesDoMes.reduce((soma, v) => soma + (Number(v.valor) || 0), 0).toFixed(2)
+        );
+        if (totalDescontoVales > 0) {
+          calculo.descontoVales = totalDescontoVales;
+          calculo.totalDescontos = Number(((calculo.totalDescontos || 0) + totalDescontoVales).toFixed(2));
+          calculo.salarioLiquido = Number(Math.max(0, calculo.salarioLiquido - totalDescontoVales).toFixed(2));
+          valesDoMes.forEach(v => {
+            v.status = 'DESCONTADO_FOLHA';
+          });
+        }
+
+        const nomeFicheiro = `recibo_${ctx.companyId}_${emp.id}_${sanitizeHeaderFilename(activePeriod, 'periodo')}.pdf`;
         const caminhoDestino = path.join(tmpDir, nomeFicheiro);
 
         await criarReciboSalarioPDF(calculo, buildCompanyDataView(ctx.company), emp, caminhoDestino);
@@ -6497,13 +6646,16 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         ctx.auditLogs.push({
           id_transacao: txId,
           funcionario_id: emp.id,
+          funcionario: emp.nome,
           nome: emp.nome,
           cargo: emp.cargo,
+          carteira: emp.carteira_movel || '',
           periodo: activePeriod,
           bruto: calculo.salarioBase,
           liquido: calculo.salarioLiquido,
-          inss: calculo.inssTrabalhador + calculo.inssEmpresa,
+          inss: Number((calculo.inssTrabalhador + calculo.inssEmpresa).toFixed(2)),
           irps: calculo.irpsConstatado,
+          status: 'LIQUIDADO',
           data: new Date().toISOString(),
           metodo: 'Fintech Lote'
         });
@@ -6601,13 +6753,16 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       ctx.auditLogs.push({
         id_transacao: txId,
         funcionario_id: fullEmployee.id,
+        funcionario: fullEmployee.nome,
         nome: fullEmployee.nome,
         cargo: fullEmployee.cargo,
+        carteira: fullEmployee.carteira_movel || '',
         periodo: activePeriod,
         bruto: salarioCalculado.salarioBase,
         liquido: salarioCalculado.salarioLiquido,
-        inss: salarioCalculado.inssTrabalhador + salarioCalculado.inssEmpresa,
+        inss: Number((salarioCalculado.inssTrabalhador + salarioCalculado.inssEmpresa).toFixed(2)),
         irps: salarioCalculado.irpsConstatado,
+        status: 'LIQUIDADO',
         data: new Date().toISOString(),
         metodo: 'Recibo Individual'
       });
@@ -6800,18 +6955,33 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     }
   });
 
-  // ROTA PÚBLICA PARA SERVIR RECIBOS PDF (sem exclusão prematura para permitir múltiplos downloads)
-  app.get('/download/:nome', async (req: Request, res: Response) => {
+  // ROTA PROTEGIDA PARA SERVIR RECIBOS PDF (exige sessão autenticada e isola por tenant)
+  app.get('/download/:nome', requireAuthenticated, async (req: Request, res: Response) => {
+    const ctx = resolveTenantContext(req);
     const nomeFicheiroSolicitado = path.basename(String(req.params.nome || ''));
-    const caminhoFicheiroFisico = path.join(tmpDir, nomeFicheiroSolicitado);
-
-    if (path.dirname(caminhoFicheiroFisico) !== tmpDir || !nomeFicheiroSolicitado) {
+    if (!nomeFicheiroSolicitado || !/^[a-zA-Z0-9._-]+\.pdf$/i.test(nomeFicheiroSolicitado)) {
       return res.status(403).send('Acesso não autorizado.');
     }
 
+    const baseTmpResolved = path.resolve(tmpDir);
+    const caminhoFicheiroFisico = path.resolve(baseTmpResolved, nomeFicheiroSolicitado);
+    if (!caminhoFicheiroFisico.startsWith(baseTmpResolved + path.sep)) {
+      return res.status(403).send('Acesso não autorizado.');
+    }
+
+    if (ctx.session?.role !== 'SUPER_ADMIN_PAYROLL' && nomeFicheiroSolicitado.startsWith('recibo_')) {
+      const belongsToCompany =
+        nomeFicheiroSolicitado.startsWith(`recibo_${ctx.companyId}_`) ||
+        ctx.company.employees.some((e) => nomeFicheiroSolicitado.startsWith(`recibo_${e.id}_`));
+      if (!belongsToCompany) {
+        return res.status(403).send('Acesso proibido a recibo de outra entidade.');
+      }
+    }
+
     if (fs.existsSync(caminhoFicheiroFisico)) {
+      const safeHeaderFile = sanitizeHeaderFilename(nomeFicheiroSolicitado, 'recibo.pdf');
       res.setHeader('Content-Type', 'application/pdf');
-      res.setHeader('Content-Disposition', `attachment; filename="${nomeFicheiroSolicitado}"`);
+      res.setHeader('Content-Disposition', `attachment; filename="${safeHeaderFile}"`);
       return res.sendFile(caminhoFicheiroFisico);
     }
 
@@ -7096,16 +7266,16 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
       ctx.company.employees.forEach(func => {
         const calc = calcularFolhaSalario(func.salario_base, getEmpFaltasInjustificadas(func), func.numero_dependentes);
         const salarioTributavelINSS = Number((calc.salarioBase - calc.descontoFaltas).toFixed(2));
-        conteudoLayout += `${(func.inss_numero || '').replace('INSS-', '')};${func.nuit || ''};${func.nome.toUpperCase()};${salarioTributavelINSS};${calc.diasFaltas}\n`;
+        conteudoLayout += `${sanitizeCsvCell((func.inss_numero || '').replace('INSS-', ''))};${sanitizeCsvCell(func.nuit || '')};${sanitizeCsvCell(func.nome.toUpperCase())};${salarioTributavelINSS};${calc.diasFaltas}\n`;
       });
 
-      const nomeArquivoSissmo = `sissmo_folha_${activePeriod}.csv`;
+      const nomeArquivoSissmo = sanitizeHeaderFilename(`sissmo_folha_${activePeriod}.csv`, 'sissmo_folha.csv');
       const caminhoArquivo = path.join(tmpDir, nomeArquivoSissmo);
 
       fs.writeFileSync(caminhoArquivo, conteudoLayout, 'utf-8');
 
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-      res.setHeader('Content-Disposition', `attachment; filename=${nomeArquivoSissmo}`);
+      res.setHeader('Content-Disposition', `attachment; filename="${nomeArquivoSissmo}"`);
 
       const stream = fs.createReadStream(caminhoArquivo);
       stream.pipe(res);
@@ -7140,13 +7310,13 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
         };
       });
 
-      const nomeFicheiro = `mapa_salarios_${activePeriod.replace(/\s+/g, '_')}_${Date.now()}.pdf`;
+      const nomeFicheiro = sanitizeHeaderFilename(`mapa_salarios_${activePeriod}_${Date.now()}.pdf`, `mapa_salarios_${Date.now()}.pdf`);
       const caminhoCompleto = path.join(tmpDir, nomeFicheiro);
 
       await criarMapaSalariosPDF(buildCompanyDataView(ctx.company), listaCalculos, activePeriod, caminhoCompleto);
 
       res.setHeader('Content-Type', 'application/pdf');
-      res.setHeader('Content-Disposition', `attachment; filename=${nomeFicheiro}`);
+      res.setHeader('Content-Disposition', `attachment; filename="${nomeFicheiro}"`);
 
       const stream = fs.createReadStream(caminhoCompleto);
       stream.pipe(res);
@@ -7211,7 +7381,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
       const hashRandom = Math.floor(1000 + Math.random() * 9000).toString();
       const referenciaPagamento = `90244 ${hashNuit.substring(0,4)} ${hashPeriodo.substring(0,4)} ${hashRandom}`;
 
-      const nomeFicheiro = `guia_inss_${activePeriod.replace(/\s+/g, '_')}_${Date.now()}.pdf`;
+      const nomeFicheiro = sanitizeHeaderFilename(`guia_inss_${activePeriod}_${Date.now()}.pdf`, `guia_inss_${Date.now()}.pdf`);
       const caminhoCompleto = path.join(tmpDir, nomeFicheiro);
 
       await criarGuiaRecolhimentoInssPDF(
@@ -7233,7 +7403,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
       );
 
       res.setHeader('Content-Type', 'application/pdf');
-      res.setHeader('Content-Disposition', `attachment; filename=${nomeFicheiro}`);
+      res.setHeader('Content-Disposition', `attachment; filename="${nomeFicheiro}"`);
 
       const stream = fs.createReadStream(caminhoCompleto);
       stream.pipe(res);
@@ -7288,7 +7458,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
       const hashRandom = Math.floor(1000 + Math.random() * 9000).toString();
       const referenciaPagamento = `80133 ${hashNuit.substring(0,4)} ${hashPeriodo.substring(0,4)} ${hashRandom}`;
 
-      const nomeFicheiro = `guia_irps_m19_${activePeriod.replace(/\s+/g, '_')}_${Date.now()}.pdf`;
+      const nomeFicheiro = sanitizeHeaderFilename(`guia_irps_m19_${activePeriod}_${Date.now()}.pdf`, `guia_irps_m19_${Date.now()}.pdf`);
       const caminhoCompleto = path.join(tmpDir, nomeFicheiro);
 
       await criarGuiaIrpsPDF(
@@ -7305,7 +7475,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
       );
 
       res.setHeader('Content-Type', 'application/pdf');
-      res.setHeader('Content-Disposition', `attachment; filename=${nomeFicheiro}`);
+      res.setHeader('Content-Disposition', `attachment; filename="${nomeFicheiro}"`);
 
       const stream = fs.createReadStream(caminhoCompleto);
       stream.pipe(res);
@@ -8151,11 +8321,12 @@ Responda de forma direta, prestativa e profissional em português de Moçambique
       const tempDir = tmpDir;
       if (!fs.existsSync(tempDir)) fs.mkdirSync(tempDir, { recursive: true });
 
-      const filePath = path.join(tempDir, `relatorio_${tipo}_${Date.now()}.pdf`);
+      const safePdfFile = sanitizeHeaderFilename(`relatorio_${tipo}_${periodo}.pdf`, 'relatorio.pdf');
+      const filePath = path.join(tempDir, sanitizeHeaderFilename(`relatorio_${tipo}_${Date.now()}.pdf`, 'relatorio.pdf'));
       await criarRelatorioAgrupadoERPPDF(buildCompanyDataView(ctx.company), tipo, periodo, dados, filePath);
 
       res.setHeader('Content-Type', 'application/pdf');
-      res.setHeader('Content-Disposition', `attachment; filename="relatorio_${tipo}_${periodo.replace(/\s+/g, '_')}.pdf"`);
+      res.setHeader('Content-Disposition', `attachment; filename="${safePdfFile}"`);
 
       const fileStream = fs.createReadStream(filePath);
       fileStream.pipe(res);
@@ -8180,35 +8351,35 @@ Responda de forma direta, prestativa e profissional em português de Moçambique
           const data = getRelatorioCustosEDespesas(periodo);
           out += "Categoria;Qtd Itens;Valor Base (MZN);IVA 16% (MZN);Total com IVA (MZN);% do Total\n";
           data.categorias.forEach(c => {
-            out += `"${c.categoria}";${c.qtd};${c.valor_base.toFixed(2)};${c.valor_iva.toFixed(2)};${c.total.toFixed(2)};${c.percentagem}%\n`;
+            out += `${sanitizeCsvCell(c.categoria, true)};${c.qtd};${c.valor_base.toFixed(2)};${c.valor_iva.toFixed(2)};${c.total.toFixed(2)};${c.percentagem}%\n`;
           });
           out += `\nTOTAL GERAL;;${data.totalGeralBase.toFixed(2)};${data.totalGeralIva.toFixed(2)};${data.totalGeral.toFixed(2)};100%\n`;
         } else if (tipo === 'vendas' || tipo === 'clientes') {
           const data = getRelatorioVendasAgrupadas(periodo);
           out += "Cliente;NUIT;Qtd Facturas;Valor Base (MZN);IVA Liquidado (MZN);Total Facturado (MZN);Cobrado (MZN);Pendente (MZN)\n";
           data.clientes.forEach(c => {
-            out += `"${c.cliente}";"${c.nuit}";${c.qtd};${c.valor_base.toFixed(2)};${c.valor_iva.toFixed(2)};${c.total.toFixed(2)};${c.cobrado.toFixed(2)};${c.pendente.toFixed(2)}\n`;
+            out += `${sanitizeCsvCell(c.cliente, true)};${sanitizeCsvCell(c.nuit, true)};${c.qtd};${c.valor_base.toFixed(2)};${c.valor_iva.toFixed(2)};${c.total.toFixed(2)};${c.cobrado.toFixed(2)};${c.pendente.toFixed(2)}\n`;
           });
           out += `\nTOTAL VENDAS;;;${data.totalVendasBase.toFixed(2)};${data.totalIvaLiquidado.toFixed(2)};${data.totalVendas.toFixed(2)};${data.totalCobrado.toFixed(2)};${data.totalPendente.toFixed(2)}\n`;
         } else if (tipo === 'compras' || tipo === 'fornecedores') {
           const data = getRelatorioComprasAgrupadas(periodo);
           out += "Fornecedor;NUIT;Qtd Facturas;Valor Base (MZN);IVA Dedutível (MZN);Total Compras (MZN);Pago (MZN);Pendente (MZN)\n";
           data.fornecedores.forEach(f => {
-            out += `"${f.fornecedor}";"${f.nuit}";${f.qtd};${f.valor_base.toFixed(2)};${f.valor_iva.toFixed(2)};${f.total.toFixed(2)};${f.pago.toFixed(2)};${f.pendente.toFixed(2)}\n`;
+            out += `${sanitizeCsvCell(f.fornecedor, true)};${sanitizeCsvCell(f.nuit, true)};${f.qtd};${f.valor_base.toFixed(2)};${f.valor_iva.toFixed(2)};${f.total.toFixed(2)};${f.pago.toFixed(2)};${f.pendente.toFixed(2)}\n`;
           });
           out += `\nTOTAL COMPRAS;;;${data.totalComprasBase.toFixed(2)};${data.totalIvaDeductivel.toFixed(2)};${data.totalCompras.toFixed(2)};${data.totalPago.toFixed(2)};${data.totalPendente.toFixed(2)}\n`;
         } else if (tipo === 'balancete') {
           const data = getBalanceteVerificacao(periodo);
           out += "Código Conta;Descrição Conta;Débito (MZN);Crédito (MZN);Saldo Devedor (MZN);Saldo Credor (MZN)\n";
           data.contas.forEach(c => {
-            out += `"${c.codigo}";"${c.nome}";${c.debito.toFixed(2)};${c.credito.toFixed(2)};${c.saldo_devedor.toFixed(2)};${c.saldo_credor.toFixed(2)}\n`;
+            out += `${sanitizeCsvCell(c.codigo, true)};${sanitizeCsvCell(c.nome, true)};${c.debito.toFixed(2)};${c.credito.toFixed(2)};${c.saldo_devedor.toFixed(2)};${c.saldo_credor.toFixed(2)}\n`;
           });
           out += `\nTOTAL BALANCETE;;${data.totalDebito.toFixed(2)};${data.totalCredito.toFixed(2)};${data.totalSaldoDevedor.toFixed(2)};${data.totalSaldoCredor.toFixed(2)}\n`;
         } else if (tipo === 'diario_caixa') {
           const data = getDiarioCaixa(periodo);
           out += "Data;Entidade;Descrição;Tipo;Valor (MZN);Saldo Acumulado (MZN)\n";
           data.movimentos.forEach(m => {
-            out += `"${m.data}";"${m.entidade || ''}";"${m.descricao}";"${m.tipo}";${m.valor.toFixed(2)};${m.saldo_apos_movimento.toFixed(2)}\n`;
+            out += `${sanitizeCsvCell(m.data, true)};${sanitizeCsvCell(m.entidade || '', true)};${sanitizeCsvCell(m.descricao, true)};${sanitizeCsvCell(m.tipo, true)};${m.valor.toFixed(2)};${m.saldo_apos_movimento.toFixed(2)}\n`;
           });
           out += `\nSALDO LÍQUIDO CAIXA;;;;${data.saldoLiquido.toFixed(2)};${data.saldoLiquido.toFixed(2)}\n`;
         } else if (tipo === 'fluxo_caixa') {
@@ -8227,12 +8398,14 @@ Responda de forma direta, prestativa e profissional em português de Moçambique
           const data = getBalancoPatrimonial(periodo);
           out += "Massa Patrimonial;Conta PGC;Valor (MZN)\n";
           out += `"Activo Não Corrente - Equipamentos";"3.2.2";${data.activo.naoCorrente.equipamentosEInstalacoes.toFixed(2)}\n`;
+          out += `"Activo Corrente - Inventários";"Classe 2";${(data.activo.corrente.inventarios || 0).toFixed(2)}\n`;
           out += `"Activo Corrente - Caixa e Bancos";"1.1 / 1.2";${data.activo.corrente.disponibilidades.toFixed(2)}\n`;
           out += `"Activo Corrente - Clientes";"4.1.1";${data.activo.corrente.clientes.toFixed(2)}\n`;
           out += `"Activo Corrente - IVA a Recuperar";"4.4.3.5";${data.activo.corrente.ivaARecuperar.toFixed(2)}\n`;
           out += `"Activo Corrente - Outros Créditos Estado";"4.4";${data.activo.corrente.outrosCreditosEstado.toFixed(2)}\n`;
           out += `"TOTAL DO ACTIVO";"Activo";${data.activo.totalActivo.toFixed(2)}\n`;
           out += `"Passivo Corrente - Fornecedores";"4.2.1";${data.passivo.corrente.fornecedores.toFixed(2)}\n`;
+          out += `"Passivo Corrente - Empréstimos Financeiros";"4.3";${(data.passivo.corrente.emprestimosFinanceiros || 0).toFixed(2)}\n`;
           out += `"Passivo Corrente - IVA a Pagar";"4.4.3.4";${data.passivo.corrente.ivaAPagar.toFixed(2)}\n`;
           out += `"Passivo Corrente - Retenções IRPS/INSS";"4.4.2 / 4.4.9";${data.passivo.corrente.impostosRetidosAPagar.toFixed(2)}\n`;
           out += `"Passivo Corrente - Pessoal a Pagar";"4.5.2.1";${data.passivo.corrente.pessoalAPagar.toFixed(2)}\n`;
@@ -8256,7 +8429,7 @@ Responda de forma direta, prestativa e profissional em português de Moçambique
           if ((data.resultadoFinanceiro || 0) !== 0) {
             out += `"(+/-) Resultado Financeiro (7.8 - 6.9)";"Conta 8.2";${data.resultadoFinanceiro.toFixed(2)}\n`;
           }
-          out += `"(-) ${data.regimeImpostoLabel || 'IRPC Estimado 32%'}";"Conta 8.5";-${data.impostoRendimentoEstimado.toFixed(2)}\n`;
+          out += `"(-) ${sanitizeCsvCell(data.regimeImpostoLabel || 'IRPC Estimado 32%')}";"Conta 8.5";-${data.impostoRendimentoEstimado.toFixed(2)}\n`;
           out += `"(=) RESULTADO LÍQUIDO DO EXERCÍCIO";"Conta 8.8";${data.resultadoLiquido.toFixed(2)}\n`;
         } else {
           out += "Relatório ERP Exportado;\n";
@@ -8264,8 +8437,9 @@ Responda de forma direta, prestativa e profissional em português de Moçambique
         return out;
       });
 
+      const safeCsvFile = sanitizeHeaderFilename(`relatorio_${tipo}_${periodo}.csv`, 'relatorio.csv');
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-      res.setHeader('Content-Disposition', `attachment; filename="relatorio_${tipo}_${periodo.replace(/\s+/g, '_')}.csv"`);
+      res.setHeader('Content-Disposition', `attachment; filename="${safeCsvFile}"`);
       res.send(csvContent);
     } catch (err: any) {
       res.status(500).json({ error: 'Erro ao exportar CSV do relatório.' });
@@ -8285,8 +8459,8 @@ Responda de forma direta, prestativa e profissional em português de Moçambique
       ctx.company.employees.forEach(emp => {
         const calc = calcularFolhaSalario(emp.salario_base, getEmpFaltasInjustificadas(emp), emp.numero_dependentes);
         const row = [
-          emp.nome.toUpperCase(),
-          emp.cargo,
+          sanitizeCsvCell(emp.nome.toUpperCase()),
+          sanitizeCsvCell(emp.cargo),
           calc.salarioBase.toFixed(2),
           calc.descontoFaltas.toFixed(2),
           calc.inssTrabalhador.toFixed(2),
@@ -8298,13 +8472,13 @@ Responda de forma direta, prestativa e profissional em português de Moçambique
         csvContent += row.join(';') + '\n';
       });
 
-      const nomeFicheiro = `mapa_salarios_${activePeriod.replace(/\s+/g, '_')}_${Date.now()}.csv`;
+      const nomeFicheiro = sanitizeHeaderFilename(`mapa_salarios_${activePeriod}_${Date.now()}.csv`, `mapa_salarios_${Date.now()}.csv`);
       const caminhoCompleto = path.join(tmpDir, nomeFicheiro);
 
       fs.writeFileSync(caminhoCompleto, csvContent, 'utf-8');
 
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-      res.setHeader('Content-Disposition', `attachment; filename=${nomeFicheiro}`);
+      res.setHeader('Content-Disposition', `attachment; filename="${nomeFicheiro}"`);
 
       const stream = fs.createReadStream(caminhoCompleto);
       stream.pipe(res);
@@ -8327,7 +8501,7 @@ Responda de forma direta, prestativa e profissional em português de Moçambique
       await criarRelatorioHistoricoPDF(buildCompanyDataView(ctx.company), ctx.historico, caminhoCompleto);
 
       res.setHeader('Content-Type', 'application/pdf');
-      res.setHeader('Content-Disposition', `attachment; filename=${nomeFicheiro}`);
+      res.setHeader('Content-Disposition', `attachment; filename="${nomeFicheiro}"`);
 
       const stream = fs.createReadStream(caminhoCompleto);
       stream.pipe(res);
@@ -8349,7 +8523,7 @@ Responda de forma direta, prestativa e profissional em português de Moçambique
 
       ctx.historico.forEach(op => {
         const row = [
-          `${op.mes} / ${op.ano || 2026}`,
+          sanitizeCsvCell(`${op.mes} / ${op.ano || 2026}`),
           op.total_trabalhadores || 0,
           Number(op.liquido_pago).toFixed(2),
           Number(op.irps_retido).toFixed(2),
@@ -8365,7 +8539,7 @@ Responda de forma direta, prestativa e profissional em português de Moçambique
       fs.writeFileSync(caminhoCompleto, csvContent, 'utf-8');
 
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-      res.setHeader('Content-Disposition', `attachment; filename=${nomeFicheiro}`);
+      res.setHeader('Content-Disposition', `attachment; filename="${nomeFicheiro}"`);
 
       const stream = fs.createReadStream(caminhoCompleto);
       stream.pipe(res);
@@ -8629,13 +8803,13 @@ Host: https://clickpay.co.mz
       banco: c.banco,
       numero_conta: c.numero_conta,
       saldo: Number(c.saldo),
-      tem_senha: !!c.senha
+      tem_senha: Boolean(c.senhaHash || c.senha)
     }));
     res.json(safeAccounts);
   });
 
   // API FINTECH: CADASTRAR NOVA CONTA BANCÁRIA DA EMPRESA (PESSOAL / REAL)
-  app.post('/api/fintech/contas-bancarias', (req: Request, res: Response) => {
+  app.post('/api/fintech/contas-bancarias', async (req: Request, res: Response) => {
     if (PAYMENTS_MODULE_LOCKED) {
       return sendPaymentsBlocked(res, 'O registo de contas bancárias para pagamentos está bloqueado. Apenas Facturação está ativa.');
     }
@@ -8647,7 +8821,7 @@ Host: https://clickpay.co.mz
       }
 
       const saldoNum = Number(saldo);
-      if (isNaN(saldoNum) || saldoNum < 0) {
+      if (!Number.isFinite(saldoNum) || saldoNum < 0) {
         return res.status(400).json({ erro: 'O Saldo inicial informado é inválido.' });
       }
 
@@ -8656,13 +8830,14 @@ Host: https://clickpay.co.mz
         return res.status(400).json({ erro: 'Já existe uma conta bancária cadastrada com este número.' });
       }
 
+      const senhaHash = await hashPassword(String(senha).trim());
       ctx.bankAccounts.push({
         id: `cta_${Date.now()}`,
-        banco,
-        numero_conta,
+        banco: String(banco).trim(),
+        numero_conta: String(numero_conta).trim(),
         nib: '',
         saldo: saldoNum,
-        senha: String(senha).trim()
+        senhaHash
       });
 
       syncCompanyGlobalsIfActive(ctx.companyId);
@@ -8672,7 +8847,7 @@ Host: https://clickpay.co.mz
         banco: c.banco,
         numero_conta: c.numero_conta,
         saldo: Number(c.saldo),
-        tem_senha: !!c.senha
+        tem_senha: Boolean(c.senhaHash || c.senha)
       }));
 
       res.json({
@@ -8706,7 +8881,7 @@ Host: https://clickpay.co.mz
         banco: c.banco,
         numero_conta: c.numero_conta,
         saldo: Number(c.saldo),
-        tem_senha: !!c.senha
+        tem_senha: Boolean(c.senhaHash || c.senha)
       }));
 
       res.json({
@@ -8719,8 +8894,8 @@ Host: https://clickpay.co.mz
     }
   });
 
-  // API FINTECH: CARREGAR SALDO NA CARTEIRA DA EMPRESA (COM SENHA DE SEGURANÇA)
-  app.post('/api/fintech/recarregar', (req: Request, res: Response) => {
+  // API FINTECH: CARREGAR SALDO NA CARTEIRA DA EMPRESA (COM SENHA DE SEGURANÇA HASH PBKDF2)
+  app.post('/api/fintech/recarregar', async (req: Request, res: Response) => {
     if (PAYMENTS_MODULE_LOCKED) {
       return sendPaymentsBlocked(res, 'Recargas de carteira e movimentos de pagamento estão bloqueados no sistema.');
     }
@@ -8728,21 +8903,34 @@ Host: https://clickpay.co.mz
       const ctx = resolveTenantContext(req);
       const { valor, banco, senha } = req.body;
       const valorNum = Number(valor);
-      if (isNaN(valorNum) || valorNum <= 0) {
+      if (!Number.isFinite(valorNum) || valorNum <= 0) {
         return res.status(400).json({ erro: 'Valor de recarga inválido.' });
       }
 
       if (banco) {
         const conta = ctx.bankAccounts.find((c: any) =>
           c.numero_conta === banco ||
-          c.banco.toLowerCase() === banco.toLowerCase()
+          c.banco.toLowerCase() === String(banco).toLowerCase()
         );
         if (!conta) {
           return res.status(404).json({ erro: `Conta bancária especificada não foi encontrada.` });
         }
 
-        if (conta.senha && String(senha).trim() !== conta.senha) {
-          return res.status(403).json({ erro: 'Acesso Recusado: Senha/PIN de segurança incorreto para esta conta bancária corporativa.' });
+        if (conta.senhaHash || conta.senha) {
+          const pinRaw = String(senha || '').trim();
+          let pinValid = false;
+          if (conta.senhaHash) {
+            pinValid = await safeVerifyPassword(pinRaw, conta.senhaHash);
+          } else if (conta.senha) {
+            pinValid = constantTimeStringMatch(pinRaw, String(conta.senha).trim());
+            if (pinValid) {
+              conta.senhaHash = await hashPassword(pinRaw);
+              delete conta.senha;
+            }
+          }
+          if (!pinValid) {
+            return res.status(403).json({ erro: 'Acesso Recusado: Senha/PIN de segurança incorreto para esta conta bancária corporativa.' });
+          }
         }
 
         if (conta.saldo < valorNum) {
@@ -8750,10 +8938,10 @@ Host: https://clickpay.co.mz
             erro: `Saldo insuficiente na conta do ${conta.banco}. Saldo disponível na conta bancária: ${conta.saldo.toLocaleString('pt-MZ', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MT.`
           });
         }
-        conta.saldo -= valorNum;
+        conta.saldo = Number((conta.saldo - valorNum).toFixed(2));
       }
 
-      walletsByCompany[ctx.companyId] = (walletsByCompany[ctx.companyId] ?? 0) + valorNum;
+      walletsByCompany[ctx.companyId] = Number(((walletsByCompany[ctx.companyId] ?? 0) + valorNum).toFixed(2));
       syncCompanyGlobalsIfActive(ctx.companyId);
       saveRuntimeState();
 
@@ -8761,7 +8949,7 @@ Host: https://clickpay.co.mz
         banco: c.banco,
         numero_conta: c.numero_conta,
         saldo: Number(c.saldo),
-        tem_senha: !!c.senha
+        tem_senha: Boolean(c.senhaHash || c.senha)
       }));
 
       return res.json({
@@ -8872,28 +9060,36 @@ Host: https://clickpay.co.mz
           const emp = ctx.company.employees.find(e => e.id === t.id);
           let itemINSS = 0;
           let itemIRPS = 0;
+          let itemBruto = Number(t.salarioBase || emp?.salario_base || t.salarioLiquido) || 0;
           if (emp) {
             const calc = calcularFolhaSalario(emp.salario_base, getEmpFaltasInjustificadas(emp), emp.numero_dependentes);
-            itemINSS = calc.inssTrabalhador + calc.inssEmpresa;
+            itemINSS = Number((calc.inssTrabalhador + calc.inssEmpresa).toFixed(2));
             itemIRPS = calc.irpsConstatado;
+            itemBruto = calc.salarioBase;
           }
           const txRef = `TX-${Math.floor(10000 + Math.random() * 90000)}`;
+          const empName = t.nome || emp?.nome || 'Trabalhador';
           ctx.auditLogs.push({
             id_transacao: txRef,
             data: new Date().toISOString().split('T')[0],
-            funcionario: t.nome || emp?.nome || 'Trabalhador',
+            funcionario_id: emp?.id || t.id || 'temp',
+            funcionario: empName,
+            nome: empName,
+            cargo: t.cargo || emp?.cargo || 'Trabalhador',
             carteira: t.telefone || t.carteira_movel || emp?.carteira_movel || '841234567',
+            bruto: itemBruto,
             liquido: Number(t.salarioLiquido) || 0,
             inss: itemINSS,
             irps: itemIRPS,
             status: "LIQUIDADO",
+            metodo: 'Carteira / Banco',
             periodo: activePeriod
           });
           ctx.company.paymentLogs.unshift({
             id: `tx-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
             timestamp: new Date().toISOString(),
             employeeId: emp?.id || t.id || 'temp',
-            employeeName: t.nome || emp?.nome || 'Trabalhador',
+            employeeName: empName,
             carteira_movel: t.telefone || t.carteira_movel || emp?.carteira_movel || '',
             salarioLiquido: Number(t.salarioLiquido) || 0,
             status: 'Liquidado',
@@ -9051,12 +9247,17 @@ Host: https://clickpay.co.mz
         ctx.auditLogs.push({
           id_transacao: txId,
           data: new Date().toISOString().split('T')[0],
+          funcionario_id: emp.id,
           funcionario: emp.nome,
+          nome: emp.nome,
+          cargo: emp.cargo,
           carteira: emp.carteira_movel || '841234567',
+          bruto: Number(emp.salario_base) || 0,
           liquido: liquidoFinal,
-          inss: inss,
+          inss: Number(inss.toFixed(2)),
           irps: irps,
           status: b2cTx.status === 'FALHOU' ? 'FALHOU' : 'LIQUIDADO',
+          metodo: 'Piloto Automático',
           periodo: activePeriod
         });
         ctx.company.paymentLogs.unshift({
@@ -9085,7 +9286,7 @@ Host: https://clickpay.co.mz
         banco: c.banco,
         numero_conta: c.numero_conta,
         saldo: Number(c.saldo),
-        tem_senha: !!c.senha
+        tem_senha: Boolean(c.senhaHash || c.senha)
       }));
 
       return res.json({
@@ -9111,49 +9312,116 @@ Host: https://clickpay.co.mz
       return sendPaymentsBlocked(res);
     }
     try {
-      const { empresa_id, listaTrabalhadores } = req.body;
-      
-      if (!listaTrabalhadores || listaTrabalhadores.length === 0) {
+      const ctx = resolveTenantContext(req);
+      const { listaTrabalhadores, banco_origem, periodo } = req.body;
+      const activePeriod = String(periodo || getCurrentPeriod());
+
+      if (!Array.isArray(listaTrabalhadores) || listaTrabalhadores.length === 0) {
         return res.status(400).json({ erro: 'Lista de transferência em lote vazia.' });
       }
 
-      console.log(`[FINTECH] Iniciando processamento de lote para Empresa: ${empresa_id}`);
+      let totalSalariosLiquidos = 0;
+      for (const item of listaTrabalhadores) {
+        const valorItem = Number(item?.salarioLiquido);
+        if (!Number.isFinite(valorItem) || valorItem <= 0) {
+          return res.status(400).json({ erro: 'Todos os valores salariais do lote devem ser numéricos e positivos (> 0 MT).' });
+        }
+        totalSalariosLiquidos += valorItem;
+      }
+
+      const totalTaxasGateway = Number((listaTrabalhadores.length * GATEWAY_TRANSFER_FEE_MZN).toFixed(2));
+      const custoTotalOperacao = Number((totalSalariosLiquidos + totalTaxasGateway).toFixed(2));
+
+      const contaBanco = ctx.bankAccounts.find((c: any) => c.numero_conta === banco_origem) || ctx.bankAccounts[0];
+      if (contaBanco) {
+        if (contaBanco.saldo < custoTotalOperacao) {
+          return res.status(400).json({
+            sucesso: false,
+            erro: 'SALDO BANCÁRIO INSUFICIENTE',
+            detalhes: `Saldo bancário (${contaBanco.saldo.toLocaleString('pt-MZ')} MT) insuficiente para cobrir ${custoTotalOperacao.toLocaleString('pt-MZ')} MT.`
+          });
+        }
+        contaBanco.saldo = Number((contaBanco.saldo - custoTotalOperacao).toFixed(2));
+      } else {
+        const saldoCarteira = walletsByCompany[ctx.companyId] ?? 0;
+        if (saldoCarteira < custoTotalOperacao) {
+          return res.status(400).json({
+            sucesso: false,
+            erro: 'SALDO NA CARTEIRA INSUFICIENTE',
+            detalhes: `Saldo disponível (${saldoCarteira.toLocaleString('pt-MZ')} MT) insuficiente para cobrir ${custoTotalOperacao.toLocaleString('pt-MZ')} MT.`
+          });
+        }
+        walletsByCompany[ctx.companyId] = Number((saldoCarteira - custoTotalOperacao).toFixed(2));
+      }
+
       const logsTransacoes: any[] = [];
       let totalFinanciado = 0;
 
       for (const trabalhador of listaTrabalhadores) {
         const taxaConveniencia = GATEWAY_TRANSFER_FEE_MZN;
-        const valorLiquido = Number(trabalhador.salarioLiquido) || 0;
+        const valorLiquido = Number(trabalhador.salarioLiquido);
         totalFinanciado += valorLiquido + taxaConveniencia;
         const phone = trabalhador.telefone || trabalhador.carteira_movel || '841234567';
+        const emp = ctx.company.employees.find(e => e.id === trabalhador.id);
 
         const b2cTx = await dispatchB2CPayment({
           phone,
           amount: valorLiquido,
-          beneficiaryName: trabalhador.nome
+          beneficiaryName: trabalhador.nome || emp?.nome || 'Trabalhador'
+        });
+
+        const txRef = b2cTx.operatorTransactionId || b2cTx.id;
+        ctx.company.paymentLogs.unshift({
+          id: `tx-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          timestamp: new Date().toISOString(),
+          employeeId: emp?.id || trabalhador.id || 'temp',
+          employeeName: trabalhador.nome || emp?.nome || 'Trabalhador',
+          carteira_movel: phone,
+          salarioLiquido: valorLiquido,
+          status: b2cTx.status === 'FALHOU' ? 'Erro' : 'Liquidado',
+          periodo: activePeriod,
+          txId: txRef
+        });
+        ctx.auditLogs.push({
+          id_transacao: txRef,
+          data: new Date().toISOString().split('T')[0],
+          funcionario_id: emp?.id || trabalhador.id || 'temp',
+          funcionario: trabalhador.nome || emp?.nome || 'Trabalhador',
+          nome: trabalhador.nome || emp?.nome || 'Trabalhador',
+          cargo: emp?.cargo || 'Trabalhador',
+          carteira: phone,
+          bruto: Number(emp?.salario_base || valorLiquido),
+          liquido: valorLiquido,
+          inss: 0,
+          irps: 0,
+          status: b2cTx.status === 'FALHOU' ? 'FALHOU' : 'LIQUIDADO',
+          metodo: 'Fintech Lote',
+          periodo: activePeriod
         });
 
         logsTransacoes.push({
-          funcionario: trabalhador.nome,
+          funcionario: trabalhador.nome || emp?.nome || 'Trabalhador',
           contacto_carteira: phone,
           operadora: b2cTx.operator,
           modo_integracao: b2cTx.mode,
           valor_enviado: valorLiquido,
           taxa_plataforma: taxaConveniencia,
           status_liquidacao: b2cTx.status,
-          referencia_b2c: b2cTx.operatorTransactionId || b2cTx.id
+          referencia_b2c: txRef
         });
       }
 
-      const totalTaxasGateway = listaTrabalhadores.length * GATEWAY_TRANSFER_FEE_MZN;
+      syncCompanyGlobalsIfActive(ctx.companyId);
+      saveRuntimeState();
+
       return res.json({
         sucesso: true,
         mensagem: `Lote de salários processado via Mobile Money Gateway! Total de ${listaTrabalhadores.length} trabalhadores.`,
         transferFeeMzn: GATEWAY_TRANSFER_FEE_MZN,
         resumoFinanceiro: {
-          totalLiquidoDisparado: totalFinanciado - totalTaxasGateway,
+          totalLiquidoDisparado: Number(totalSalariosLiquidos.toFixed(2)),
           totalTaxasGanhasStartup: totalTaxasGateway,
-          debitoTotalContaEmpresa: totalFinanciado
+          debitoTotalContaEmpresa: Number(totalFinanciado.toFixed(2))
         },
         detalheTransacoes: logsTransacoes
       });
@@ -9312,16 +9580,16 @@ Host: https://clickpay.co.mz
       payrollMes.forEach(func => {
         const descontoFaltas = (func.bruto / 30) * func.faltas;
         const brutoSujeitoINSS = (func.bruto - descontoFaltas).toFixed(2);
-        conteudoCSV += `${func.numero_inss};${func.nuit};${func.nome.toUpperCase()};${brutoSujeitoINSS};${func.faltas}\n`;
+        conteudoCSV += `${sanitizeCsvCell(func.numero_inss)};${sanitizeCsvCell(func.nuit)};${sanitizeCsvCell(func.nome.toUpperCase())};${brutoSujeitoINSS};${func.faltas}\n`;
       });
 
-      const nomeFicheiro = `sissmo_${ctx.companyId}.csv`;
+      const nomeFicheiro = sanitizeHeaderFilename(`sissmo_${ctx.companyId}.csv`, 'sissmo.csv');
       const caminhoTemporario = path.join(tmpDir, nomeFicheiro);
 
       fs.writeFileSync(caminhoTemporario, conteudoCSV, 'utf-8');
 
-      res.setHeader('Content-Type', 'text/csv');
-      res.setHeader('Content-Disposition', `attachment; filename=${nomeFicheiro}`);
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${nomeFicheiro}"`);
 
       const streamLeitura = fs.createReadStream(caminhoTemporario);
       streamLeitura.pipe(res);
@@ -9346,16 +9614,34 @@ Host: https://clickpay.co.mz
     try {
       const ctx = resolveTenantContext(req);
       const { funcionario_id, nome, valor_solicitado } = req.body;
+      const valorNum = Number(valor_solicitado);
 
-      if (!funcionario_id || !valor_solicitado) {
-        return res.status(400).json({ erro: 'Dados em falta para solicitar o vale.' });
+      if (!funcionario_id || !Number.isFinite(valorNum) || valorNum <= 0) {
+        return res.status(400).json({ erro: 'Informe o colaborador e um valor numérico positivo para o vale.' });
+      }
+
+      const emp = ctx.company.employees.find(e => e.id === String(funcionario_id));
+      if (!emp) {
+        return res.status(404).json({ erro: 'Colaborador não encontrado na empresa ativa.' });
+      }
+
+      const folhaCalc = calcularFolhaSalario(emp.salario_base, getEmpFaltasInjustificadas(emp), emp.numero_dependentes);
+      const valesAtivos = ctx.company.vales
+        .filter(v => v.funcionario_id === emp.id && v.status === 'APROVADO_E_TRANSFERIDO')
+        .reduce((acc, v) => acc + (Number(v.valor) || 0), 0);
+      const margemDisponivel = Number((folhaCalc.salarioLiquido - valesAtivos).toFixed(2));
+
+      if (valorNum > margemDisponivel) {
+        return res.status(400).json({
+          erro: `O valor do vale (${valorNum.toLocaleString('pt-MZ')} MT) excede o salário líquido disponível (${margemDisponivel.toLocaleString('pt-MZ')} MT) após descontos de INSS/IRPS e vales ativos.`
+        });
       }
 
       const novoVale: any = {
-        vale_id: `VALE-${Math.floor(1000 + Math.random() * 9000)}`,
-        funcionario_id,
-        nome: nome || 'Colaborador',
-        valor: Number(valor_solicitado),
+        vale_id: `VALE-${Date.now().toString(36).toUpperCase()}-${crypto.randomInt(100, 999)}`,
+        funcionario_id: emp.id,
+        nome: String(nome || emp.nome || 'Colaborador').trim(),
+        valor: Number(valorNum.toFixed(2)),
         status: "APROVADO_E_TRANSFERIDO",
         data_lancamento: new Date().toISOString().split('T')[0]
       };
@@ -9366,7 +9652,7 @@ Host: https://clickpay.co.mz
 
       res.json({
         sucesso: true,
-        mensagem: `Vale de ${valor_solicitado} MT transferido com sucesso para o funcionário!`,
+        mensagem: `Vale de ${novoVale.valor} MT transferido com sucesso para ${novoVale.nome}!`,
         dadosVale: novoVale,
         notaRetencao: "Este valor foi agendado e será descontado de forma automática no recibo de vencimento do final do mês."
       });
@@ -9700,33 +9986,47 @@ Host: https://clickpay.co.mz
     try {
       const ctx = resolveTenantContext(req);
       const { nome_funcionario, cargo, tipo_contrato, data_inicio, data_fim, salario_base, cargo_complexo } = req.body;
-      if (!nome_funcionario || !salario_base || !tipo_contrato) {
-        return res.status(400).json({ erro: 'Nome, Salário Base e Tipo de Contrato são obrigatórios.' });
+      const nomeClean = String(nome_funcionario || '').trim();
+      const salarioNum = Number(salario_base);
+      const tiposValidos = new Set(['Indeterminado', 'Prazo Certo', 'Prazo Incerto']);
+      if (!nomeClean || !Number.isFinite(salarioNum) || salarioNum <= 0 || !tiposValidos.has(String(tipo_contrato || ''))) {
+        return res.status(400).json({ erro: 'Nome válido, Salário Base positivo e Tipo de Contrato (Indeterminado / Prazo Certo / Prazo Incerto) são obrigatórios.' });
+      }
+      if (!data_inicio || !/^\d{4}-\d{2}-\d{2}/.test(String(data_inicio))) {
+        return res.status(400).json({ erro: 'Informe uma data de início válida no formato AAAA-MM-DD.' });
+      }
+      if (tipo_contrato === 'Prazo Certo') {
+        if (!data_fim || !/^\d{4}-\d{2}-\d{2}/.test(String(data_fim))) {
+          return res.status(400).json({ erro: 'Contratos a Prazo Certo exigem data de término válida.' });
+        }
+        if (String(data_fim).slice(0, 10) < String(data_inicio).slice(0, 10)) {
+          return res.status(400).json({ erro: 'A data de término não pode ser anterior à data de início do contrato.' });
+        }
       }
 
       const novoCt: any = {
         id: `ct_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
         empresa_id: ctx.companyId,
-        nome_funcionario,
-        cargo: cargo || 'Trabalhador',
+        nome_funcionario: nomeClean,
+        cargo: String(cargo || 'Trabalhador').trim() || 'Trabalhador',
         tipo_contrato,
-        data_inicio,
-        data_fim: tipo_contrato === 'Prazo Certo' ? data_fim : undefined,
-        salario_base: Number(salario_base),
+        data_inicio: String(data_inicio).slice(0, 10),
+        data_fim: tipo_contrato === 'Prazo Certo' ? String(data_fim).slice(0, 10) : undefined,
+        salario_base: salarioNum,
         cargo_complexo: !!cargo_complexo
       };
 
       ctx.company.contratos.push(novoCt);
 
-      const funcionarioExiste = ctx.company.employees.some(e => e.nome.toLowerCase() === nome_funcionario.toLowerCase());
+      const funcionarioExiste = ctx.company.employees.some(e => e.nome.toLowerCase() === nomeClean.toLowerCase());
       if (!funcionarioExiste) {
         ctx.company.employees.push({
           id: `emp-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-          nome: nome_funcionario,
+          nome: nomeClean,
           nuit: '',
           inss_numero: '',
-          cargo: cargo || 'Trabalhador',
-          salario_base: Number(salario_base),
+          cargo: novoCt.cargo,
+          salario_base: salarioNum,
           numero_dependentes: 0,
           carteira_movel: ''
         });
@@ -10343,34 +10643,34 @@ Host: https://clickpay.co.mz
         <p style="margin: 4px 0 0 0; font-size: 11px; color: #94a3b8; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em;">NOVO COLABORADOR REGISTADO NO ERP</p>
       </div>
       <div style="padding: 24px; line-height: 1.6;">
-        <p style="margin-top: 0; font-size: 15px; font-weight: bold; color: #0f172a;">Olá ${nomeEmpresa},</p>
+        <p style="margin-top: 0; font-size: 15px; font-weight: bold; color: #0f172a;">Olá ${escapeHtmlForSupport(nomeEmpresa)},</p>
         <p style="font-size: 13.5px; color: #475569;">Informamos que um novo colaborador foi registado com sucesso no sistema de processamento de salários da sua empresa.</p>
         
         <div style="background-color: #f8fafc; border-left: 4px solid #0f172a; padding: 16px; border-radius: 6px; margin: 20px 0;">
           <table style="width: 100%; font-size: 13px; border-collapse: collapse;">
             <tr>
               <td style="padding: 6px 0; color: #64748b; font-weight: bold; width: 150px;">Nome Completo:</td>
-              <td style="padding: 6px 0; color: #0f172a; font-weight: bold;">${funcionario.nome}</td>
+              <td style="padding: 6px 0; color: #0f172a; font-weight: bold;">${escapeHtmlForSupport(funcionario.nome)}</td>
             </tr>
             <tr>
               <td style="padding: 6px 0; color: #64748b; font-weight: bold;">Cargo / Função:</td>
-              <td style="padding: 6px 0; color: #0f172a;">${funcionario.cargo || 'Não especificado'}</td>
+              <td style="padding: 6px 0; color: #0f172a;">${escapeHtmlForSupport(funcionario.cargo || 'Não especificado')}</td>
             </tr>
             <tr>
               <td style="padding: 6px 0; color: #64748b; font-weight: bold;">Salário Base:</td>
-              <td style="padding: 6px 0; color: #0f172a; font-weight: bold;">${salarioMZ} MT</td>
+              <td style="padding: 6px 0; color: #0f172a; font-weight: bold;">${escapeHtmlForSupport(salarioMZ)} MT</td>
             </tr>
             <tr>
               <td style="padding: 6px 0; color: #64748b; font-weight: bold;">NUIT:</td>
-              <td style="padding: 6px 0; color: #0f172a;">${funcionario.nuit || 'N/D'}</td>
+              <td style="padding: 6px 0; color: #0f172a;">${escapeHtmlForSupport(funcionario.nuit || 'N/D')}</td>
             </tr>
             <tr>
               <td style="padding: 6px 0; color: #64748b; font-weight: bold;">Nº de Dependentes:</td>
-              <td style="padding: 6px 0; color: #0f172a;">${funcionario.numero_dependentes || 0}</td>
+              <td style="padding: 6px 0; color: #0f172a;">${Number(funcionario.numero_dependentes) || 0}</td>
             </tr>
             <tr>
               <td style="padding: 6px 0; color: #64748b; font-weight: bold;">Carteira Móvel:</td>
-              <td style="padding: 6px 0; color: #0f172a;">${funcionario.carteira_movel || 'Não associada'}</td>
+              <td style="padding: 6px 0; color: #0f172a;">${escapeHtmlForSupport(funcionario.carteira_movel || 'Não associada')}</td>
             </tr>
           </table>
         </div>
@@ -10439,36 +10739,36 @@ Host: https://clickpay.co.mz
         <p style="margin: 4px 0 0 0; font-size: 11px; color: #93c5fd; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em;">ALERTA DE ASSINATURA PLATAFORMA SAAS</p>
       </div>
       <div style="padding: 24px; line-height: 1.6;">
-        <p style="margin-top: 0; font-size: 15px; font-weight: bold; color: #1e3a8a;">Prezado(a) ${cliente.nome},</p>
+        <p style="margin-top: 0; font-size: 15px; font-weight: bold; color: #1e3a8a;">Prezado(a) ${escapeHtmlForSupport(cliente.nome)},</p>
         <p style="font-size: 13.5px; color: #475569;">Gostaríamos de confirmar que a sua assinatura na plataforma <b>Payroll Tech Mz</b> foi configurada/atualizada com sucesso em nosso sistema de licenciamento SaaS.</p>
         
         <div style="background-color: #f0f9ff; border-left: 4px solid #0284c7; padding: 16px; border-radius: 6px; margin: 20px 0;">
           <table style="width: 100%; font-size: 13px; border-collapse: collapse;">
             <tr>
               <td style="padding: 6px 0; color: #64748b; font-weight: bold; width: 150px;">Plano Ativo:</td>
-              <td style="padding: 6px 0; color: #1e3a8a; font-weight: bold; font-size: 14px;">${planFormatted}</td>
+              <td style="padding: 6px 0; color: #1e3a8a; font-weight: bold; font-size: 14px;">${escapeHtmlForSupport(planFormatted)}</td>
             </tr>
             <tr>
               <td style="padding: 6px 0; color: #64748b; font-weight: bold;">Estado da Assinatura:</td>
               <td style="padding: 6px 0; color: #0284c7; font-weight: bold;">
-                <span style="background-color: #e0f2fe; color: #0369a1; padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 800; text-transform: uppercase;">${statusFormatted}</span>
+                <span style="background-color: #e0f2fe; color: #0369a1; padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 800; text-transform: uppercase;">${escapeHtmlForSupport(statusFormatted)}</span>
               </td>
             </tr>
             <tr>
               <td style="padding: 6px 0; color: #64748b; font-weight: bold;">Taxa Base Mensal:</td>
-              <td style="padding: 6px 0; color: #0f172a; font-weight: bold;">${feeBaseMZ} MT</td>
+              <td style="padding: 6px 0; color: #0f172a; font-weight: bold;">${escapeHtmlForSupport(feeBaseMZ)} MT</td>
             </tr>
             <tr>
               <td style="padding: 6px 0; color: #64748b; font-weight: bold;">Custo por Slip (Recibo):</td>
-              <td style="padding: 6px 0; color: #0f172a;">${feeSlipMZ} MT</td>
+              <td style="padding: 6px 0; color: #0f172a;">${escapeHtmlForSupport(feeSlipMZ)} MT</td>
             </tr>
             <tr>
               <td style="padding: 6px 0; color: #64748b; font-weight: bold;">Taxa Gateway (Transf. Salário):</td>
-              <td style="padding: 6px 0; color: #0f172a;">${feeGwMZ} MT</td>
+              <td style="padding: 6px 0; color: #0f172a;">${escapeHtmlForSupport(feeGwMZ)} MT</td>
             </tr>
             <tr>
               <td style="padding: 6px 0; color: #64748b; font-weight: bold;">Próxima Faturação:</td>
-              <td style="padding: 6px 0; color: #1e3a8a; font-weight: bold;">${nextBilling}</td>
+              <td style="padding: 6px 0; color: #1e3a8a; font-weight: bold;">${escapeHtmlForSupport(nextBilling)}</td>
             </tr>
           </table>
         </div>
@@ -10768,9 +11068,32 @@ Host: https://clickpay.co.mz
     res.json(alertConfig);
   });
 
-  app.post('/api/alerts/config', (req: Request, res: Response) => {
+  app.post('/api/alerts/config', verificarAcesso(['CLIENTE_EMPRESA', 'GESTOR_RH']), (req: Request, res: Response) => {
     try {
-      alertConfig = { ...alertConfig, ...req.body };
+      const body = req.body || {};
+      const nextConfig = { ...alertConfig };
+      if (typeof body.email_destino === 'string') {
+        const emailClean = body.email_destino.trim().toLowerCase();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailClean)) {
+          return res.status(400).json({ erro: 'E-mail de destino inválido.' });
+        }
+        nextConfig.email_destino = emailClean;
+      }
+      if (typeof body.enviar_expiracao_contrato === 'boolean') nextConfig.enviar_expiracao_contrato = body.enviar_expiracao_contrato;
+      if (typeof body.enviar_fim_experiencia === 'boolean') nextConfig.enviar_fim_experiencia = body.enviar_fim_experiencia;
+      if (typeof body.enviar_obrigacao_inss === 'boolean') nextConfig.enviar_obrigacao_inss = body.enviar_obrigacao_inss;
+      if (typeof body.enviar_obrigacao_irps === 'boolean') nextConfig.enviar_obrigacao_irps = body.enviar_obrigacao_irps;
+      if (typeof body.enviar_obrigacao_iva === 'boolean') nextConfig.enviar_obrigacao_iva = body.enviar_obrigacao_iva;
+      if (typeof body.frequencia === 'string' && ['diario', 'semanal', 'mensal'].includes(body.frequencia)) {
+        nextConfig.frequencia = body.frequencia;
+      }
+      if (body.dias_antecedencia_aviso !== undefined) {
+        const diasNum = Number(body.dias_antecedencia_aviso);
+        if (Number.isFinite(diasNum) && diasNum >= 1 && diasNum <= 180) {
+          nextConfig.dias_antecedencia_aviso = Math.round(diasNum);
+        }
+      }
+      alertConfig = nextConfig;
       res.json({ sucesso: true, config: alertConfig });
     } catch (e: any) {
       res.status(500).json({ erro: 'Erro ao atualizar configurações de alertas.' });
@@ -10781,7 +11104,7 @@ Host: https://clickpay.co.mz
     res.json(alertHistory);
   });
 
-  app.post('/api/alerts/clear-history', (req: Request, res: Response) => {
+  app.post('/api/alerts/clear-history', verificarAcesso(['CLIENTE_EMPRESA', 'GESTOR_RH']), (req: Request, res: Response) => {
     alertHistory.length = 0;
     res.json({ sucesso: true });
   });
@@ -10790,14 +11113,21 @@ Host: https://clickpay.co.mz
     try {
       const ctx = resolveTenantContext(req);
       const { dataSimulada } = req.body;
-      const dataRef = dataSimulada ? new Date(dataSimulada) : new Date();
+      const parseAlertLocalDate = (raw?: string): Date => {
+        if (!raw) return new Date();
+        const m = String(raw).trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 0, 0, 0, 0);
+        return new Date(raw);
+      };
+      const dataRefRaw = dataSimulada ? parseAlertLocalDate(String(dataSimulada)) : new Date();
+      const dataRef = new Date(dataRefRaw.getFullYear(), dataRefRaw.getMonth(), dataRefRaw.getDate(), 0, 0, 0, 0);
       const novasNotificacoes: any[] = [];
 
       // 1. Verificar prazos de contratos e períodos de experiência do tenant activo
       ctx.company.contratos.forEach(contrato => {
-        const inicio = new Date(contrato.data_inicio);
+        const inicio = parseAlertLocalDate(contrato.data_inicio);
         
-        // Calcular limite de experiência em dias
+        // Calcular limite de experiência em dias (Art. 46 da Lei 13/2023)
         let limiteExperiencia = 90;
         if (contrato.tipo_contrato === 'Indeterminado') {
           limiteExperiencia = contrato.cargo_complexo ? 180 : 90;
@@ -10806,8 +11136,8 @@ Host: https://clickpay.co.mz
             limiteExperiencia = 90;
           } else {
             if (contrato.data_fim) {
-              const fim = new Date(contrato.data_fim);
-              const diffDias = Math.floor((fim.getTime() - inicio.getTime()) / (1000 * 60 * 60 * 24));
+              const fimExp = parseAlertLocalDate(contrato.data_fim);
+              const diffDias = Math.floor((fimExp.getTime() - inicio.getTime()) / (1000 * 60 * 60 * 24));
               limiteExperiencia = diffDias <= 180 ? 15 : 30;
             } else {
               limiteExperiencia = 30;
@@ -10825,7 +11155,6 @@ Host: https://clickpay.co.mz
         // Fim da experiência iminente (dentro de 7 dias)
         if (alertConfig.enviar_fim_experiencia && emExperiencia && diasRestantesExperiencia <= 7 && diasRestantesExperiencia >= 0) {
           const id = `al_exp_${contrato.id}_${dataRef.getTime()}`;
-          // Evitar duplicar no mesmo dia
           const jaExiste = alertHistory.some(al => al.id === id);
           if (!jaExiste) {
             const novoAl = {
@@ -10846,15 +11175,15 @@ Host: https://clickpay.co.mz
                   
                   <div style="background-color: #fffbeb; border-left: 4px solid #f59e0b; padding: 16px; border-radius: 6px; margin: 20px 0;">
                     <table style="width: 100%; font-size: 13px; border-collapse: collapse;">
-                      <tr><td style="padding: 4px 0; color: #64748b; font-weight: bold; width: 140px;">Colaborador:</td><td style="padding: 4px 0; color: #0f172a; font-weight: bold;">${contrato.nome_funcionario}</td></tr>
-                      <tr><td style="padding: 4px 0; color: #64748b; font-weight: bold;">Cargo:</td><td style="padding: 4px 0; color: #0f172a;">${contrato.cargo}</td></tr>
-                      <tr><td style="padding: 4px 0; color: #64748b; font-weight: bold;">Tipo de Contrato:</td><td style="padding: 4px 0; color: #0f172a;">${contrato.tipo_contrato}</td></tr>
-                      <tr><td style="padding: 4px 0; color: #64748b; font-weight: bold;">Data de Início:</td><td style="padding: 4px 0; color: #0f172a;">${contrato.data_inicio}</td></tr>
+                      <tr><td style="padding: 4px 0; color: #64748b; font-weight: bold; width: 140px;">Colaborador:</td><td style="padding: 4px 0; color: #0f172a; font-weight: bold;">${escapeHtmlForSupport(contrato.nome_funcionario)}</td></tr>
+                      <tr><td style="padding: 4px 0; color: #64748b; font-weight: bold;">Cargo:</td><td style="padding: 4px 0; color: #0f172a;">${escapeHtmlForSupport(contrato.cargo)}</td></tr>
+                      <tr><td style="padding: 4px 0; color: #64748b; font-weight: bold;">Tipo de Contrato:</td><td style="padding: 4px 0; color: #0f172a;">${escapeHtmlForSupport(contrato.tipo_contrato)}</td></tr>
+                      <tr><td style="padding: 4px 0; color: #64748b; font-weight: bold;">Data de Início:</td><td style="padding: 4px 0; color: #0f172a;">${escapeHtmlForSupport(contrato.data_inicio)}</td></tr>
                       <tr><td style="padding: 4px 0; color: #64748b; font-weight: bold;">Termo Experiência:</td><td style="padding: 4px 0; color: #f59e0b; font-weight: bold;">Faltam ${diasRestantesExperiencia} dias</td></tr>
                     </table>
                   </div>
 
-                  <p style="font-size: 12px; color: #f59e0b; font-weight: bold; margin-bottom: 6px; text-transform: uppercase; tracking: 0.05em;">⚖️ Enquadramento Regulamentar (Art. 42 da Lei 13/2023):</p>
+                  <p style="font-size: 12px; color: #f59e0b; font-weight: bold; margin-bottom: 6px; text-transform: uppercase; tracking: 0.05em;">⚖️ Enquadramento Regulamentar (Art. 46 da Lei 13/2023):</p>
                   <p style="font-size: 12.5px; color: #334155; margin-top: 0;">
                     Após o término do período experimental (${limiteExperiencia} dias para este contrato), o contrato consolida-se automaticamente como permanente/indeterminado, exigindo justificação legal estrita para eventuais rescisões.
                   </p>
@@ -10874,22 +11203,26 @@ Host: https://clickpay.co.mz
           }
         }
 
-        // Expiração de prazo curto
+        // Expiração de prazo curto e verificação de limite legal de 730 dias (2 anos) no Prazo Certo
         if (alertConfig.enviar_expiracao_contrato && contrato.tipo_contrato === 'Prazo Certo' && contrato.data_fim) {
-          const fim = new Date(contrato.data_fim);
+          const fim = parseAlertLocalDate(contrato.data_fim);
+          const duracaoContratoDias = Math.floor((fim.getTime() - inicio.getTime()) / (1000 * 60 * 60 * 24));
           const diffFim = fim.getTime() - dataRef.getTime();
           const diasParaFim = Math.ceil(diffFim / (1000 * 60 * 60 * 24));
 
-          if (diasParaFim > 0 && diasParaFim <= 30) {
+          if (duracaoContratoDias > 730 || (diasParaFim > 0 && diasParaFim <= 30)) {
             const id = `al_expir_${contrato.id}_${dataRef.getTime()}`;
             const jaExiste = alertHistory.some(al => al.id === id);
             if (!jaExiste) {
+              const excedeLimiteLegal = duracaoContratoDias > 730;
               const novoAl = {
                 id,
                 data_envio: new Date().toISOString(),
-                tipo_alerta: "CONTRATO_EXPIRANDO",
+                tipo_alerta: excedeLimiteLegal ? "PRAZO_CERTO_EXCEDIDO" : "CONTRATO_EXPIRANDO",
                 destinatario: alertConfig.email_destino,
-                assunto: `⚠️ AVISO PRÉVIO OBRIGATÓRIO (Lei 13/2023): ${contrato.nome_funcionario}`,
+                assunto: excedeLimiteLegal
+                  ? `⚠️ LIMITE LEGAL 2 ANOS EXCEDIDO (Lei 13/2023): ${contrato.nome_funcionario}`
+                  : `⚠️ AVISO PRÉVIO OBRIGATÓRIO (Lei 13/2023): ${contrato.nome_funcionario}`,
                 status: "ENVIADO",
                 conteudo_html: `<div style="font-family: sans-serif; color: #1e293b; max-width: 600px; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05); margin: 0 auto; background: #ffffff;">
                   <div style="background-color: #0f172a; padding: 24px; text-align: center; color: white;">
@@ -10902,17 +11235,17 @@ Host: https://clickpay.co.mz
                     
                     <div style="background-color: #fef2f2; border-left: 4px solid #ef4444; padding: 16px; border-radius: 6px; margin: 20px 0;">
                       <table style="width: 100%; font-size: 13px; border-collapse: collapse;">
-                        <tr><td style="padding: 4px 0; color: #64748b; font-weight: bold; width: 140px;">Colaborador:</td><td style="padding: 4px 0; color: #0f172a; font-weight: bold;">${contrato.nome_funcionario}</td></tr>
-                        <tr><td style="padding: 4px 0; color: #64748b; font-weight: bold;">Cargo:</td><td style="padding: 4px 0; color: #0f172a;">${contrato.cargo}</td></tr>
-                        <tr><td style="padding: 4px 0; color: #64748b; font-weight: bold;">Tipo de Contrato:</td><td style="padding: 4px 0; color: #0f172a;">${contrato.tipo_contrato}</td></tr>
-                        <tr><td style="padding: 4px 0; color: #64748b; font-weight: bold;">Data de Fim:</td><td style="padding: 4px 0; color: #ef4444; font-weight: bold;">${contrato.data_fim}</td></tr>
-                        <tr><td style="padding: 4px 0; color: #64748b; font-weight: bold;">Dias Restantes:</td><td style="padding: 4px 0; color: #ef4444; font-weight: bold;">${diasParaFim} dias (Aviso Prévio Obrigatório)</td></tr>
+                        <tr><td style="padding: 4px 0; color: #64748b; font-weight: bold; width: 140px;">Colaborador:</td><td style="padding: 4px 0; color: #0f172a; font-weight: bold;">${escapeHtmlForSupport(contrato.nome_funcionario)}</td></tr>
+                        <tr><td style="padding: 4px 0; color: #64748b; font-weight: bold;">Cargo:</td><td style="padding: 4px 0; color: #0f172a;">${escapeHtmlForSupport(contrato.cargo)}</td></tr>
+                        <tr><td style="padding: 4px 0; color: #64748b; font-weight: bold;">Tipo de Contrato:</td><td style="padding: 4px 0; color: #0f172a;">${escapeHtmlForSupport(contrato.tipo_contrato)}</td></tr>
+                        <tr><td style="padding: 4px 0; color: #64748b; font-weight: bold;">Data de Fim:</td><td style="padding: 4px 0; color: #ef4444; font-weight: bold;">${escapeHtmlForSupport(contrato.data_fim)}</td></tr>
+                        <tr><td style="padding: 4px 0; color: #64748b; font-weight: bold;">Estado / Prazo:</td><td style="padding: 4px 0; color: #ef4444; font-weight: bold;">${excedeLimiteLegal ? `Duração de ${duracaoContratoDias} dias (> 730 dias / conversão em indeterminado)` : `${diasParaFim} dias (Aviso Prévio Obrigatório)`}</td></tr>
                       </table>
                     </div>
 
-                    <p style="font-size: 12px; color: #ef4444; font-weight: bold; margin-bottom: 6px; text-transform: uppercase; tracking: 0.05em;">⚖️ Enquadramento Legal (Art. 41):</p>
+                    <p style="font-size: 12px; color: #ef4444; font-weight: bold; margin-bottom: 6px; text-transform: uppercase; tracking: 0.05em;">⚖️ Enquadramento Legal (Art. 41–44):</p>
                     <p style="font-size: 12.5px; color: #334155; margin-top: 0;">
-                      A caducidade do contrato a prazo certo no regime moçambicano exige notificação expressa por escrito com <b>30 dias de antecedência</b>. A falta de aviso prévio ou a sua extemporaneidade importa no pagamento de indemnização obrigatória pela empresa.
+                      A caducidade do contrato a prazo certo exige notificação expressa por escrito com <b>30 dias de antecedência</b>, respeitando a duração máxima legal de 2 anos (Art. 42–44 da Lei nº 13/2023).
                     </p>
 
                     <div style="text-align: center; margin: 28px 0 10px 0;">

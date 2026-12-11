@@ -289,16 +289,16 @@ service cloud.firestore {
     // /erp_backups/{backupId}
     match /erp_backups/{backupId} {
       allow get: if isValidId(backupId) && isSuperAdmin();
-      allow list: if isVerifiedFounder();
-      allow create, update: if isValidId(backupId) && isSignedIn() && isValidCloudBackup(incoming());
+      allow list: if isSuperAdmin();
+      allow create, update: if isValidId(backupId) && isSuperAdmin() && isValidCloudBackup(incoming()) && incoming().id == backupId;
       allow delete: if isSuperAdmin();
     }
 
     // /backups/{backupId}
     match /backups/{backupId} {
       allow get: if isValidId(backupId) && isSuperAdmin();
-      allow list: if isVerifiedFounder();
-      allow create, update: if isValidId(backupId) && isSignedIn() && isValidBackupRecord(incoming());
+      allow list: if isSuperAdmin();
+      allow create, update: if isValidId(backupId) && isSuperAdmin() && isValidBackupRecord(incoming()) && incoming().id == backupId;
       allow delete: if isSuperAdmin();
     }
 

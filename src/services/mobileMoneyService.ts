@@ -798,16 +798,20 @@ export function processOperatorWebhook(
     operator === 'EMOLA' ? getEmolaConfig().webhookSecret :
     getMkeshConfig().webhookSecret;
 
-  if (configuredSecret) {
-    const incomingSecret = String(
-      headers['x-webhook-secret'] ||
-      headers['x-signature'] ||
-      headers['authorization']?.toString().replace(/^Bearer\s+/i, '') ||
-      ''
-    ).trim();
-    if (incomingSecret !== configuredSecret) {
-      throw new Error('Assinatura ou segredo de Webhook inválido.');
-    }
+  if (!configuredSecret) {
+    throw new Error('Segredo de Webhook não configurado para esta operadora.');
+  }
+
+  const incomingSecret = String(
+    headers['x-webhook-secret'] ||
+    headers['x-signature'] ||
+    headers['authorization']?.toString().replace(/^Bearer\s+/i, '') ||
+    ''
+  ).trim();
+  const expectedDigest = crypto.createHash('sha256').update(configuredSecret, 'utf8').digest();
+  const incomingDigest = crypto.createHash('sha256').update(incomingSecret, 'utf8').digest();
+  if (!incomingSecret || !crypto.timingSafeEqual(expectedDigest, incomingDigest)) {
+    throw new Error('Assinatura ou segredo de Webhook inválido.');
   }
 
   const ref = String(

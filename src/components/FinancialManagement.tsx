@@ -3015,6 +3015,12 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
 
                             <p className="font-bold text-slate-700 uppercase text-[11px] pt-1">Activo Corrente</p>
                             <div className="space-y-1.5 pl-2 border-l-2 border-blue-300">
+                              {(reportData.activo?.corrente?.inventarios || 0) > 0 && (
+                                <div className="flex justify-between">
+                                  <span>Inventários &amp; Existências (Classe 2)</span>
+                                  <span className="font-mono font-bold">{(reportData.activo?.corrente?.inventarios || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT</span>
+                                </div>
+                              )}
                               <div className="flex justify-between">
                                 <span>Caixa e Bancos (Disponibilidades — 1.1 / 1.2)</span>
                                 <span className="font-mono font-bold">{(reportData.activo?.corrente?.disponibilidades || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT</span>
@@ -3053,6 +3059,12 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                                 <span>Fornecedores (Contas a Pagar — 4.2.1)</span>
                                 <span className="font-mono font-bold">{(reportData.passivo?.corrente?.fornecedores || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT</span>
                               </div>
+                              {(reportData.passivo?.corrente?.emprestimosFinanceiros || 0) > 0 && (
+                                <div className="flex justify-between">
+                                  <span>Empréstimos Obtidos / Financiamentos (4.3)</span>
+                                  <span className="font-mono font-bold text-rose-800">{(reportData.passivo?.corrente?.emprestimosFinanceiros || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT</span>
+                                </div>
+                              )}
                               <div className="flex justify-between">
                                 <span>Impostos & Retenções a Pagar (IVA/IRPS/INSS)</span>
                                 <span className="font-mono font-bold text-rose-800">
