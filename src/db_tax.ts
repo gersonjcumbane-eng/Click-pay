@@ -839,7 +839,12 @@ export function converterPropostaEmVenda(propostaId: string): VendaItem | null {
   const numFactura = `FT 2026/${String(vendasStore.length + 1).padStart(3, '0')}`;
   
   const defaultRate = getDefaultIvaRateForCompany();
-  const taxaIva = prop.valor_iva > 0 ? 16 : defaultRate;
+  const distinctRates = Array.from(new Set((prop.itens || []).map(it => Number(it.taxa_iva)).filter(r => !Number.isNaN(r))));
+  const taxaIva = distinctRates.length === 1
+    ? distinctRates[0]
+    : (prop.subtotal > 0 && prop.valor_iva > 0
+      ? Number(((prop.valor_iva / prop.subtotal) * 100).toFixed(2))
+      : (prop.valor_iva > 0 ? 16 : defaultRate));
   const valorIva = prop.valor_iva || 0;
   const totalComIva = prop.total_geral || (prop.subtotal + valorIva);
 
@@ -1779,7 +1784,7 @@ export let configuracaoFiscal: ConfigFiscal = {
   valor_ipa_mensal: 0.0,
   divisor_dias_faltas: 30,
   formula_faltas_modelo: "(Salário Base / Divisor) * Dias de Faltas",
-  formula_irps_modelo: "Valor Fixo + (Matéria Coletável - Limite Mínimo) * Taxa - Dedução por Dependente"
+  formula_irps_modelo: "Valor Fixo + (Salário Bruto Ajustado - Limite Mínimo) * Taxa - Dedução por Dependente"
 };
 
 export let empresaAtual: CompanyData = {
@@ -1804,7 +1809,7 @@ export let empresaAtual: CompanyData = {
   fee_por_slip: 0
 };
 
-// Full official IRPS escalões for Mozambique (LEI Nº 11/2025)
+// Tabela oficial AT de retenção na fonte IRPS (Artigo 65-A do CIRPS, Moçambique)
 export let escaloesIRPS: EscalaoIRPS[] = [
   {
     limite_minimo: 0.00,
@@ -1820,63 +1825,63 @@ export let escaloesIRPS: EscalaoIRPS[] = [
   },
   {
     limite_minimo: 20250.00,
-    limite_maximo: 20749.99,
+    limite_maximo: 22249.99,
     coeficiente_taxa: 0.10,
     valores_base_por_dependente: { dep_0: 0, dep_1: 0, dep_2: 0, dep_3: 0, dep_4_mais: 0 },
     valor_fixo_intervalo: 0.00,
     parcela_base_0_dep: 0.00,
-    parcela_1_dep: 0.00,
-    parcela_2_dep: 0.00,
-    parcela_3_dep: 0.00,
-    parcela_4_mais_dep: 0.00
+    parcela_1_dep: 50.00,
+    parcela_2_dep: 75.00,
+    parcela_3_dep: 100.00,
+    parcela_4_mais_dep: 150.00
   },
   {
-    limite_minimo: 20750.00,
-    limite_maximo: 20999.99,
-    coeficiente_taxa: 0.10,
-    valores_base_por_dependente: { dep_0: 50, dep_1: 25, dep_2: 10, dep_3: 0, dep_4_mais: 0 },
-    valor_fixo_intervalo: 50.00,
-    parcela_base_0_dep: 0.00,
-    parcela_1_dep: 25.00,
-    parcela_2_dep: 40.00,
-    parcela_3_dep: 50.00,
-    parcela_4_mais_dep: 50.00
-  },
-  {
-    limite_minimo: 21000.00,
-    limite_maximo: 32400.00,
-    coeficiente_taxa: 0.10,
-    valores_base_por_dependente: { dep_0: 75, dep_1: 50, dep_2: 25, dep_3: 10, dep_4_mais: 0 },
-    valor_fixo_intervalo: 75.00,
-    parcela_base_0_dep: 0.00,
-    parcela_1_dep: 25.00,
-    parcela_2_dep: 50.00,
-    parcela_3_dep: 65.00,
-    parcela_4_mais_dep: 75.00
-  },
-  {
-    limite_minimo: 32400.01,
-    limite_maximo: 64800.00,
+    limite_minimo: 22250.00,
+    limite_maximo: 32749.99,
     coeficiente_taxa: 0.15,
-    valores_base_por_dependente: { dep_0: 1215, dep_1: 1000, dep_2: 850, dep_3: 700, dep_4_mais: 500 },
-    valor_fixo_intervalo: 1215.00,
+    valores_base_por_dependente: { dep_0: 200, dep_1: 150, dep_2: 125, dep_3: 100, dep_4_mais: 50 },
+    valor_fixo_intervalo: 200.00,
     parcela_base_0_dep: 0.00,
-    parcela_1_dep: 215.00,
-    parcela_2_dep: 365.00,
-    parcela_3_dep: 515.00,
-    parcela_4_mais_dep: 715.00
+    parcela_1_dep: 50.00,
+    parcela_2_dep: 75.00,
+    parcela_3_dep: 100.00,
+    parcela_4_mais_dep: 150.00
   },
   {
-    limite_minimo: 64800.01,
-    limite_maximo: null, // Último escalão (Sem limite máximo)
+    limite_minimo: 32750.00,
+    limite_maximo: 60749.99,
     coeficiente_taxa: 0.20,
-    valores_base_por_dependente: { dep_0: 6075, dep_1: 5800, dep_2: 5500, dep_3: 5100, dep_4_mais: 4800 },
-    valor_fixo_intervalo: 6075.00,
+    valores_base_por_dependente: { dep_0: 1775, dep_1: 1725, dep_2: 1700, dep_3: 1675, dep_4_mais: 1625 },
+    valor_fixo_intervalo: 1775.00,
     parcela_base_0_dep: 0.00,
-    parcela_1_dep: 275.00,
-    parcela_2_dep: 575.00,
-    parcela_3_dep: 975.00,
-    parcela_4_mais_dep: 1275.00
+    parcela_1_dep: 50.00,
+    parcela_2_dep: 75.00,
+    parcela_3_dep: 100.00,
+    parcela_4_mais_dep: 150.00
+  },
+  {
+    limite_minimo: 60750.00,
+    limite_maximo: 144749.99,
+    coeficiente_taxa: 0.25,
+    valores_base_por_dependente: { dep_0: 7375, dep_1: 7325, dep_2: 7300, dep_3: 7275, dep_4_mais: 7225 },
+    valor_fixo_intervalo: 7375.00,
+    parcela_base_0_dep: 0.00,
+    parcela_1_dep: 50.00,
+    parcela_2_dep: 75.00,
+    parcela_3_dep: 100.00,
+    parcela_4_mais_dep: 150.00
+  },
+  {
+    limite_minimo: 144750.00,
+    limite_maximo: null,
+    coeficiente_taxa: 0.32,
+    valores_base_por_dependente: { dep_0: 28375, dep_1: 28325, dep_2: 28300, dep_3: 28275, dep_4_mais: 28225 },
+    valor_fixo_intervalo: 28375.00,
+    parcela_base_0_dep: 0.00,
+    parcela_1_dep: 50.00,
+    parcela_2_dep: 75.00,
+    parcela_3_dep: 100.00,
+    parcela_4_mais_dep: 150.00
   }
 ];
 
@@ -1886,62 +1891,109 @@ export let employees: Employee[] = [];
 // Simulated Transaction log for payroll disbursements
 export let paymentLogs: PaymentLog[] = [];
 
-// Matriz oficial de retenção na fonte (mensal) baseada no Artigo 65-A do Código do IRPS de Moçambique
+// Matriz oficial da AT de retenção na fonte (mensal) — Artigo 65-A do Código do IRPS de Moçambique
+// Inclui os 6 escalões oficiais (0%, 10%, 15%, 20%, 25%, 32%) e as deduções oficiais por dependente (50/75/100/150 MT),
+// equivalentes aos valores fixos de entrada de cada subfaixa (incluindo 20.250 a 22.249,99 MT) com piso >= 0.
 export const matrizFiscaisMoçambique: EscalaoFiscalMoz[] = [
   {
-    intervalo: "Isento",
+    intervalo: "1º Escalão (Isento)",
     limite_minimo: 0.00,
-    limite_maximo: 20250.00,
+    limite_maximo: 20249.99,
     valor_fixo_irps: 0.00,
     coeficiente_taxa: 0.00,
     deducao_por_dependente: { dep_0: 0, dep_1: 0, dep_2: 0, dep_3: 0, dep_4_mais: 0 }
   },
   {
-    intervalo: "2º Escalão",
-    limite_minimo: 20250.01,
-    limite_maximo: 32400.00,
+    intervalo: "2º Escalão (10%)",
+    limite_minimo: 20250.00,
+    limite_maximo: 22249.99,
     valor_fixo_irps: 0.00,
     coeficiente_taxa: 0.10,
-    deducao_por_dependente: { 
+    deducao_por_dependente: {
       dep_0: 0,
-      dep_1: 200.00,
-      dep_2: 400.00,
-      dep_3: 600.00,
-      dep_4_mais: 800.00 
+      dep_1: 50.00,
+      dep_2: 75.00,
+      dep_3: 100.00,
+      dep_4_mais: 150.00
     }
   },
   {
-    intervalo: "3º Escalão",
-    limite_minimo: 32400.01,
-    limite_maximo: 64800.00,
-    valor_fixo_irps: 1215.00,
+    intervalo: "3º Escalão (15%)",
+    limite_minimo: 22250.00,
+    limite_maximo: 32749.99,
+    valor_fixo_irps: 200.00,
     coeficiente_taxa: 0.15,
-    deducao_por_dependente: { 
-      dep_0: 0, 
-      dep_1: 300.00, 
-      dep_2: 600.00, 
-      dep_3: 900.00, 
-      dep_4_mais: 1200.00 
+    deducao_por_dependente: {
+      dep_0: 0,
+      dep_1: 50.00,
+      dep_2: 75.00,
+      dep_3: 100.00,
+      dep_4_mais: 150.00
     }
   },
   {
-    intervalo: "4º Escalão",
-    limite_minimo: 64800.01,
-    limite_maximo: null,
-    valor_fixo_irps: 6075.00,
+    intervalo: "4º Escalão (20%)",
+    limite_minimo: 32750.00,
+    limite_maximo: 60749.99,
+    valor_fixo_irps: 1775.00,
     coeficiente_taxa: 0.20,
     deducao_por_dependente: {
       dep_0: 0,
-      dep_1: 400.00,
-      dep_2: 800.00,
-      dep_3: 1200.00,
-      dep_4_mais: 1600.00
+      dep_1: 50.00,
+      dep_2: 75.00,
+      dep_3: 100.00,
+      dep_4_mais: 150.00
+    }
+  },
+  {
+    intervalo: "5º Escalão (25%)",
+    limite_minimo: 60750.00,
+    limite_maximo: 144749.99,
+    valor_fixo_irps: 7375.00,
+    coeficiente_taxa: 0.25,
+    deducao_por_dependente: {
+      dep_0: 0,
+      dep_1: 50.00,
+      dep_2: 75.00,
+      dep_3: 100.00,
+      dep_4_mais: 150.00
+    }
+  },
+  {
+    intervalo: "6º Escalão (32%)",
+    limite_minimo: 144750.00,
+    limite_maximo: null,
+    valor_fixo_irps: 28375.00,
+    coeficiente_taxa: 0.32,
+    deducao_por_dependente: {
+      dep_0: 0,
+      dep_1: 50.00,
+      dep_2: 75.00,
+      dep_3: 100.00,
+      dep_4_mais: 150.00
     }
   }
 ];
 
+export function isLegacyIrpsMatrix(matrix?: EscalaoFiscalMoz[] | null): boolean {
+  if (!Array.isArray(matrix) || matrix.length === 0) return true;
+  return (
+    matrix.length === 4 &&
+    Number(matrix[1]?.limite_maximo) === 32400 &&
+    Number(matrix[2]?.limite_maximo) === 64800 &&
+    Number(matrix[3]?.coeficiente_taxa) === 0.2
+  );
+}
+
+export function resolveActiveIrpsMatrix(matrix?: EscalaoFiscalMoz[] | null): EscalaoFiscalMoz[] {
+  if (!Array.isArray(matrix) || matrix.length === 0 || isLegacyIrpsMatrix(matrix)) {
+    return matrizFiscaisMoçambique;
+  }
+  return matrix;
+}
+
 function encontrarEscalaoIRPS(salarioTributavelIRPS: number, matrix: EscalaoFiscalMoz[]): EscalaoFiscalMoz {
-  const ordered = [...matrix].sort((a, b) => a.limite_minimo - b.limite_minimo);
+  const ordered = [...resolveActiveIrpsMatrix(matrix)].sort((a, b) => a.limite_minimo - b.limite_minimo);
   return (
     ordered.find(e => e.limite_maximo === null || salarioTributavelIRPS <= e.limite_maximo) ||
     ordered[ordered.length - 1]
@@ -1955,7 +2007,7 @@ export async function processarSalarioOficial(
   salarioBase: number,
   diasFaltas: number,
   numeroDependentes: number,
-  matrizIRPS: EscalaoFiscalMoz[] = configuracaoFiscal.escaloes_irps && configuracaoFiscal.escaloes_irps.length > 0 ? configuracaoFiscal.escaloes_irps : matrizFiscaisMoçambique
+  matrizIRPS: EscalaoFiscalMoz[] = resolveActiveIrpsMatrix(configuracaoFiscal.escaloes_irps)
 ) {
   const round2 = (n: number) => Number((Number(n) || 0).toFixed(2));
   const base = round2(Math.max(0, Number(salarioBase) || 0));
@@ -1968,14 +2020,14 @@ export async function processarSalarioOficial(
   const descontoFaltas = round2(valorDiario * faltas);
   const salarioBrutoAjustado = round2(Math.max(0, base - descontoFaltas));
 
-  // 2. CÁLCULO DEDUÇÃO DO INSS TRABALHADOR (Padrão 3%)
+  // 2. CÁLCULO DEDUÇÃO DO INSS TRABALHADOR (Padrão 3% sobre o bruto ajustado)
   const inssRate = (configuracaoFiscal.taxa_inss_trabalhador !== undefined ? configuracaoFiscal.taxa_inss_trabalhador : 3.0) / 100;
   const descontoINSS = round2(salarioBrutoAjustado * inssRate);
 
-  // 3. DETERMINAÇÃO DA MATÉRIA COLETÁVEL (Salário Tributável para IRPS)
-  const salarioTributavelIRPS = round2(Math.max(0, salarioBrutoAjustado - descontoINSS));
+  // 3. DETERMINAÇÃO DA BASE DE RETENÇÃO DO IRPS (Artigo 65-A do CIRPS: aplica-se sobre a remuneração bruta mensal ajustada, sem deduzir INSS)
+  const salarioTributavelIRPS = salarioBrutoAjustado;
 
-  // 4. LOCALIZAR O INTERVALO FISCAL CORRETO (sem lacunas de arredondamento)
+  // 4. LOCALIZAR O INTERVALO FISCAL OFICIAL DA AT (Art. 65-A)
   const escalao = encontrarEscalaoIRPS(salarioTributavelIRPS, matrizIRPS);
 
   let irpsFinal = 0;
@@ -2036,11 +2088,10 @@ export function calcularFolhaSalario(
 
   const inssTrabalhador = round2(salarioAposFaltas * (configuracaoFiscal.taxa_inss_trabalhador / 100));
   const inssEmpresa = round2(salarioAposFaltas * (configuracaoFiscal.taxa_inss_entidade / 100));
-  const salarioTributavelIRPS = round2(Math.max(0, salarioAposFaltas - inssTrabalhador));
+  // Artigo 65-A do CIRPS: a tabela mensal incide sobre o salário bruto mensal ajustado (sem dedução prévia do INSS)
+  const salarioTributavelIRPS = salarioAposFaltas;
 
-  const matrix = configuracaoFiscal.escaloes_irps && configuracaoFiscal.escaloes_irps.length > 0
-    ? configuracaoFiscal.escaloes_irps
-    : matrizFiscaisMoçambique;
+  const matrix = resolveActiveIrpsMatrix(configuracaoFiscal.escaloes_irps);
 
   const escalao = encontrarEscalaoIRPS(salarioTributavelIRPS, matrix);
 
@@ -2079,7 +2130,11 @@ export function calcularFolhaSalario(
 
 // Admin / Config modifiers
 export function updateConfiguracaoFiscal(novaConfig: ConfigFiscal) {
-  configuracaoFiscal = { ...configuracaoFiscal, ...novaConfig };
+  const merged = { ...configuracaoFiscal, ...novaConfig };
+  if (isLegacyIrpsMatrix(merged.escaloes_irps)) {
+    merged.escaloes_irps = matrizFiscaisMoçambique;
+  }
+  configuracaoFiscal = merged;
 }
 
 export function updateEmpresa(novosDados: CompanyData) {

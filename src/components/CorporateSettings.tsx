@@ -32,7 +32,7 @@ import {
   QrCode
 } from 'lucide-react';
 import { CompanyData, ConfigFiscal, EscalaoFiscalMoz } from '../types';
-import { matrizFiscaisMoçambique } from '../db_tax';
+import { resolveActiveIrpsMatrix } from '../db_tax';
 import { useToast } from '../context/ToastContext';
 import EnvironmentMasking from './EnvironmentMasking';
 import SystemQrModal from './SystemQrModal';
@@ -124,11 +124,9 @@ export default function CorporateSettings({
   // Formulas state
   const [divisorDiasFaltas, setDivisorDiasFaltas] = useState(config.divisor_dias_faltas || 30);
   const [formulaFaltasModelo, setFormulaFaltasModelo] = useState(config.formula_faltas_modelo || "(Salário Base / Divisor) * Dias de Faltas");
-  const [formulaIrpsModelo, setFormulaIrpsModelo] = useState(config.formula_irps_modelo || "Valor Fixo + (Matéria Coletável - Limite Mínimo) * Taxa - Dedução por Dependente");
+  const [formulaIrpsModelo, setFormulaIrpsModelo] = useState(config.formula_irps_modelo || "Valor Fixo + (Salário Bruto Ajustado - Limite Mínimo) * Taxa - Dedução por Dependente");
   const [escaloesIrps, setEscaloesIrps] = useState<EscalaoFiscalMoz[]>(() => {
-    return config.escaloes_irps && config.escaloes_irps.length > 0 
-      ? JSON.parse(JSON.stringify(config.escaloes_irps)) 
-      : JSON.parse(JSON.stringify(matrizFiscaisMoçambique));
+    return JSON.parse(JSON.stringify(resolveActiveIrpsMatrix(config.escaloes_irps)));
   });
 
   const [savingPerfil, setSavingPerfil] = useState(false);

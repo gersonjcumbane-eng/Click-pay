@@ -1121,6 +1121,7 @@ export const CRMVendas: React.FC<CRMVendasProps> = ({ companyData, onNavigateToF
                               className="w-full border border-slate-200 rounded p-1.5 text-center font-bold"
                             >
                               <option value={16}>16%</option>
+                              <option value={5}>5% (Saúde/Ensino)</option>
                               <option value={0}>0% Isento</option>
                             </select>
                           </td>

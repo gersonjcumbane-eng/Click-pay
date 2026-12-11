@@ -110,8 +110,8 @@ export function validarEClassificarLancamentoPGC(
     erros.push('O nome do cliente é obrigatório para a classificação do ativo/receita no PGC (Conta 4.1).');
   }
 
-  if (taxaIva !== 0 && taxaIva !== 16) {
-    alertas.push(`Taxa de IVA de ${taxaIva}% difere da taxa legal padrão de 16% em Moçambique (Art. 1 da Lei do IVA).`);
+  if (taxaIva !== 0 && taxaIva !== 5 && taxaIva !== 16) {
+    alertas.push(`Taxa de IVA de ${taxaIva}% difere das taxas legais em Moçambique: 16% (Geral), 5% (Reduzida Saúde/Ensino Art. 17º-A) ou 0% (Isento/ISPC).`);
   }
 
   if (nuit && nuit !== 'Consumidor Final' && !/^\d{9}$/.test(nuit.replace(/\s+/g, ''))) {
@@ -177,7 +177,7 @@ export function validarEClassificarLancamentoPGC(
     if (valorIvaCalculado > 0) {
       pushLinha(
         '4.4.3.2',
-        '4.4.3.2 — Estado: IVA Dedutível (16%)',
+        `4.4.3.2 — Estado: IVA Dedutível (${taxaIva}%)`,
         'DEBITO',
         valorIvaCalculado,
         `Apuramento do IVA Suportado dedutível junto à AT de Moçambique`
@@ -263,7 +263,7 @@ export function validarEClassificarLancamentoPGC(
     if (valorIvaCalculado > 0) {
       pushLinha(
         '4.4.3.3',
-        '4.4.3.3 — Estado: IVA Liquidado (16%)',
+        `4.4.3.3 — Estado: IVA Liquidado (${taxaIva}%)`,
         'CREDITO',
         valorIvaCalculado,
         `Obrigação fiscal de repasse de IVA cobrado ao cliente para a AT`
@@ -1222,26 +1222,33 @@ const APURAMENTO_CODES = new Set([
   '5.9', '8.1', '8.2', '8.3', '8.5', '8.8'
 ]);
 
-function calcularIrpsFallbackMoz(salarioTributavel: number, dependentes: number): number {
-  const mat = Math.max(0, Number(salarioTributavel) || 0);
-  if (mat <= 20250) return 0;
-  let valorFixo = 0;
-  let limiteMin = 20250.01;
-  let taxa = 0.10;
-  let deducoes = [0, 200, 400, 600, 800];
+function calcularIrpsFallbackMoz(salarioBrutoAjustado: number, dependentes: number): number {
+  const mat = Math.max(0, Number(salarioBrutoAjustado) || 0);
+  if (mat <= 20249.99) return 0;
 
-  if (mat > 64800) {
-    valorFixo = 6075;
-    limiteMin = 64800.01;
+  let valorFixo = 0;
+  let limiteMin = 20250.00;
+  let taxa = 0.10;
+
+  if (mat >= 144750.00) {
+    valorFixo = 28375.00;
+    limiteMin = 144750.00;
+    taxa = 0.32;
+  } else if (mat >= 60750.00) {
+    valorFixo = 7375.00;
+    limiteMin = 60750.00;
+    taxa = 0.25;
+  } else if (mat >= 32750.00) {
+    valorFixo = 1775.00;
+    limiteMin = 32750.00;
     taxa = 0.20;
-    deducoes = [0, 400, 800, 1200, 1600];
-  } else if (mat > 32400) {
-    valorFixo = 1215;
-    limiteMin = 32400.01;
+  } else if (mat >= 22250.00) {
+    valorFixo = 200.00;
+    limiteMin = 22250.00;
     taxa = 0.15;
-    deducoes = [0, 300, 600, 900, 1200];
   }
 
+  const deducoes = [0, 50, 75, 100, 150];
   const idx = Math.min(4, Math.max(0, Math.floor(Number(dependentes) || 0)));
   const raw = valorFixo + (mat - limiteMin) * taxa - deducoes[idx];
   return Math.max(0, Number(raw.toFixed(2)));
@@ -1414,8 +1421,7 @@ export function getPlanoContasComSaldos(
       const brutoAdj = round2(Math.max(0, base - descFaltas));
       const tInss = round2(brutoAdj * 0.03);
       const eInss = round2(brutoAdj * 0.04);
-      const trib = round2(Math.max(0, brutoAdj - tInss));
-      const irps = calcularIrpsFallbackMoz(trib, emp.numero_dependentes || 0);
+      const irps = calcularIrpsFallbackMoz(brutoAdj, emp.numero_dependentes || 0);
       const liq = round2(Math.max(0, brutoAdj - tInss - irps));
 
       salariosBrutos = round2(salariosBrutos + brutoAdj);

@@ -41,7 +41,7 @@ export interface SectorKeywordSuggestion {
   categoriaCaixa?: LivroCaixaItem['categoria'];
   contaPgc?: string;
   unidade?: 'Un' | 'Cx' | 'Kg' | 'L' | 'Hr' | 'Mes';
-  taxaIva?: 16 | 0;
+  taxaIva?: 16 | 5 | 0;
   aliases: string[];
 }
 
@@ -403,7 +403,7 @@ export const SECTOR_KEYWORDS: SectorKeywordSuggestion[] = [
     categoriaVenda: 'Servicos',
     contaPgc: '7.2',
     unidade: 'Un',
-    taxaIva: 0,
+    taxaIva: 5,
     aliases: ['consulta', 'clinica', 'medico', 'analises', 'laboratorio', 'exame']
   },
   {
@@ -470,7 +470,7 @@ export const SECTOR_KEYWORDS: SectorKeywordSuggestion[] = [
     categoriaCaixa: 'Venda',
     contaPgc: '7.2',
     unidade: 'Mes',
-    taxaIva: 0,
+    taxaIva: 5,
     aliases: ['propinas', 'mensalidade', 'escola', 'curso', 'formacao', 'matricula']
   },
   {

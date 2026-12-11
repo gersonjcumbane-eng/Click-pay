@@ -209,7 +209,7 @@ export default function TaxSimulator() {
                     {res.irpsConstatado.toLocaleString('pt-MZ')} MT
                   </span>
                   <span className="text-[10px] text-slate-500 font-medium block">
-                    Matéria Coletável: {res.salarioTributavel.toLocaleString('pt-MZ')} MT
+                    Base Art. 65-A (Bruto Ajustado): {res.salarioTributavel.toLocaleString('pt-MZ')} MT
                   </span>
                 </div>
 
@@ -230,7 +230,7 @@ export default function TaxSimulator() {
               <div className="space-y-1">
                 <p className="font-bold text-blue-950 text-xs">Metodologia de Cálculo IRPS & INSS (AT / SISSMO)</p>
                 <p className="text-[10px] text-blue-900 leading-relaxed">
-                  Deduzem-se primeiro as faltas injustificadas (Salário / 30 × Dias), depois o INSS trabalhador (3%). Sobre a matéria coletável (até 20.250 MT isento) aplica-se o escalão do IRPS com dedução por dependentes. O empregador suporta 4% de INSS patronal adicional (total 7% no SISSMO até dia 10).
+                  Deduzem-se primeiro as faltas injustificadas (Salário / 30 × Dias). Nos termos do Art. 65-A do CIRPS, a tabela mensal do IRPS (0% até 20.249,99 MT; 10% a 32% acima, com dedução por dependentes) aplica-se diretamente sobre a remuneração bruta ajustada, sendo o INSS trabalhador (3%) deduzido paralelamente no apuramento do líquido. O empregador suporta 4% adicionais de INSS patronal (total 7% no SISSMO até dia 10).
                 </p>
               </div>
             </div>

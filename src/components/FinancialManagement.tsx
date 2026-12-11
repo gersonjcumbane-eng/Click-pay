@@ -2318,6 +2318,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                         className="w-full px-3 py-2 border border-slate-200 rounded-xl font-semibold"
                       >
                         <option value={16}>16% (Taxa Geral CIVA)</option>
+                        <option value={5}>5% (Taxa Reduzida Art. 17º-A — Saúde/Ensino)</option>
                         <option value={0}>0% (Isento / ISPC)</option>
                       </select>
                     </div>
@@ -3523,7 +3524,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                     </div>
                     <div className="space-y-1 text-xs font-mono">
                       <p className="text-blue-900 font-bold">DÉBITO 6.3 Fornecimentos & Serviços Terceiros / 2.1 Compras (Valor Base)</p>
-                      <p className="text-blue-900 font-bold">DÉBITO 4.4.3.1 Estado - IVA Suportado / Dedutível (16%)</p>
+                      <p className="text-blue-900 font-bold">DÉBITO 4.4.3.2 Estado - IVA Dedutível (16% / 5%)</p>
                       <p className="text-purple-900 font-bold">CRÉDITO 4.2.1 Fornecedores C/C (Total com IVA)</p>
                     </div>
                   </div>
@@ -3857,6 +3858,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                       className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-900 font-semibold"
                     >
                       <option value={16}>16% (Geral Moçambique)</option>
+                      <option value={5}>5% (Reduzida Art. 17º-A — Saúde/Ensino)</option>
                       <option value={0}>0% (Isento / Regime ISPC)</option>
                     </select>
                   </div>
@@ -4272,6 +4274,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                       className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-800 font-semibold"
                     >
                       <option value={16}>16% (Geral Moçambique)</option>
+                      <option value={5}>5% (Reduzida Art. 17º-A — Saúde/Ensino)</option>
                       <option value={0}>0% (Isento / Regime ISPC)</option>
                     </select>
                   </div>

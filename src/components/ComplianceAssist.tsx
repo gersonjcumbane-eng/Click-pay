@@ -359,7 +359,7 @@ export const ComplianceAssist: React.FC<ComplianceAssistProps> = ({
                     <p className="text-[11px] text-slate-600 leading-relaxed mt-0.5">
                       {comprasSemNuit.length === 0 && vendasSemNuit.length === 0
                         ? 'Todos os documentos do período possuem NUITs válidos registrados para dedução legal de IVA.'
-                        : `Atenção: Existem ${comprasSemNuit.length} compras e ${vendasSemNuit.length} vendas sem NUIT válido. Sem o NUIT, a AT rejeita a dedução de IVA no M/10.`}
+                        : `Atenção: Existem ${comprasSemNuit.length} compras e ${vendasSemNuit.length} vendas sem NUIT válido. Sem o NUIT, a AT rejeita a dedução de IVA no Modelo A.`}
                     </p>
                   </div>
                 </div>
@@ -566,7 +566,7 @@ export const ComplianceAssist: React.FC<ComplianceAssistProps> = ({
                         {wizardStep > s ? '✓' : s}
                       </span>
                       <span className="text-[10px] font-bold text-slate-600 hidden sm:inline">
-                        {s === 1 ? 'Conferencia' : s === 2 ? 'NUITs' : s === 3 ? 'IVA M/10' : 'Bloqueio'}
+                        {s === 1 ? 'Conferencia' : s === 2 ? 'NUITs' : s === 3 ? 'IVA Mod. A' : 'Bloqueio'}
                       </span>
                     </div>
                   ))}
@@ -598,7 +598,7 @@ export const ComplianceAssist: React.FC<ComplianceAssistProps> = ({
 
                 {wizardStep === 3 && (
                   <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 space-y-2">
-                    <h4 className="font-black text-slate-900">Passo 3: Consolidação do Modelo M/10 (IVA)</h4>
+                    <h4 className="font-black text-slate-900">Passo 3: Consolidação do Modelo A (IVA)</h4>
                     <p className="text-slate-600 leading-relaxed">
                       Apuramento final do IVA a pagar ou a recuperar.
                     </p>
@@ -714,7 +714,7 @@ export const ComplianceAssist: React.FC<ComplianceAssistProps> = ({
                       O Auditor Fiscal PGC está a analisar a sua contabilidade...
                     </h4>
                     <p className="text-xs text-slate-500 leading-relaxed">
-                      Cruzando dados das faturas de venda, compras, NUITs de terceiros e apuramento do IVA Modelo M/10 da Autoridade Tributária.
+                      Cruzando dados das faturas de venda, compras, NUITs de terceiros e apuramento do IVA Modelo A da Autoridade Tributária.
                     </p>
                   </div>
 
@@ -723,7 +723,7 @@ export const ComplianceAssist: React.FC<ComplianceAssistProps> = ({
                       <Check size={12} /> PGC-NIRF: Contas do Razão Auditadas
                     </div>
                     <div className="text-blue-700 font-bold flex items-center gap-1.5">
-                      <Check size={12} /> IVA: M/10 Vendas e Compras Consolidadas
+                      <Check size={12} /> IVA: Modelo A Vendas e Compras Consolidadas
                     </div>
                     <div className="text-amber-700 font-bold flex items-center gap-1.5">
                       <Sparkles size={12} /> Processando recomendações tributárias...

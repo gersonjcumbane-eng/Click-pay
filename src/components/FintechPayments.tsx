@@ -39,7 +39,7 @@ import {
 } from 'lucide-react';
 import { Employee, CompanyData, PaymentLog } from '../types';
 import { sendBrowserNotification } from '../utils/notifications';
-import { configuracaoFiscal, matrizFiscaisMoçambique } from '../db_tax';
+import { configuracaoFiscal, resolveActiveIrpsMatrix } from '../db_tax';
 import { useToast, useConfirm } from '../context/ToastContext';
 import { getAuthHeaders, PAYMENTS_MODULE_LOCKED, PAYMENTS_LOCKED_MESSAGE } from '../lib/authSession';
 import { GATEWAY_TRANSFER_FEE_MZN, formatMzn } from '../lib/pricing';
@@ -486,21 +486,18 @@ export default function FintechPayments({
     const descontoVales = valesAtivosDoFuncionario.reduce((soma, v) => soma + v.valor, 0);
 
     const inssRate = (configuracaoFiscal.taxa_inss_trabalhador !== undefined ? configuracaoFiscal.taxa_inss_trabalhador : 3.0) / 100;
-    const inss = emp.salario_base * inssRate;
-    const materiaColetavel = Math.max(0, emp.salario_base - inss);
+    const inss = Number((emp.salario_base * inssRate).toFixed(2));
+    const baseIrps = Math.max(0, emp.salario_base);
     
-    const matrix = configuracaoFiscal.escaloes_irps && configuracaoFiscal.escaloes_irps.length > 0
-      ? configuracaoFiscal.escaloes_irps
-      : matrizFiscaisMoçambique;
+    const matrix = [...resolveActiveIrpsMatrix(configuracaoFiscal.escaloes_irps)].sort((a, b) => a.limite_minimo - b.limite_minimo);
 
-    const escalao = matrix.find(e => 
-      materiaColetavel >= e.limite_minimo && 
-      (e.limite_maximo === null || materiaColetavel <= e.limite_maximo)
-    ) || matrix[0];
+    const escalao = matrix.find(e =>
+      e.limite_maximo === null || baseIrps <= e.limite_maximo
+    ) || matrix[matrix.length - 1];
 
     let irps = 0;
     if (escalao && escalao.coeficiente_taxa > 0) {
-      const excesso = materiaColetavel - escalao.limite_minimo;
+      const excesso = Math.max(0, baseIrps - escalao.limite_minimo);
       const impostoExcesso = excesso * escalao.coeficiente_taxa;
       let deducao = 0;
       if (emp.numero_dependentes === 0) deducao = escalao.deducao_por_dependente.dep_0;
