@@ -206,7 +206,7 @@ export default function App() {
   const confirmAction = useConfirm();
   const [activeTab, setActiveTab] = useState<'dashboard' | 'crm' | 'employees' | 'simulator' | 'sissmo' | 'settings' | 'fintech' | 'contracts' | 'alerts' | 'clients' | 'financial' | 'accounting' | 'brain' | 'credentials'>('dashboard');
   const [financialSubTab, setFinancialSubTab] = useState<'caixa' | 'compras' | 'vendas' | 'iva' | 'cadastros' | 'relatorios' | 'conformidade' | 'plano_contas'>('conformidade');
-  const [accountingSubTab, setAccountingSubTab] = useState<AccountingSubTab>('diario');
+  const [accountingSubTab, setAccountingSubTab] = useState<AccountingSubTab>('cockpit');
   const [fintechSubTab, setFintechSubTab] = useState<FintechSubTab>('batch');
   const [financialRevision, setFinancialRevision] = useState<number>(0);
   const [mobileNavOpen, setMobileNavOpen] = useState<boolean>(false);
@@ -1651,6 +1651,9 @@ export default function App() {
                         selectedPeriod={selectedPeriod}
                         initialSubTab={accountingSubTab}
                         onFinancialChange={refreshFinancialSnapshot}
+                        userRole={userRole}
+                        onSwitchCompany={handleSwitchCompany}
+                        onSubTabChange={setAccountingSubTab}
                       />
                     )
                   )}

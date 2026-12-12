@@ -18,7 +18,15 @@ import {
   Scale,
   Calculator,
   Printer,
-  Search
+  Search,
+  LayoutGrid,
+  FolderUp,
+  Smartphone,
+  Upload,
+  FileText,
+  ArrowRightLeft,
+  Eye,
+  Send
 } from 'lucide-react';
 import {
   CompanyData,
@@ -71,6 +79,9 @@ import { SectorKeywordAutocomplete } from './SectorKeywordAutocomplete';
 import { BusinessSectorId } from '../data/sectorKeywords';
 
 export type AccountingSubTab =
+  | 'cockpit'
+  | 'documentos'
+  | 'avencas'
   | 'diario'
   | 'razao'
   | 'imobilizado'
@@ -78,15 +89,254 @@ export type AccountingSubTab =
   | 'dossier_fiscal'
   | 'orcamento';
 
+interface CockpitClienteResumo {
+  companyId: string;
+  nome: string;
+  nuit: string;
+  plano: string;
+  regimeFiscal: string;
+  employeesCount: number;
+  periodoFechado: boolean;
+  lancamentosCount: number;
+  extratosPendentes: number;
+  docsPendentes: number;
+  docsTotal: number;
+  obrigacoesConcluidas: number;
+  obrigacoesTotal: number;
+  avenca: {
+    pacoteNome: string;
+    valorMensalMzn: number;
+    msisdnCobranca: string;
+    metodoPreferido: string;
+    tecnicoResponsavel: string;
+    revisorOcam: string;
+    ultimoMesPago: string;
+    pagoNoPeriodo: boolean;
+  };
+}
+
+interface ClientDocumentItem {
+  id: string;
+  companyId: string;
+  periodo: string;
+  titulo: string;
+  categoria: 'Fatura_Compra' | 'Recibo_Despesa' | 'Extrato_Bancario' | 'Guia_AT_INSS' | 'Contrato' | 'Outro';
+  valorMzn: number;
+  fornecedor: string;
+  fileName: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  fileDataUrl: string;
+  status: 'PENDENTE' | 'EM_REVISAO' | 'CONTABILIZADO' | 'REJEITADO';
+  notasContabilista: string;
+  lancamentoId?: string;
+  enviadoPor: string;
+  criadoEm: string;
+  atualizadoEm: string;
+}
+
+interface RetainerBillingState {
+  companyId: string;
+  pacoteNome: string;
+  valorMensalMzn: number;
+  diaVencimento: number;
+  msisdnCobranca: string;
+  metodoPreferido: 'MPESA_C2B' | 'DEBITO_DIRETO' | 'TRANSFERENCIA';
+  tecnicoResponsavel: string;
+  revisorOcam: string;
+  ativo: boolean;
+  ultimoMesPago: string;
+  atualizadoEm?: string;
+  historicoCobrancas: Array<{
+    id: string;
+    periodo: string;
+    data: string;
+    valorMzn: number;
+    msisdn: string;
+    metodo: string;
+    status: 'PAGO' | 'PENDENTE' | 'FALHOU';
+    referenciaTx: string;
+    mensagem: string;
+  }>;
+}
+
+interface ParsedCsvMovimento {
+  data: string;
+  referencia_bancaria: string;
+  descricao_extrato: string;
+  tipo: 'Credito' | 'Debito';
+  valor: number;
+}
+
 interface AccountingOfficeHubProps {
   company: CompanyData;
   selectedPeriod: string;
   initialSubTab?: AccountingSubTab;
   onFinancialChange?: () => void;
+  userRole?: string | null;
+  onSwitchCompany?: (companyId: string) => Promise<void> | void;
+  onSubTabChange?: (subTab: AccountingSubTab) => void;
 }
 
 const fmtMzn = (val: number) =>
   `${(Number(val) || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MT`;
+
+const isSafeClientDocDataUrl = (url: string): boolean => {
+  if (!url) return false;
+  const lower = url.slice(0, 120).toLowerCase();
+  return (
+    lower.startsWith('data:application/pdf;base64,') ||
+    lower.startsWith('data:image/png;base64,') ||
+    lower.startsWith('data:image/jpeg;base64,') ||
+    lower.startsWith('data:image/jpg;base64,') ||
+    lower.startsWith('data:image/webp;base64,') ||
+    lower.startsWith('data:text/csv;base64,') ||
+    lower.startsWith('data:text/plain;base64,') ||
+    lower.startsWith('data:application/vnd.ms-excel;base64,') ||
+    lower.startsWith('data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,')
+  );
+};
+
+function normalizeCsvDate(raw: string, fallback: string): string {
+  const s = String(raw || '').trim().split(/\s+/)[0] || '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const dmy = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})$/);
+  if (dmy) {
+    const day = dmy[1].padStart(2, '0');
+    const month = dmy[2].padStart(2, '0');
+    const year = dmy[3].length === 2 ? `20${dmy[3]}` : dmy[3];
+    return `${year}-${month}-${day}`;
+  }
+  return fallback;
+}
+
+function parseLocalizedNumber(raw: string): number {
+  let s = String(raw || '').replace(/[^\d.,-]/g, '').trim();
+  if (!s) return 0;
+  const lastComma = s.lastIndexOf(',');
+  const lastDot = s.lastIndexOf('.');
+  if (lastComma > lastDot) {
+    s = s.replace(/\./g, '').replace(',', '.');
+  } else if (lastDot > lastComma && lastComma !== -1) {
+    s = s.replace(/,/g, '');
+  } else if (lastComma !== -1 && lastDot === -1) {
+    s = s.replace(',', '.');
+  }
+  const num = Number(s);
+  return Number.isFinite(num) ? num : 0;
+}
+
+function splitCsvLine(line: string, sep: string): string[] {
+  const out: string[] = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        cur += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === sep && !inQuotes) {
+      out.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  out.push(cur.trim());
+  return out;
+}
+
+function parseBankStatementCsvText(rawText: string, fallbackDate: string): ParsedCsvMovimento[] {
+  const lines = rawText
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .split('\n')
+    .map(l => l.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return [];
+
+  const sample = lines.slice(0, 3).join('\n');
+  const counts: Array<[string, number]> = [
+    [';', (sample.match(/;/g) || []).length],
+    ['\t', (sample.match(/\t/g) || []).length],
+    [',', (sample.match(/,/g) || []).length]
+  ];
+  counts.sort((a, b) => b[1] - a[1]);
+  const sep = counts[0][1] > 0 ? counts[0][0] : ';';
+
+  const firstCells = splitCsvLine(lines[0], sep).map(c =>
+    c.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  );
+  const hasHeader = firstCells.some(c =>
+    /data|date|desc|details|valor|amount|credito|debito|receipt|ref|paid|withdrawn/.test(c)
+  );
+
+  const idxDate = hasHeader ? firstCells.findIndex(c => /data|date|time/.test(c)) : 0;
+  const idxRef = hasHeader ? firstCells.findIndex(c => /ref|doc|receipt|numero|id/.test(c)) : 1;
+  const idxDesc = hasHeader ? firstCells.findIndex(c => /desc|details|hist|mov|narrat|observ/.test(c)) : 2;
+  const idxTipo = hasHeader ? firstCells.findIndex(c => /tipo|type|d\/c|nat/.test(c)) : -1;
+  const idxCred = hasHeader ? firstCells.findIndex(c => /cred|entrada|paid in|deposit/.test(c)) : -1;
+  const idxDeb = hasHeader ? firstCells.findIndex(c => /deb|saida|withdrawn|levant/.test(c)) : -1;
+  const idxVal = hasHeader ? firstCells.findIndex(c => /valor|amount|montante|mzn|mt/.test(c)) : 4;
+
+  const dataRows = hasHeader ? lines.slice(1) : lines;
+  const parsed: ParsedCsvMovimento[] = [];
+
+  for (let i = 0; i < dataRows.length; i++) {
+    const cols = splitCsvLine(dataRows[i], sep);
+    if (cols.length < 2) continue;
+
+    const rawDate = cols[idxDate >= 0 ? idxDate : 0] || fallbackDate;
+    const data = normalizeCsvDate(rawDate, fallbackDate);
+    const ref = (idxRef >= 0 && cols[idxRef]) ? cols[idxRef] : `CSV-${i + 1}`;
+    const desc =
+      (idxDesc >= 0 && cols[idxDesc]) ||
+      cols.find((c, idx) => idx !== idxDate && idx !== idxVal && idx !== idxCred && idx !== idxDeb && c.length > 3) ||
+      `Movimento importado #${i + 1}`;
+
+    let tipo: 'Credito' | 'Debito' = 'Debito';
+    let valor = 0;
+
+    if (idxCred >= 0 || idxDeb >= 0) {
+      const cVal = idxCred >= 0 ? Math.abs(parseLocalizedNumber(cols[idxCred] || '')) : 0;
+      const dVal = idxDeb >= 0 ? Math.abs(parseLocalizedNumber(cols[idxDeb] || '')) : 0;
+      if (cVal > 0 && dVal === 0) {
+        tipo = 'Credito';
+        valor = cVal;
+      } else if (dVal > 0) {
+        tipo = 'Debito';
+        valor = dVal;
+      }
+    } else {
+      const targetIdx = idxVal >= 0 ? idxVal : cols.length - 1;
+      const rawNum = parseLocalizedNumber(cols[targetIdx] || '');
+      const tipoCell = (idxTipo >= 0 ? cols[idxTipo] : cols[3] || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      if (tipoCell.startsWith('c') || tipoCell.includes('entrad')) {
+        tipo = 'Credito';
+      } else if (tipoCell.startsWith('d') || tipoCell.includes('said')) {
+        tipo = 'Debito';
+      } else {
+        tipo = rawNum >= 0 ? 'Credito' : 'Debito';
+      }
+      valor = Math.abs(rawNum);
+    }
+
+    if (valor > 0 && desc) {
+      parsed.push({
+        data,
+        referencia_bancaria: ref.slice(0, 60),
+        descricao_extrato: desc.slice(0, 220),
+        tipo,
+        valor: Number(valor.toFixed(2))
+      });
+    }
+  }
+  return parsed;
+}
 
 const PRESETS_IMOBILIZADO: Array<{
   label: string;
@@ -112,14 +362,22 @@ const CONTAS_BANCARIAS_OPCOES = [
 export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
   company,
   selectedPeriod,
-  initialSubTab = 'diario',
-  onFinancialChange
+  initialSubTab = 'cockpit',
+  onFinancialChange,
+  userRole,
+  onSwitchCompany,
+  onSubTabChange
 }) => {
   const { showSuccess, showError, showInfo } = useToast();
   const confirmAction = useConfirm();
 
   const [activeSubTab, setActiveSubTab] = useState<AccountingSubTab>(initialSubTab);
   const [loading, setLoading] = useState(false);
+
+  const switchSubTab = (sub: AccountingSubTab) => {
+    setActiveSubTab(sub);
+    onSubTabChange?.(sub);
+  };
 
   const effectivePeriod = !selectedPeriod || selectedPeriod === 'todos' ? getCurrentPeriod() : selectedPeriod;
 
@@ -211,6 +469,51 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
   // Orçamento editable values
   const [orcamentoDraft, setOrcamentoDraft] = useState<Record<string, string>>({});
 
+  // Consultoria de Contabilidade state (Cockpit, Documentos, Avenças, CSV Import)
+  const [cockpitClientes, setCockpitClientes] = useState<CockpitClienteResumo[]>([]);
+  const [cockpitCanSeeAll, setCockpitCanSeeAll] = useState<boolean>(false);
+  const [cockpitSearch, setCockpitSearch] = useState<string>('');
+  const [cockpitFilter, setCockpitFilter] = useState<'todos' | 'pendencias' | 'abertos' | 'avenca'>('todos');
+  const [chargingAvencaId, setChargingAvencaId] = useState<string | null>(null);
+
+  const [clientDocs, setClientDocs] = useState<ClientDocumentItem[]>([]);
+  const [docTitulo, setDocTitulo] = useState<string>('');
+  const [docFornecedor, setDocFornecedor] = useState<string>('');
+  const [docCategoria, setDocCategoria] = useState<ClientDocumentItem['categoria']>('Fatura_Compra');
+  const [docValor, setDocValor] = useState<string>('');
+  const [docFileName, setDocFileName] = useState<string>('');
+  const [docMimeType, setDocMimeType] = useState<string>('');
+  const [docFileSize, setDocFileSize] = useState<number>(0);
+  const [docDataUrl, setDocDataUrl] = useState<string>('');
+  const [docNota, setDocNota] = useState<string>('');
+  const [uploadingDoc, setUploadingDoc] = useState<boolean>(false);
+  const [docFilterStatus, setDocFilterStatus] = useState<string>('TODOS');
+
+  const [avencaConfig, setAvencaConfig] = useState<RetainerBillingState>({
+    companyId: '',
+    pacoteNome: 'Avença Contabilidade PME',
+    valorMensalMzn: 0,
+    diaVencimento: 5,
+    msisdnCobranca: '',
+    metodoPreferido: 'MPESA_C2B',
+    tecnicoResponsavel: 'Equipa Contabilidade',
+    revisorOcam: 'Contabilista Certificado OCAM',
+    ativo: true,
+    ultimoMesPago: '',
+    historicoCobrancas: []
+  });
+  const [savingAvenca, setSavingAvenca] = useState<boolean>(false);
+  const [chargingCurrentAvenca, setChargingCurrentAvenca] = useState<boolean>(false);
+
+  const [showCsvImport, setShowCsvImport] = useState<boolean>(false);
+  const [csvRawText, setCsvRawText] = useState<string>('');
+  const [importingCsv, setImportingCsv] = useState<boolean>(false);
+
+  const parsedCsvPreview = useMemo(
+    () => parseBankStatementCsvText(csvRawText, reconData || getCurrentDateFormatted()),
+    [csvRawText, reconData]
+  );
+
   useEffect(() => {
     setActiveSubTab(initialSubTab);
   }, [initialSubTab]);
@@ -228,7 +531,7 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
       const qEff = encodeURIComponent(effectivePeriod);
       const qConta = encodeURIComponent(contaRazao);
 
-      const [diarioRes, razaoRes, ativosRes, reconRes, obgRes, fechoRes, orcRes, indRes, ccRes] =
+      const [diarioRes, razaoRes, ativosRes, reconRes, obgRes, fechoRes, orcRes, indRes, ccRes, cockpitRes, docsRes, avencaRes] =
         await Promise.all([
           fetch(`/api/contabilidade/diario?periodo=${qPer}`, { headers }).catch(() => null),
           fetch(`/api/contabilidade/razao?conta=${qConta}&periodo=${qPer}`, { headers }).catch(() => null),
@@ -238,7 +541,10 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
           fetch('/api/contabilidade/fecho-periodo', { headers }).catch(() => null),
           fetch(`/api/contabilidade/orcamento?periodo=${qEff}`, { headers }).catch(() => null),
           fetch(`/api/contabilidade/indicadores?periodo=${qPer}`, { headers }).catch(() => null),
-          fetch('/api/contabilidade/centros-custo', { headers }).catch(() => null)
+          fetch('/api/contabilidade/centros-custo', { headers }).catch(() => null),
+          fetch(`/api/consultoria/cockpit?periodo=${qEff}`, { headers }).catch(() => null),
+          fetch(`/api/consultoria/documentos?periodo=${qPer}`, { headers }).catch(() => null),
+          fetch('/api/consultoria/avenca', { headers }).catch(() => null)
         ]);
 
       const isJson = (r: Response | null) =>
@@ -253,6 +559,9 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
       const orcObj = isJson(orcRes) ? await orcRes!.json() : getOrcamentoComparativo(effectivePeriod);
       const indObj = isJson(indRes) ? await indRes!.json() : getIndicadoresGestao(selectedPeriod);
       const ccList = isJson(ccRes) ? await ccRes!.json() : getCentrosCusto();
+      const cockpitObj = isJson(cockpitRes) ? await cockpitRes!.json() : null;
+      const docsList = isJson(docsRes) ? await docsRes!.json() : [];
+      const avencaObj = isJson(avencaRes) ? await avencaRes!.json() : null;
 
       setLancamentos(Array.isArray(dList) ? dList : []);
       setRazaoData(rObj || null);
@@ -262,6 +571,27 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
       setPeriodosFecho(Array.isArray(fList) ? fList : []);
       setIndicadores(indObj || null);
       setCentrosCusto(Array.isArray(ccList) ? ccList : []);
+      if (cockpitObj && Array.isArray(cockpitObj.clientes)) {
+        setCockpitClientes(cockpitObj.clientes);
+        setCockpitCanSeeAll(Boolean(cockpitObj.canSeeAllClients));
+      }
+      setClientDocs(Array.isArray(docsList) ? docsList : []);
+      if (avencaObj && typeof avencaObj === 'object') {
+        setAvencaConfig({
+          companyId: avencaObj.companyId || '',
+          pacoteNome: avencaObj.pacoteNome || 'Avença Contabilidade PME',
+          valorMensalMzn: Number(avencaObj.valorMensalMzn || 0),
+          diaVencimento: Number(avencaObj.diaVencimento || 5),
+          msisdnCobranca: avencaObj.msisdnCobranca || '',
+          metodoPreferido: avencaObj.metodoPreferido || 'MPESA_C2B',
+          tecnicoResponsavel: avencaObj.tecnicoResponsavel || 'Equipa Contabilidade',
+          revisorOcam: avencaObj.revisorOcam || 'Contabilista Certificado OCAM',
+          ativo: avencaObj.ativo !== false,
+          ultimoMesPago: avencaObj.ultimoMesPago || '',
+          atualizadoEm: avencaObj.atualizadoEm,
+          historicoCobrancas: Array.isArray(avencaObj.historicoCobrancas) ? avencaObj.historicoCobrancas : []
+        });
+      }
 
       const lines = Array.isArray(orcObj?.linhas) ? orcObj.linhas : [];
       setOrcamentoLinhas(lines);
@@ -858,7 +1188,222 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
     };
   }, [extratos, reconContaBanco, caixaMovsBanco]);
 
+  // Consultoria Handlers: Documentos, Avenças M-Pesa, Cockpit & CSV Import
+  const handleSelectDocFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 2_200_000) {
+      showError('O ficheiro selecionado ultrapassa o limite de 2.2 MB. Comprima o PDF ou imagem.');
+      e.target.value = '';
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      setDocDataUrl(result);
+      setDocFileName(file.name);
+      setDocMimeType(file.type || 'application/octet-stream');
+      setDocFileSize(file.size);
+      if (!docTitulo.trim()) {
+        setDocTitulo(file.name.replace(/\.[^/.]+$/, ''));
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleUploadDocumento = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!docTitulo.trim()) {
+      showError('Indique o título ou número do documento.');
+      return;
+    }
+    setUploadingDoc(true);
+    try {
+      const res = await fetch('/api/consultoria/documentos', {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          periodo: effectivePeriod,
+          titulo: docTitulo.trim(),
+          fornecedor: docFornecedor.trim(),
+          categoria: docCategoria,
+          valorMzn: Number(docValor) || 0,
+          fileName: docFileName || `${docTitulo.trim().slice(0, 30)}.pdf`,
+          mimeType: docMimeType || 'application/pdf',
+          fileSizeBytes: docFileSize,
+          fileDataUrl: docDataUrl,
+          notasContabilista: docNota.trim()
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Erro ao enviar documento.');
+      showSuccess('Documento enviado para a fila do contabilista.');
+      setDocTitulo('');
+      setDocFornecedor('');
+      setDocValor('');
+      setDocFileName('');
+      setDocMimeType('');
+      setDocFileSize(0);
+      setDocDataUrl('');
+      setDocNota('');
+      await loadAllAccounting();
+    } catch (err: any) {
+      showError(err?.message || 'Erro ao carregar documento.');
+    } finally {
+      setUploadingDoc(false);
+    }
+  };
+
+  const handleUpdateDocumentoStatus = async (
+    docId: string,
+    status: ClientDocumentItem['status'],
+    notas?: string
+  ) => {
+    try {
+      const res = await fetch(`/api/consultoria/documentos/${encodeURIComponent(docId)}`, {
+        method: 'PATCH',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ status, ...(notas !== undefined ? { notasContabilista: notas } : {}) })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Erro ao atualizar documento.');
+      showSuccess(`Estado do documento atualizado para ${status.replace('_', ' ')}.`);
+      await loadAllAccounting();
+    } catch (err: any) {
+      showError(err?.message || 'Erro ao atualizar documento.');
+    }
+  };
+
+  const handleDeleteDocumento = async (docId: string) => {
+    try {
+      const res = await fetch(`/api/consultoria/documentos/${encodeURIComponent(docId)}`, {
+        method: 'DELETE',
+        headers: getAuthHeaders()
+      });
+      if (!res.ok) throw new Error('Erro ao eliminar documento.');
+      showSuccess('Documento removido.');
+      await loadAllAccounting();
+    } catch (err: any) {
+      showError(err?.message || 'Erro ao remover documento.');
+    }
+  };
+
+  const handleLancarDocumentoNoDiario = (doc: ClientDocumentItem) => {
+    setDiarioDocRef(doc.titulo.slice(0, 40));
+    setDiarioDesc(`${doc.categoria.replace('_', ' ')}${doc.fornecedor ? ` · ${doc.fornecedor}` : ''} — ${doc.titulo}`);
+    setDiarioTipo('Operacoes_Diversas');
+    const val = Number(doc.valorMzn || 0);
+    setDiarioLinhas([
+      { id: 'l1', conta_codigo: '6.3', conta_nome: 'FORNECIMENTOS E SERVICOS DE TERCEIROS', tipo: 'DEBITO', valor: val },
+      { id: 'l2', conta_codigo: '1.2.1', conta_nome: 'DEPOSITOS A ORDEM (BANCOS)', tipo: 'CREDITO', valor: val }
+    ]);
+    switchSubTab('diario');
+    showInfo('Assento pré-preenchido no Diário Geral com os dados do documento.');
+  };
+
+  const handleSalvarAvenca = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingAvenca(true);
+    try {
+      const res = await fetch('/api/consultoria/avenca', {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(avencaConfig)
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Erro ao guardar configuração de avença.');
+      setAvencaConfig(data);
+      showSuccess('Configuração da avença mensal guardada com sucesso.');
+      await loadAllAccounting();
+    } catch (err: any) {
+      showError(err?.message || 'Erro ao guardar avença.');
+    } finally {
+      setSavingAvenca(false);
+    }
+  };
+
+  const handleCobrarAvenca = async (targetCompanyId?: string, overrideMsisdn?: string, overrideValor?: number) => {
+    if (targetCompanyId) setChargingAvencaId(targetCompanyId);
+    else setChargingCurrentAvenca(true);
+    try {
+      const res = await fetch('/api/consultoria/avenca/cobrar', {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          ...(targetCompanyId ? { targetCompanyId } : {}),
+          periodo: effectivePeriod,
+          ...(overrideMsisdn ? { msisdn: overrideMsisdn } : {}),
+          ...(overrideValor !== undefined ? { valorMzn: overrideValor } : {})
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || data.erro || 'Não foi possível concluir a cobrança da avença.');
+      showSuccess(data?.cobranca?.mensagem || 'Solicitação de pagamento de avença enviada via Carteira Móvel.');
+      await loadAllAccounting();
+    } catch (err: any) {
+      showError(err?.message || 'Erro ao cobrar avença via M-Pesa.');
+    } finally {
+      setChargingAvencaId(null);
+      setChargingCurrentAvenca(false);
+    }
+  };
+
+  const handleImportCsvFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = typeof reader.result === 'string' ? reader.result : '';
+      setCsvRawText(text);
+    };
+    reader.readAsText(file, 'utf-8');
+    e.target.value = '';
+  };
+
+  const handleConfirmCsvImport = async () => {
+    if (parsedCsvPreview.length === 0) {
+      showError('Nenhum movimento válido detetado no CSV. Verifique as colunas de Data, Descrição e Valor.');
+      return;
+    }
+    setImportingCsv(true);
+    try {
+      const res = await fetch('/api/contabilidade/reconciliacao/import-csv', {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          conta_bancaria: reconContaBanco,
+          periodo: effectivePeriod,
+          movimentos: parsedCsvPreview
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Erro ao importar movimentos CSV.');
+      showSuccess(`${data.totalImportados} movimentos importados para ${reconContaBanco}.`);
+      setCsvRawText('');
+      setShowCsvImport(false);
+      await loadAllAccounting();
+    } catch (err: any) {
+      showError(err?.message || 'Erro ao importar extrato CSV.');
+    } finally {
+      setImportingCsv(false);
+    }
+  };
+
+  const cockpitFiltered = useMemo(() => {
+    const q = cockpitSearch.trim().toLowerCase();
+    return cockpitClientes.filter(c => {
+      if (q && !c.nome.toLowerCase().includes(q) && !c.nuit.toLowerCase().includes(q)) return false;
+      if (cockpitFilter === 'pendencias') return c.docsPendentes > 0 || c.extratosPendentes > 0;
+      if (cockpitFilter === 'abertos') return !c.periodoFechado;
+      if (cockpitFilter === 'avenca') return c.avenca.valorMensalMzn > 0 && !c.avenca.pagoNoPeriodo;
+      return true;
+    });
+  }, [cockpitClientes, cockpitSearch, cockpitFilter]);
+
   const TABS: Array<{ id: AccountingSubTab; label: string; icon: any }> = [
+    { id: 'cockpit', label: 'Cockpit Clientes', icon: LayoutGrid },
+    { id: 'documentos', label: 'Documentos Cliente', icon: FolderUp },
+    { id: 'avencas', label: 'Avenças M-Pesa', icon: Smartphone },
     { id: 'diario', label: 'Diário Geral', icon: BookOpen },
     { id: 'razao', label: 'Razão & Extratos', icon: FileSpreadsheet },
     { id: 'imobilizado', label: 'Imobilizado & Amortizações', icon: Building2 },
@@ -874,7 +1419,7 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
         <div className="space-y-1 min-w-0">
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
             <span className="font-semibold text-blue-900 uppercase tracking-wider text-[11px]">
-              Escritório Contabilístico &amp; Gestão Empresarial
+              Consultoria Contabilística &amp; Gestão Empresarial
             </span>
             <span>·</span>
             <span className="font-mono tabular-nums">{company.nome}</span>
@@ -888,7 +1433,7 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
             </span>
           </div>
           <h2 className="text-lg font-semibold text-slate-950 tracking-tight">
-            Contabilidade Geral PGC-NIRF, Imobilizado, Reconciliação Bancária e Controlo de Gestão
+            Carteira Multi-Cliente, Portal de Documentos, Avenças M-Pesa e Contabilidade PGC-NIRF
           </h2>
         </div>
 
@@ -926,7 +1471,7 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
             <button
               key={tab.id}
               type="button"
-              onClick={() => setActiveSubTab(tab.id)}
+              onClick={() => switchSubTab(tab.id)}
               className={`px-3.5 py-2 rounded-lg text-xs font-medium inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 active
                   ? 'bg-blue-900 text-white font-semibold'
@@ -939,6 +1484,608 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
           );
         })}
       </div>
+
+      {/* 0A. COCKPIT MULTI-CLIENTE DO CONTABILISTA */}
+      {activeSubTab === 'cockpit' && (
+        <div className="space-y-5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-1">
+              <span className="text-[11px] font-medium text-slate-500">Empresas na Carteira</span>
+              <p className="text-xl font-bold font-mono tabular-nums text-slate-950">{cockpitClientes.length}</p>
+              <span className="text-[11px] text-slate-500">
+                {cockpitCanSeeAll ? 'Visão Global do Escritório' : 'Empresa Selecionada'}
+              </span>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-1">
+              <span className="text-[11px] font-medium text-slate-500">Fechos Concluídos ({effectivePeriod})</span>
+              <p className="text-xl font-bold font-mono tabular-nums text-emerald-700">
+                {cockpitClientes.filter(c => c.periodoFechado).length} / {cockpitClientes.length}
+              </p>
+              <span className="text-[11px] text-slate-500">Selados para auditoria AT/INSS</span>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-1">
+              <span className="text-[11px] font-medium text-slate-500">Documentos &amp; Extratos Pendentes</span>
+              <p className="text-xl font-bold font-mono tabular-nums text-amber-700">
+                {cockpitClientes.reduce((s, c) => s + c.docsPendentes + c.extratosPendentes, 0)}
+              </p>
+              <span className="text-[11px] text-slate-500">Aguardando classificação PGC</span>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-1">
+              <span className="text-[11px] font-medium text-slate-500">Avenças Liquidadas ({effectivePeriod})</span>
+              <p className="text-xl font-bold font-mono tabular-nums text-blue-900">
+                {fmtMzn(cockpitClientes.filter(c => c.avenca.pagoNoPeriodo).reduce((s, c) => s + c.avenca.valorMensalMzn, 0))}
+              </p>
+              <span className="text-[11px] text-slate-500">
+                Previsto: {fmtMzn(cockpitClientes.reduce((s, c) => s + c.avenca.valorMensalMzn, 0))}
+              </span>
+            </div>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-200">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-950">
+                  Cockpit Operacional da Consultoria Contabilística ({effectivePeriod})
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Acompanhe entregas fiscais, documentos por lançar, fechos mensais e cobranças de honorários por cliente.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Search size={14} className="absolute left-2.5 top-2.5 text-slate-400" />
+                  <input
+                    type="text"
+                    placeholder="Pesquisar empresa ou NUIT..."
+                    value={cockpitSearch}
+                    onChange={e => setCockpitSearch(e.target.value)}
+                    className="pl-8 pr-3 py-1.5 text-xs border border-slate-200 rounded-lg bg-slate-50 w-56"
+                  />
+                </div>
+                <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                  {[
+                    { id: 'todos', label: 'Todos' },
+                    { id: 'pendencias', label: 'Com Pendências' },
+                    { id: 'abertos', label: 'Fecho Aberto' },
+                    { id: 'avenca', label: 'Avença em Falta' }
+                  ].map(f => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setCockpitFilter(f.id as any)}
+                      className={`px-2.5 py-1 text-[11px] font-medium rounded-md cursor-pointer whitespace-nowrap ${
+                        cockpitFilter === f.id ? 'bg-white text-slate-950 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto border border-slate-200 rounded-lg">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                    <th className="p-3">Empresa Cliente &amp; NUIT</th>
+                    <th className="p-3">Responsável / OCAM</th>
+                    <th className="p-3">Fecho</th>
+                    <th className="p-3">Obrigações AT/INSS</th>
+                    <th className="p-3">Docs &amp; Conciliação</th>
+                    <th className="p-3 text-right">Avença Mensal</th>
+                    <th className="p-3 text-right">Acções</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {cockpitFiltered.map(cli => {
+                    const isAtiva = cli.nome === company.nome;
+                    return (
+                      <tr key={cli.companyId} className={isAtiva ? 'bg-blue-50/40' : 'hover:bg-slate-50/70'}>
+                        <td className="p-3">
+                          <span className="font-semibold text-slate-950 block">{cli.nome}</span>
+                          <span className="text-[11px] text-slate-500 font-mono">
+                            NUIT {cli.nuit || 'N/D'} · {cli.regimeFiscal} · {cli.employeesCount} trab.
+                          </span>
+                        </td>
+                        <td className="p-3">
+                          <span className="text-slate-800 font-medium block">{cli.avenca.tecnicoResponsavel}</span>
+                          <span className="text-[11px] text-slate-500">{cli.avenca.revisorOcam}</span>
+                        </td>
+                        <td className="p-3 whitespace-nowrap">
+                          <span className={`font-semibold inline-flex items-center gap-1 ${cli.periodoFechado ? 'text-emerald-700' : 'text-amber-700'}`}>
+                            {cli.periodoFechado ? <Lock size={12} /> : <Unlock size={12} />}
+                            {cli.periodoFechado ? 'Fechado' : 'Aberto'}
+                          </span>
+                        </td>
+                        <td className="p-3 font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                          {cli.obrigacoesConcluidas} / {cli.obrigacoesTotal} entregas
+                        </td>
+                        <td className="p-3 whitespace-nowrap">
+                          <span className="block text-slate-800 font-mono tabular-nums">
+                            {cli.docsPendentes} docs pendentes ({cli.docsTotal} total)
+                          </span>
+                          <span className="text-[11px] text-slate-500 font-mono tabular-nums">
+                            {cli.extratosPendentes} linhas banco pendentes · {cli.lancamentosCount} assentos
+                          </span>
+                        </td>
+                        <td className="p-3 text-right whitespace-nowrap">
+                          <span className="font-mono tabular-nums font-semibold text-slate-950 block">
+                            {fmtMzn(cli.avenca.valorMensalMzn)}
+                          </span>
+                          <span className={`text-[11px] font-medium ${cli.avenca.pagoNoPeriodo ? 'text-emerald-700' : 'text-slate-500'}`}>
+                            {cli.avenca.pagoNoPeriodo ? `Pago (${effectivePeriod})` : cli.avenca.msisdnCobranca || 'Sem M-Pesa'}
+                          </span>
+                        </td>
+                        <td className="p-3 text-right">
+                          <div className="flex items-center justify-end gap-1.5">
+                            {cockpitCanSeeAll && onSwitchCompany && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await onSwitchCompany(cli.companyId);
+                                  showSuccess(`Empresa ativa alterada para "${cli.nome}".`);
+                                }}
+                                className="px-2.5 py-1.5 bg-white hover:bg-slate-50 border border-slate-200 text-slate-800 rounded-md text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                              >
+                                <ArrowRightLeft size={12} />
+                                <span>{isAtiva ? 'Ativa' : 'Abrir Empresa'}</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={chargingAvencaId === cli.companyId}
+                              onClick={() => {
+                                if (!cli.avenca.msisdnCobranca || cli.avenca.valorMensalMzn <= 0) {
+                                  if (cockpitCanSeeAll && onSwitchCompany && !isAtiva) {
+                                    onSwitchCompany(cli.companyId);
+                                  }
+                                  switchSubTab('avencas');
+                                  showInfo('Configure o valor e o número M-Pesa da avença deste cliente.');
+                                  return;
+                                }
+                                handleCobrarAvenca(cli.companyId, cli.avenca.msisdnCobranca, cli.avenca.valorMensalMzn);
+                              }}
+                              className="px-2.5 py-1.5 bg-blue-900 hover:bg-blue-950 disabled:bg-slate-300 text-white rounded-md text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                            >
+                              <Smartphone size={12} />
+                              <span>{chargingAvencaId === cli.companyId ? 'A cobrar...' : 'Cobrar Avença'}</span>
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {cockpitFiltered.length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="p-8 text-center text-slate-400 text-xs">
+                        Nenhuma empresa encontrada com os filtros atuais.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 0B. PORTAL DE DOCUMENTOS DO CLIENTE */}
+      {activeSubTab === 'documentos' && (
+        <div className="space-y-5">
+          <form onSubmit={handleUploadDocumento} className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-200">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-950">
+                  Enviar Documento Contabilístico ({company.nome} · {effectivePeriod})
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Carregue faturas de fornecedores, recibos de despesas, extratos bancários ou guias AT/INSS para revisão e lançamento no Diário.
+                </p>
+              </div>
+              <span className="text-xs font-mono text-slate-500">{clientDocs.length} documentos no período</span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+              <div className="lg:col-span-2">
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">Título / Nº Fatura</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="Ex: Fatura EDM Energia Março"
+                  value={docTitulo}
+                  onChange={e => setDocTitulo(e.target.value)}
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">Fornecedor / Entidade</label>
+                <input
+                  type="text"
+                  placeholder="Ex: EDM / Vodacom"
+                  value={docFornecedor}
+                  onChange={e => setDocFornecedor(e.target.value)}
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">Categoria</label>
+                <select
+                  value={docCategoria}
+                  onChange={e => setDocCategoria(e.target.value as any)}
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+                >
+                  <option value="Fatura_Compra">Fatura de Compra</option>
+                  <option value="Recibo_Despesa">Recibo de Despesa</option>
+                  <option value="Extrato_Bancario">Extrato Bancário</option>
+                  <option value="Guia_AT_INSS">Guia AT / INSS</option>
+                  <option value="Contrato">Contrato / Adenda</option>
+                  <option value="Outro">Outro Documento</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">Valor (MZN)</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  placeholder="0.00"
+                  value={docValor}
+                  onChange={e => setDocValor(e.target.value)}
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white font-mono text-right"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">Ficheiro (PDF/IMG/CSV)</label>
+                <label className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-slate-50 hover:bg-slate-100 text-slate-700 font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer truncate">
+                  <Upload size={13} className="shrink-0" />
+                  <span className="truncate">{docFileName || 'Selecionar anexo'}</span>
+                  <input
+                    type="file"
+                    accept=".pdf,.png,.jpg,.jpeg,.webp,.csv,.txt,.xlsx,.xls"
+                    onChange={handleSelectDocFile}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <input
+                type="text"
+                placeholder="Notas para o contabilista (ex: Pago via M-Pesa da gerência, incluir centro de custo Maputo)..."
+                value={docNota}
+                onChange={e => setDocNota(e.target.value)}
+                className="flex-1 px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+              />
+              <button
+                type="submit"
+                disabled={uploadingDoc}
+                className="px-4 py-2 bg-blue-900 hover:bg-blue-950 disabled:bg-slate-300 text-white rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <FolderUp size={14} />
+                <span>{uploadingDoc ? 'A enviar...' : 'Enviar para Contabilidade'}</span>
+              </button>
+            </div>
+          </form>
+
+          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-200">
+              <h3 className="text-sm font-semibold text-slate-950">
+                Documentos Recebidos e Fluxo de Classificação Contabilística
+              </h3>
+              <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                {[
+                  { id: 'TODOS', label: 'Todos' },
+                  { id: 'PENDENTE', label: 'Pendentes' },
+                  { id: 'EM_REVISAO', label: 'Em Revisão' },
+                  { id: 'CONTABILIZADO', label: 'Contabilizados' },
+                  { id: 'REJEITADO', label: 'Rejeitados' }
+                ].map(st => (
+                  <button
+                    key={st.id}
+                    type="button"
+                    onClick={() => setDocFilterStatus(st.id)}
+                    className={`px-2.5 py-1 text-[11px] font-medium rounded-md cursor-pointer whitespace-nowrap ${
+                      docFilterStatus === st.id ? 'bg-white text-slate-950 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {st.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="overflow-x-auto border border-slate-200 rounded-lg">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                    <th className="p-3">Documento &amp; Anexo</th>
+                    <th className="p-3">Categoria / Fornecedor</th>
+                    <th className="p-3 text-right">Valor</th>
+                    <th className="p-3">Estado</th>
+                    <th className="p-3">Notas do Contabilista</th>
+                    <th className="p-3 text-right">Acções</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {clientDocs
+                    .filter(d => docFilterStatus === 'TODOS' || d.status === docFilterStatus)
+                    .map(doc => (
+                      <tr key={doc.id} className="hover:bg-slate-50/70">
+                        <td className="p-3">
+                          <div className="flex items-center gap-2">
+                            <FileText size={14} className="text-slate-400 shrink-0" />
+                            <div>
+                              <span className="font-semibold text-slate-950 block">{doc.titulo}</span>
+                              <span className="text-[11px] text-slate-500 font-mono">
+                                {doc.criadoEm.slice(0, 10)} · {doc.fileName}
+                              </span>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="p-3">
+                          <span className="text-slate-800 block">{doc.categoria.replace(/_/g, ' ')}</span>
+                          {doc.fornecedor && <span className="text-[11px] text-slate-500">{doc.fornecedor}</span>}
+                        </td>
+                        <td className="p-3 text-right font-mono tabular-nums font-semibold text-slate-900 whitespace-nowrap">
+                          {fmtMzn(doc.valorMzn)}
+                        </td>
+                        <td className="p-3 whitespace-nowrap">
+                          <span
+                            className={`font-semibold ${
+                              doc.status === 'CONTABILIZADO'
+                                ? 'text-emerald-700'
+                                : doc.status === 'REJEITADO'
+                                ? 'text-rose-700'
+                                : doc.status === 'EM_REVISAO'
+                                ? 'text-blue-800'
+                                : 'text-amber-700'
+                            }`}
+                          >
+                            {doc.status.replace('_', ' ')}
+                          </span>
+                        </td>
+                        <td className="p-3 text-slate-600 max-w-[220px]">
+                          {doc.notasContabilista || <span className="text-slate-400">Sem notas</span>}
+                        </td>
+                        <td className="p-3 text-right">
+                          <div className="flex items-center justify-end gap-1.5">
+                            {isSafeClientDocDataUrl(doc.fileDataUrl) && (
+                              <a
+                                href={doc.fileDataUrl}
+                                download={doc.fileName}
+                                className="px-2 py-1 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 rounded text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap"
+                                title="Descarregar anexo"
+                              >
+                                <Eye size={12} />
+                                <span>Anexo</span>
+                              </a>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleLancarDocumentoNoDiario(doc)}
+                              className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded text-[11px] font-medium cursor-pointer whitespace-nowrap"
+                            >
+                              Lançar no Diário
+                            </button>
+                            {doc.status !== 'CONTABILIZADO' && (
+                              <button
+                                type="button"
+                                onClick={() => handleUpdateDocumentoStatus(doc.id, 'CONTABILIZADO')}
+                                className="px-2 py-1 bg-emerald-700 hover:bg-emerald-800 text-white rounded text-[11px] font-medium cursor-pointer whitespace-nowrap"
+                              >
+                                Contabilizar
+                              </button>
+                            )}
+                            {doc.status === 'PENDENTE' && (
+                              <button
+                                type="button"
+                                onClick={() => handleUpdateDocumentoStatus(doc.id, 'EM_REVISAO')}
+                                className="px-2 py-1 bg-blue-900 hover:bg-blue-950 text-white rounded text-[11px] font-medium cursor-pointer whitespace-nowrap"
+                              >
+                                Em Revisão
+                              </button>
+                            )}
+                            {doc.status !== 'REJEITADO' && (
+                              <button
+                                type="button"
+                                onClick={() => handleUpdateDocumentoStatus(doc.id, 'REJEITADO', 'Documento ilegível ou duplicado.')}
+                                className="px-2 py-1 bg-white hover:bg-rose-50 border border-rose-200 text-rose-700 rounded text-[11px] font-medium cursor-pointer whitespace-nowrap"
+                              >
+                                Rejeitar
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteDocumento(doc.id)}
+                              className="p-1 text-slate-400 hover:text-rose-700 cursor-pointer"
+                              title="Remover documento"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  {clientDocs.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="p-8 text-center text-slate-400 text-xs">
+                        Nenhum documento submetido neste período. Use o formulário acima para enviar faturas, recibos ou extratos.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 0C. COBRANÇA AUTOMÁTICA DE AVENÇAS M-PESA */}
+      {activeSubTab === 'avencas' && (
+        <div className="space-y-5">
+          <form onSubmit={handleSalvarAvenca} className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-200">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-950">
+                  Configuração de Avença Mensal &amp; Cobrança M-Pesa ({company.nome})
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Defina o honorário mensal da consultoria, o técnico/revisor OCAM atribuído e o telemóvel para cobrança automática C2B.
+                </p>
+              </div>
+              <span className={`text-xs font-semibold ${avencaConfig.ultimoMesPago === effectivePeriod ? 'text-emerald-700' : 'text-amber-700'}`}>
+                {avencaConfig.ultimoMesPago === effectivePeriod
+                  ? `Avença de ${effectivePeriod} Paga`
+                  : `Pendente em ${effectivePeriod}`}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">Pacote de Contabilidade</label>
+                <input
+                  type="text"
+                  value={avencaConfig.pacoteNome}
+                  onChange={e => setAvencaConfig(prev => ({ ...prev, pacoteNome: e.target.value }))}
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">Valor Mensal (MZN)</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  value={avencaConfig.valorMensalMzn}
+                  onChange={e => setAvencaConfig(prev => ({ ...prev, valorMensalMzn: Number(e.target.value) || 0 }))}
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white font-mono text-right"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">Telemóvel M-Pesa / e-Mola do Cliente</label>
+                <input
+                  type="text"
+                  placeholder="Ex: 84XXXXXXX"
+                  value={avencaConfig.msisdnCobranca}
+                  onChange={e => setAvencaConfig(prev => ({ ...prev, msisdnCobranca: e.target.value }))}
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">Método Preferido</label>
+                <select
+                  value={avencaConfig.metodoPreferido}
+                  onChange={e => setAvencaConfig(prev => ({ ...prev, metodoPreferido: e.target.value as any }))}
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+                >
+                  <option value="MPESA_C2B">M-Pesa / Carteira Móvel (C2B Push)</option>
+                  <option value="DEBITO_DIRETO">Débito Direto Recorrente</option>
+                  <option value="TRANSFERENCIA">Transferência Bancária / NIB</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">Dia de Vencimento Mensal</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={28}
+                  value={avencaConfig.diaVencimento}
+                  onChange={e => setAvencaConfig(prev => ({ ...prev, diaVencimento: Number(e.target.value) || 5 }))}
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">Técnico Responsável</label>
+                <input
+                  type="text"
+                  value={avencaConfig.tecnicoResponsavel}
+                  onChange={e => setAvencaConfig(prev => ({ ...prev, tecnicoResponsavel: e.target.value }))}
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">Contabilista / Revisor OCAM</label>
+                <input
+                  type="text"
+                  value={avencaConfig.revisorOcam}
+                  onChange={e => setAvencaConfig(prev => ({ ...prev, revisorOcam: e.target.value }))}
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+                />
+              </div>
+              <div className="flex items-end gap-2">
+                <button
+                  type="submit"
+                  disabled={savingAvenca}
+                  className="flex-1 px-3 py-2 bg-slate-900 hover:bg-slate-950 text-white rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  {savingAvenca ? 'A guardar...' : 'Guardar Config'}
+                </button>
+                <button
+                  type="button"
+                  disabled={chargingCurrentAvenca}
+                  onClick={() => handleCobrarAvenca(undefined, avencaConfig.msisdnCobranca, avencaConfig.valorMensalMzn)}
+                  className="flex-1 px-3 py-2 bg-blue-900 hover:bg-blue-950 disabled:bg-slate-300 text-white rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Send size={13} />
+                  <span>{chargingCurrentAvenca ? 'A cobrar...' : 'Cobrar M-Pesa'}</span>
+                </button>
+              </div>
+            </div>
+          </form>
+
+          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+            <div className="pb-3 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-950">Histórico de Cobranças de Avenças</h3>
+                <p className="text-xs text-slate-500">Registo cronológico de cobranças enviadas via M-Pesa, e-Mola ou mKesh.</p>
+              </div>
+              <span className="text-xs font-mono text-slate-500">{avencaConfig.historicoCobrancas.length} registos</span>
+            </div>
+
+            <div className="overflow-x-auto border border-slate-200 rounded-lg">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                    <th className="p-3">Período</th>
+                    <th className="p-3">Data</th>
+                    <th className="p-3">Operadora / Telemóvel</th>
+                    <th className="p-3">Referência</th>
+                    <th className="p-3 text-right">Valor</th>
+                    <th className="p-3">Estado</th>
+                    <th className="p-3">Retorno Operadora</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {avencaConfig.historicoCobrancas.map(h => (
+                    <tr key={h.id} className="hover:bg-slate-50/70">
+                      <td className="p-3 font-medium text-slate-900 whitespace-nowrap">{h.periodo}</td>
+                      <td className="p-3 font-mono text-slate-600 whitespace-nowrap">{h.data}</td>
+                      <td className="p-3 font-mono text-slate-700 whitespace-nowrap">{h.metodo} · {h.msisdn}</td>
+                      <td className="p-3 font-mono text-slate-600 whitespace-nowrap">{h.referenciaTx}</td>
+                      <td className="p-3 text-right font-mono tabular-nums font-semibold text-slate-950 whitespace-nowrap">
+                        {fmtMzn(h.valorMzn)}
+                      </td>
+                      <td className="p-3 whitespace-nowrap">
+                        <span className={`font-semibold ${h.status === 'PAGO' ? 'text-emerald-700' : h.status === 'FALHOU' ? 'text-rose-700' : 'text-amber-700'}`}>
+                          {h.status}
+                        </span>
+                      </td>
+                      <td className="p-3 text-slate-600">{h.mensagem}</td>
+                    </tr>
+                  ))}
+                  {avencaConfig.historicoCobrancas.length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="p-8 text-center text-slate-400 text-xs">
+                        Nenhuma cobrança de avença efetuada ainda para este cliente. Configure o valor e clique em Cobrar M-Pesa.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* 1. DIÁRIO GERAL & LANÇAMENTOS MANUAIS */}
       {activeSubTab === 'diario' && (
@@ -1923,18 +3070,114 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
               <h3 className="text-sm font-semibold text-slate-950">
                 Importar / Registar Movimento do Extrato Bancário
               </h3>
-              <select
-                value={reconContaBanco}
-                onChange={e => setReconContaBanco(e.target.value)}
-                className="px-3 py-1.5 text-xs border border-slate-200 rounded-lg bg-slate-50 font-medium"
-              >
-                {CONTAS_BANCARIAS_OPCOES.map(opt => (
-                  <option key={opt} value={opt}>
-                    {opt}
-                  </option>
-                ))}
-              </select>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowCsvImport(prev => !prev)}
+                  className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Upload size={13} />
+                  <span>{showCsvImport ? 'Fechar Importador CSV' : 'Importar Extrato CSV (Lote)'}</span>
+                </button>
+                <select
+                  value={reconContaBanco}
+                  onChange={e => setReconContaBanco(e.target.value)}
+                  className="px-3 py-1.5 text-xs border border-slate-200 rounded-lg bg-slate-50 font-medium"
+                >
+                  {CONTAS_BANCARIAS_OPCOES.map(opt => (
+                    <option key={opt} value={opt}>
+                      {opt}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
+
+            {showCsvImport && (
+              <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-semibold text-slate-900">
+                      Importação em Lote de Extratos Bancários &amp; Carteiras Móveis (BIM, BCI, Standard Bank, M-Pesa)
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      Carregue um ficheiro .CSV/.TXT ou cole linhas no formato Data;Referência;Descrição;Tipo (Credito/Debito);Valor.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        exportCsvFile('modelo_extrato_bancario.csv', [
+                          'Data;Referencia;Descricao;Tipo;Valor'
+                        ])
+                      }
+                      className="px-2.5 py-1.5 bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 rounded-md text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      <Download size={12} />
+                      <span>Modelo CSV</span>
+                    </button>
+                    <label className="px-3 py-1.5 bg-blue-900 hover:bg-blue-950 text-white rounded-md text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap">
+                      <Upload size={12} />
+                      <span>Carregar Ficheiro CSV</span>
+                      <input type="file" accept=".csv,.txt" onChange={handleImportCsvFile} className="hidden" />
+                    </label>
+                  </div>
+                </div>
+
+                <textarea
+                  rows={4}
+                  value={csvRawText}
+                  onChange={e => setCsvRawText(e.target.value)}
+                  placeholder={'Data;Referencia;Descricao;Tipo;Valor\n2026-03-10;TRF-102;Recebimento Cliente Alfa;Credito;25000.00\n2026-03-11;COM-04;Comissao Bancaria;Debito;350.00'}
+                  className="w-full p-2.5 text-xs font-mono border border-slate-200 rounded-lg bg-white"
+                />
+
+                {parsedCsvPreview.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-slate-800">
+                        Pré-visualização: {parsedCsvPreview.length} movimentos válidos para {reconContaBanco}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={importingCsv}
+                        onClick={handleConfirmCsvImport}
+                        className="px-3.5 py-1.5 bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 text-white rounded-md text-xs font-semibold cursor-pointer whitespace-nowrap"
+                      >
+                        {importingCsv ? 'A importar...' : `Importar ${parsedCsvPreview.length} Movimentos`}
+                      </button>
+                    </div>
+                    <div className="max-h-40 overflow-y-auto border border-slate-200 rounded bg-white">
+                      <table className="w-full text-left text-[11px]">
+                        <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                          <tr>
+                            <th className="p-2">Data</th>
+                            <th className="p-2">Ref.</th>
+                            <th className="p-2">Descrição</th>
+                            <th className="p-2">Tipo</th>
+                            <th className="p-2 text-right">Valor</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {parsedCsvPreview.slice(0, 15).map((r, i) => (
+                            <tr key={i}>
+                              <td className="p-2 font-mono">{r.data}</td>
+                              <td className="p-2 font-mono">{r.referencia_bancaria}</td>
+                              <td className="p-2 truncate max-w-[240px]">{r.descricao_extrato}</td>
+                              <td className={`p-2 font-semibold ${r.tipo === 'Credito' ? 'text-emerald-700' : 'text-rose-700'}`}>
+                                {r.tipo}
+                              </td>
+                              <td className="p-2 text-right font-mono tabular-nums">{fmtMzn(r.valor)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
               <div>

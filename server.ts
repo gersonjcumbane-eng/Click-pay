@@ -1279,6 +1279,8 @@ export async function createApp(options?: { skipStatic?: boolean }) {
   const periodosFechadosByCompany: Record<string, any[]> = { cli_founders: [] };
   const orcamentosByCompany: Record<string, any[]> = { cli_founders: [] };
   const mpesaAccountByCompany: Record<string, { phone: string; holderName: string; operator: 'MPESA' | 'EMOLA' | 'MKESH'; updatedAt: string }> = {};
+  const clientDocumentsByCompany: Record<string, any[]> = { cli_founders: [] };
+  const retainerBillingByCompany: Record<string, any> = {};
 
   let carteiraEmpresaFintech = {
     empresa_id: "cli_founders",
@@ -1436,6 +1438,24 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     if (!Array.isArray(obrigacoesFiscaisByCompany[companyId])) obrigacoesFiscaisByCompany[companyId] = [];
     if (!Array.isArray(periodosFechadosByCompany[companyId])) periodosFechadosByCompany[companyId] = [];
     if (!Array.isArray(orcamentosByCompany[companyId])) orcamentosByCompany[companyId] = [];
+    if (!Array.isArray(clientDocumentsByCompany[companyId])) clientDocumentsByCompany[companyId] = [];
+    if (!retainerBillingByCompany[companyId] || typeof retainerBillingByCompany[companyId] !== 'object') {
+      const comp = baseDadosClientes.find(c => c.id === companyId);
+      retainerBillingByCompany[companyId] = {
+        companyId,
+        pacoteNome: comp?.subscription_plan ? `Avença ${comp.subscription_plan}` : 'Avença Contabilidade PME',
+        valorMensalMzn: Number(comp?.fee_base || 0),
+        diaVencimento: 5,
+        msisdnCobranca: String(comp?.telefone || ''),
+        metodoPreferido: 'MPESA_C2B',
+        tecnicoResponsavel: 'Equipa Contabilidade',
+        revisorOcam: 'Contabilista Certificado OCAM',
+        ativo: true,
+        ultimoMesPago: '',
+        atualizadoEm: new Date().toISOString(),
+        historicoCobrancas: []
+      };
+    }
   }
 
   function loadFinancialAndCrmForCompany(companyId: string) {
@@ -1700,6 +1720,8 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         delete obrigacoesFiscaisByCompany[c.id];
         delete periodosFechadosByCompany[c.id];
         delete orcamentosByCompany[c.id];
+        delete clientDocumentsByCompany[c.id];
+        delete retainerBillingByCompany[c.id];
       } else if (isSeedPackageClient && cEmail && matchedEmails.has(cEmail) && targetUserId && !targetClientId) {
         c.password = '';
       }
@@ -1932,7 +1954,9 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         obrigacoesFiscaisByCompany,
         periodosFechadosByCompany,
         orcamentosByCompany,
-        mpesaAccountByCompany
+        mpesaAccountByCompany,
+        clientDocumentsByCompany,
+        retainerBillingByCompany
       };
       fs.writeFileSync(RUNTIME_STATE_PATH, JSON.stringify(state), { encoding: 'utf8', mode: 0o600 });
     } catch (err) {
@@ -2129,6 +2153,12 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       }
       if (parsed.orcamentosByCompany && typeof parsed.orcamentosByCompany === 'object') {
         Object.assign(orcamentosByCompany, parsed.orcamentosByCompany);
+      }
+      if (parsed.clientDocumentsByCompany && typeof parsed.clientDocumentsByCompany === 'object') {
+        Object.assign(clientDocumentsByCompany, parsed.clientDocumentsByCompany);
+      }
+      if (parsed.retainerBillingByCompany && typeof parsed.retainerBillingByCompany === 'object') {
+        Object.assign(retainerBillingByCompany, parsed.retainerBillingByCompany);
       }
 
       // Enforce deleted seed employees stay removed on cli_founders
@@ -12075,6 +12105,391 @@ Host: https://clickpay.co.mz
       res.json({ sucesso: true });
     } catch {
       res.status(500).json({ error: 'Erro ao eliminar centro de custo.' });
+    }
+  });
+
+  // 8. Reconciliação Bancária & Carteiras Móveis — Importação em Lote CSV
+  app.post('/api/contabilidade/reconciliacao/import-csv', (req: Request, res: Response) => {
+    try {
+      const contaBancaria = String(req.body?.conta_bancaria || 'Millennium BIM (Conta Corrente)').trim().slice(0, 120);
+      const periodoPadrao = String(req.body?.periodo || getCurrentPeriod()).trim();
+      const rows = Array.isArray(req.body?.movimentos) ? req.body.movimentos : [];
+
+      if (rows.length === 0) {
+        return res.status(400).json({ error: 'Nenhum movimento válido enviado para importação.' });
+      }
+      if (rows.length > 500) {
+        return res.status(400).json({ error: 'Limite máximo de 500 linhas por importação CSV.' });
+      }
+
+      const importados = withTenantFinancialContext(req, true, () => {
+        const added: any[] = [];
+        for (const r of rows) {
+          const desc = String(r?.descricao_extrato || '').trim().slice(0, 220);
+          const val = Math.round(Number(r?.valor || 0) * 100) / 100;
+          if (!desc || !Number.isFinite(val) || val <= 0) continue;
+          const tipo = r?.tipo === 'Credito' ? 'Credito' : 'Debito';
+          const dataStr = String(r?.data || new Date().toISOString().slice(0, 10)).slice(0, 20);
+          const refStr = String(r?.referencia_bancaria || `CSV-${Date.now().toString().slice(-5)}-${added.length + 1}`).trim().slice(0, 60);
+          const item = addMovimentoExtratoBancario({
+            data: dataStr,
+            periodo: String(r?.periodo || periodoPadrao),
+            conta_bancaria: contaBancaria,
+            referencia_bancaria: refStr,
+            descricao_extrato: desc,
+            tipo,
+            valor: val
+          });
+          added.push(item);
+        }
+        return added;
+      });
+
+      return res.json({
+        sucesso: true,
+        totalImportados: importados.length,
+        movimentos: importados
+      });
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || 'Erro ao importar movimentos do extrato CSV.' });
+    }
+  });
+
+  // 9. Consultoria de Contabilidade — Cockpit Multi-Cliente, Portal de Documentos & Avenças M-Pesa
+  function isConsultantOrFounder(req: Request, ctx: ReturnType<typeof resolveTenantContext>): boolean {
+    const sess = ctx.session || ((req as any).authSession as AuthSessionPayload | undefined);
+    if (!sess) return false;
+    return sess.role === 'SUPER_ADMIN_PAYROLL' || isFounderEmail(sess.email);
+  }
+
+  function isSafeDocumentDataUrl(url: string): boolean {
+    if (!url) return true;
+    const lower = url.slice(0, 120).toLowerCase();
+    return (
+      lower.startsWith('data:application/pdf;base64,') ||
+      lower.startsWith('data:image/png;base64,') ||
+      lower.startsWith('data:image/jpeg;base64,') ||
+      lower.startsWith('data:image/jpg;base64,') ||
+      lower.startsWith('data:image/webp;base64,') ||
+      lower.startsWith('data:text/csv;base64,') ||
+      lower.startsWith('data:text/plain;base64,') ||
+      lower.startsWith('data:application/vnd.ms-excel;base64,') ||
+      lower.startsWith('data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,')
+    );
+  }
+
+  app.get('/api/consultoria/cockpit', (req: Request, res: Response) => {
+    try {
+      const ctx = resolveTenantContext(req);
+      snapshotFinancialAndCrmForCompany(founderActiveCompanyId);
+      const periodo = String(req.query.periodo || getCurrentPeriod()).trim();
+      const canSeeAllClients = isConsultantOrFounder(req, ctx);
+
+      const targetCompanies = canSeeAllClients
+        ? baseDadosClientes
+        : baseDadosClientes.filter(c => c.id === ctx.companyId);
+
+      const clientes = targetCompanies.map(c => {
+        ensureTenantContainers(c.id);
+        const docs = clientDocumentsByCompany[c.id] || [];
+        const extratos = extratosBancariosByCompany[c.id] || [];
+        const lancs = lancamentosByCompany[c.id] || [];
+        const fechos = periodosFechadosByCompany[c.id] || [];
+        const obgs = (obrigacoesFiscaisByCompany[c.id] || []).filter((o: any) => !periodo || periodo === 'todos' || o.periodo === periodo);
+        const avenca = retainerBillingByCompany[c.id];
+
+        const fechoAtual = fechos.find((f: any) => f.periodo === periodo);
+        const docsNoPeriodo = !periodo || periodo === 'todos' ? docs : docs.filter((d: any) => d.periodo === periodo);
+        const docsPendentes = docsNoPeriodo.filter((d: any) => d.status === 'PENDENTE' || d.status === 'EM_REVISAO').length;
+        const extratosPendentes = extratos.filter((e: any) => e.estado_reconciliacao === 'Pendente').length;
+        const obrigacoesTotal = obgs.length > 0 ? obgs.length : 3;
+        const obrigacoesConcluidas = obgs.filter((o: any) => o.estado === 'Submetida' || o.estado === 'Paga').length;
+        const avencaPagaNoPeriodo = Boolean(avenca?.ultimoMesPago && periodo && periodo !== 'todos' && avenca.ultimoMesPago === periodo);
+
+        return {
+          companyId: c.id,
+          nome: c.nome,
+          nuit: c.nuit || '',
+          plano: c.subscription_plan || 'Bronze',
+          regimeFiscal: c.regime_fiscal_pme || c.regime_iva || 'Geral (16%)',
+          employeesCount: Array.isArray(c.employees) ? c.employees.length : 0,
+          periodoFechado: Boolean(fechoAtual?.fechado),
+          lancamentosCount: lancs.length,
+          extratosPendentes,
+          docsPendentes,
+          docsTotal: docsNoPeriodo.length,
+          obrigacoesConcluidas,
+          obrigacoesTotal,
+          avenca: {
+            pacoteNome: avenca?.pacoteNome || 'Avença Contabilidade PME',
+            valorMensalMzn: Number(avenca?.valorMensalMzn || 0),
+            msisdnCobranca: avenca?.msisdnCobranca || c.telefone || '',
+            metodoPreferido: avenca?.metodoPreferido || 'MPESA_C2B',
+            tecnicoResponsavel: avenca?.tecnicoResponsavel || 'Equipa Contabilidade',
+            revisorOcam: avenca?.revisorOcam || 'Contabilista Certificado OCAM',
+            ultimoMesPago: avenca?.ultimoMesPago || '',
+            pagoNoPeriodo: avencaPagaNoPeriodo
+          }
+        };
+      });
+
+      return res.json({
+        periodo,
+        canSeeAllClients,
+        activeCompanyId: ctx.companyId,
+        clientes
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Erro ao carregar Cockpit de Consultoria.' });
+    }
+  });
+
+  app.get('/api/consultoria/documentos', (req: Request, res: Response) => {
+    try {
+      const ctx = resolveTenantContext(req);
+      ensureTenantContainers(ctx.companyId);
+      const periodo = String(req.query.periodo || '').trim();
+      const docs = clientDocumentsByCompany[ctx.companyId] || [];
+      const filtered = !periodo || periodo === 'todos' ? docs : docs.filter((d: any) => d.periodo === periodo);
+      return res.json(filtered);
+    } catch {
+      return res.status(500).json({ error: 'Erro ao listar documentos contabilísticos do cliente.' });
+    }
+  });
+
+  app.post('/api/consultoria/documentos', (req: Request, res: Response) => {
+    try {
+      const ctx = resolveTenantContext(req);
+      ensureTenantContainers(ctx.companyId);
+      const {
+        periodo,
+        titulo,
+        categoria,
+        valorMzn,
+        fornecedor,
+        fileName,
+        mimeType,
+        fileSizeBytes,
+        fileDataUrl,
+        notasContabilista
+      } = req.body || {};
+
+      const cleanTitle = String(titulo || '').trim().slice(0, 140);
+      if (!cleanTitle) {
+        return res.status(400).json({ error: 'Indique o título ou descrição do documento contabilístico.' });
+      }
+      const cleanDataUrl = typeof fileDataUrl === 'string' ? fileDataUrl.trim() : '';
+      if (cleanDataUrl.length > 3_200_000) {
+        return res.status(400).json({ error: 'O ficheiro excede o limite máximo permitido (~2.2 MB). Comprima o PDF ou imagem.' });
+      }
+      if (!isSafeDocumentDataUrl(cleanDataUrl)) {
+        return res.status(400).json({ error: 'Formato de ficheiro não suportado. Use PDF, PNG, JPG, CSV ou XLSX.' });
+      }
+
+      const validCats = ['Fatura_Compra', 'Recibo_Despesa', 'Extrato_Bancario', 'Guia_AT_INSS', 'Contrato', 'Outro'];
+      const cleanCat = validCats.includes(String(categoria)) ? String(categoria) : 'Fatura_Compra';
+      const nowIso = new Date().toISOString();
+
+      const novo = {
+        id: `doc_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+        companyId: ctx.companyId,
+        periodo: String(periodo || getCurrentPeriod()).trim(),
+        titulo: cleanTitle,
+        categoria: cleanCat,
+        valorMzn: Math.round((Number(valorMzn) || 0) * 100) / 100,
+        fornecedor: String(fornecedor || '').trim().slice(0, 120),
+        fileName: String(fileName || 'documento.pdf').trim().slice(0, 140),
+        mimeType: String(mimeType || 'application/pdf').trim().slice(0, 100),
+        fileSizeBytes: Math.max(0, Number(fileSizeBytes) || 0),
+        fileDataUrl: cleanDataUrl,
+        status: 'PENDENTE',
+        notasContabilista: String(notasContabilista || '').trim().slice(0, 400),
+        enviadoPor: ctx.session?.email || ctx.company.email || 'Cliente',
+        criadoEm: nowIso,
+        atualizadoEm: nowIso
+      };
+
+      clientDocumentsByCompany[ctx.companyId].unshift(novo);
+      saveRuntimeState();
+      return res.json(novo);
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || 'Erro ao enviar documento para a contabilidade.' });
+    }
+  });
+
+  app.patch('/api/consultoria/documentos/:id', (req: Request, res: Response) => {
+    try {
+      const ctx = resolveTenantContext(req);
+      ensureTenantContainers(ctx.companyId);
+      const list = clientDocumentsByCompany[ctx.companyId] || [];
+      const doc = list.find((d: any) => d.id === req.params.id);
+      if (!doc) {
+        return res.status(404).json({ error: 'Documento não encontrado.' });
+      }
+      const validStatuses = ['PENDENTE', 'EM_REVISAO', 'CONTABILIZADO', 'REJEITADO'];
+      if (req.body?.status && validStatuses.includes(String(req.body.status))) {
+        doc.status = String(req.body.status);
+      }
+      if (typeof req.body?.notasContabilista === 'string') {
+        doc.notasContabilista = req.body.notasContabilista.trim().slice(0, 400);
+      }
+      if (typeof req.body?.lancamentoId === 'string') {
+        doc.lancamentoId = req.body.lancamentoId.trim().slice(0, 80);
+      }
+      doc.atualizadoEm = new Date().toISOString();
+      saveRuntimeState();
+      return res.json(doc);
+    } catch {
+      return res.status(500).json({ error: 'Erro ao atualizar estado do documento.' });
+    }
+  });
+
+  app.delete('/api/consultoria/documentos/:id', (req: Request, res: Response) => {
+    try {
+      const ctx = resolveTenantContext(req);
+      ensureTenantContainers(ctx.companyId);
+      const list = clientDocumentsByCompany[ctx.companyId] || [];
+      const idx = list.findIndex((d: any) => d.id === req.params.id);
+      if (idx === -1) {
+        return res.status(404).json({ error: 'Documento não encontrado.' });
+      }
+      list.splice(idx, 1);
+      saveRuntimeState();
+      return res.json({ sucesso: true });
+    } catch {
+      return res.status(500).json({ error: 'Erro ao remover documento.' });
+    }
+  });
+
+  app.get('/api/consultoria/avenca', (req: Request, res: Response) => {
+    try {
+      const ctx = resolveTenantContext(req);
+      const canSeeAll = isConsultantOrFounder(req, ctx);
+      const requestedId = String(req.query.companyId || '').trim();
+      const targetId =
+        canSeeAll && requestedId && baseDadosClientes.some(c => c.id === requestedId)
+          ? requestedId
+          : ctx.companyId;
+      ensureTenantContainers(targetId);
+      return res.json(retainerBillingByCompany[targetId]);
+    } catch {
+      return res.status(500).json({ error: 'Erro ao obter configuração de avença.' });
+    }
+  });
+
+  app.post('/api/consultoria/avenca', (req: Request, res: Response) => {
+    try {
+      const ctx = resolveTenantContext(req);
+      const canSeeAll = isConsultantOrFounder(req, ctx);
+      const requestedId = String(req.body?.targetCompanyId || '').trim();
+      const targetId =
+        canSeeAll && requestedId && baseDadosClientes.some(c => c.id === requestedId)
+          ? requestedId
+          : ctx.companyId;
+      ensureTenantContainers(targetId);
+      const current = retainerBillingByCompany[targetId];
+      const {
+        pacoteNome,
+        valorMensalMzn,
+        diaVencimento,
+        msisdnCobranca,
+        metodoPreferido,
+        tecnicoResponsavel,
+        revisorOcam,
+        ativo
+      } = req.body || {};
+
+      const cleanValor = Math.max(0, Math.round((Number(valorMensalMzn) || 0) * 100) / 100);
+      const cleanDia = Math.min(28, Math.max(1, Math.round(Number(diaVencimento) || 5)));
+      const cleanMetodo = ['MPESA_C2B', 'DEBITO_DIRETO', 'TRANSFERENCIA'].includes(String(metodoPreferido))
+        ? String(metodoPreferido)
+        : current.metodoPreferido;
+
+      retainerBillingByCompany[targetId] = {
+        ...current,
+        pacoteNome: String(pacoteNome || current.pacoteNome || 'Avença Contabilidade PME').trim().slice(0, 100),
+        valorMensalMzn: cleanValor,
+        diaVencimento: cleanDia,
+        msisdnCobranca: String(msisdnCobranca ?? current.msisdnCobranca ?? '').trim().slice(0, 20),
+        metodoPreferido: cleanMetodo,
+        tecnicoResponsavel: String(tecnicoResponsavel ?? current.tecnicoResponsavel ?? 'Equipa Contabilidade').trim().slice(0, 80),
+        revisorOcam: String(revisorOcam ?? current.revisorOcam ?? 'Contabilista Certificado OCAM').trim().slice(0, 80),
+        ativo: ativo !== undefined ? Boolean(ativo) : current.ativo,
+        atualizadoEm: new Date().toISOString()
+      };
+
+      saveRuntimeState();
+      return res.json(retainerBillingByCompany[targetId]);
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || 'Erro ao guardar configuração da avença.' });
+    }
+  });
+
+  app.post('/api/consultoria/avenca/cobrar', async (req: Request, res: Response) => {
+    try {
+      if (PAYMENTS_MODULE_LOCKED) {
+        return sendPaymentsBlocked(res, 'Cobrança automática de avenças M-Pesa está bloqueada.');
+      }
+      const ctx = resolveTenantContext(req);
+      const canSeeAll = isConsultantOrFounder(req, ctx);
+      const requestedId = String(req.body?.targetCompanyId || '').trim();
+      const targetId =
+        canSeeAll && requestedId && baseDadosClientes.some(c => c.id === requestedId)
+          ? requestedId
+          : ctx.companyId;
+      ensureTenantContainers(targetId);
+
+      const config = retainerBillingByCompany[targetId];
+      const comp = baseDadosClientes.find(c => c.id === targetId);
+      const periodo = String(req.body?.periodo || getCurrentPeriod()).trim();
+      const valor = Math.round((Number(req.body?.valorMzn ?? config.valorMensalMzn) || 0) * 100) / 100;
+      const rawPhone = String(req.body?.msisdn || config.msisdnCobranca || comp?.telefone || '').trim();
+      const normalized = normalizeMozMsisdn(rawPhone);
+
+      if (!Number.isFinite(valor) || valor <= 0) {
+        return res.status(400).json({ error: 'Defina um valor mensal positivo (em MT) para a avença antes de cobrar.' });
+      }
+      if (!/^2588[2-7][0-9]{7}$/.test(normalized)) {
+        return res.status(400).json({ error: 'Número móvel do cliente inválido. Use formato moçambicano (84/85/86/87XXXXXXX).' });
+      }
+
+      const operator = detectOperatorFromMsisdn(normalized);
+      const tx = await collectC2BPayment({
+        phone: normalized,
+        amount: valor,
+        description: `Avença Contabilística ${periodo} - ${comp?.nome || 'Cliente'}`,
+        operatorOverride: operator
+      });
+
+      const paidOk = tx.status === 'LIQUIDADO' || tx.status === 'CONFIRMADO_OPERADORA' || tx.status === 'SIMULADO_SUCESSO';
+      const entryStatus = paidOk ? 'PAGO' : tx.status === 'FALHOU' ? 'FALHOU' : 'PENDENTE';
+      const histItem = {
+        id: `avc_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+        periodo,
+        data: new Date().toISOString().slice(0, 10),
+        valorMzn: valor,
+        msisdn: normalized,
+        metodo: operator,
+        status: entryStatus,
+        referenciaTx: tx.thirdPartyReference || tx.operatorTransactionId || tx.reference || tx.id,
+        mensagem: tx.responseMessage || (paidOk ? 'Avença cobrada via Carteira Móvel' : 'Aguardando confirmação no telemóvel do cliente')
+      };
+
+      config.historicoCobrancas = [histItem, ...(Array.isArray(config.historicoCobrancas) ? config.historicoCobrancas : [])].slice(0, 50);
+      if (paidOk) {
+        config.ultimoMesPago = periodo;
+      }
+      config.atualizadoEm = new Date().toISOString();
+      saveRuntimeState();
+
+      return res.status(tx.status === 'FALHOU' ? 402 : 200).json({
+        sucesso: tx.status !== 'FALHOU',
+        cobranca: histItem,
+        avenca: config,
+        transaction: tx
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Erro ao iniciar cobrança de avença M-Pesa.' });
     }
   });
 

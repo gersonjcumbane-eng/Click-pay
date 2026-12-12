@@ -573,7 +573,7 @@ export const LeftModuleNav: React.FC<LeftModuleNavProps> = ({
           <button
             type="button"
             onClick={() => {
-              onSelectTab('accounting', 'diario');
+              onSelectTab('accounting', 'cockpit');
               onCloseMobile();
             }}
             className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer ${
@@ -603,6 +603,9 @@ export const LeftModuleNav: React.FC<LeftModuleNavProps> = ({
           {isAccountingActive && (
             <div className="ml-3.5 pl-2.5 border-l border-slate-200 flex flex-col gap-0.5 py-1">
               {[
+                { id: 'cockpit', label: 'Cockpit Clientes' },
+                { id: 'documentos', label: 'Documentos Cliente' },
+                { id: 'avencas', label: 'Avenças M-Pesa' },
                 { id: 'diario', label: 'Diário Geral' },
                 { id: 'razao', label: 'Razão & Extratos' },
                 { id: 'imobilizado', label: 'Imobilizado & Amortizações' },
