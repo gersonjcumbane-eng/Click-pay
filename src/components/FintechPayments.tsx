@@ -83,13 +83,35 @@ export default function FintechPayments({
   // Mobile Money Gateways State (M-Pesa, e-Mola, mKesh)
   const [gateways, setGateways] = useState<any[]>([]);
   const [mobileTransactions, setMobileTransactions] = useState<any[]>([]);
+  const [directDebitMandates, setDirectDebitMandates] = useState<any[]>([]);
   const [loadingGateways, setLoadingGateways] = useState(false);
   const [copiedWebhook, setCopiedWebhook] = useState<string | null>(null);
+  const [terminalMode, setTerminalMode] = useState<'C2B' | 'B2C' | 'B2B' | 'DD'>('C2B');
   const [c2bPhone, setC2bPhone] = useState('');
+  const [b2bReceiverCode, setB2bReceiverCode] = useState('');
   const [c2bAmount, setC2bAmount] = useState('');
+  const [c2bRef, setC2bRef] = useState('');
+  const [b2cBeneficiary, setB2cBeneficiary] = useState('');
   const [c2bDesc, setC2bDesc] = useState('Subscrição ClickPay ERP');
+  const [ddFrequency, setDdFrequency] = useState<string>('04');
+  const [ddFirstPaymentDate, setDdFirstPaymentDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [ddStartRange, setDdStartRange] = useState<string>('01');
+  const [ddEndRange, setDdEndRange] = useState<string>('28');
+  const [ddExpiryDate, setDdExpiryDate] = useState<string>('');
+  const [ddAgreedTC, setDdAgreedTC] = useState<boolean>(false);
   const [c2bLoading, setC2bLoading] = useState(false);
   const [c2bResult, setC2bResult] = useState<any | null>(null);
+  const [checkingTxId, setCheckingTxId] = useState<string | null>(null);
+  const [reversingTxId, setReversingTxId] = useState<string | null>(null);
+  const [manualQueryRef, setManualQueryRef] = useState('');
+  const [manualQueryLoading, setManualQueryLoading] = useState(false);
+  const [manualQueryResult, setManualQueryResult] = useState<any | null>(null);
+  const [linkedMobileAccount, setLinkedMobileAccount] = useState<any | null>(null);
+  const [linkedPhoneInput, setLinkedPhoneInput] = useState('');
+  const [linkedHolderInput, setLinkedHolderInput] = useState('');
+  const [linkedSaving, setLinkedSaving] = useState(false);
+  const [linkedActionAmount, setLinkedActionAmount] = useState('');
+  const [linkedActionLoading, setLinkedActionLoading] = useState<'PAY_IN' | 'RECEIVE_OUT' | null>(null);
   
   // Auto-Pilot states
   const [isAutoPilotActive, setIsAutoPilotActive] = useState(true);
@@ -234,6 +256,12 @@ export default function FintechPayments({
         const data = await res.json();
         setGateways(data.gateways || []);
         setMobileTransactions(data.transactions || []);
+        setDirectDebitMandates(data.mandates || []);
+        setLinkedMobileAccount(data.linkedMobileAccount || null);
+        if (data.linkedMobileAccount) {
+          setLinkedPhoneInput((prev) => prev || data.linkedMobileAccount.phone || '');
+          setLinkedHolderInput((prev) => prev || data.linkedMobileAccount.holderName || '');
+        }
       }
     } catch (e) {
       console.error('Erro ao consultar gateways móveis:', e);
@@ -249,36 +277,261 @@ export default function FintechPayments({
     setTimeout(() => setCopiedWebhook(null), 2500);
   };
 
-  const handleCollectC2B = async (e: React.FormEvent) => {
+  const handleSaveLinkedMobile = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!c2bPhone.trim() || !c2bAmount || Number(c2bAmount) <= 0) {
-      showError('Informe o telemóvel moçambicano e o valor em MT.');
+    if (!linkedPhoneInput.trim()) {
+      showError('Informe o seu número M-Pesa (+258 84/85XXXXXXX).');
       return;
     }
-    setC2bLoading(true);
-    setC2bResult(null);
+    setLinkedSaving(true);
     try {
-      const res = await fetch('/api/payments/c2b/collect', {
+      const res = await fetch('/api/payments/linked-account', {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
-          phone: c2bPhone.trim(),
-          amount: Number(c2bAmount),
-          description: c2bDesc.trim() || 'ClickPay ERP'
+          phone: linkedPhoneInput.trim(),
+          holderName: linkedHolderInput.trim() || company?.nome || 'Titular'
         })
+      });
+      const data = await res.json();
+      if (res.ok && data.sucesso) {
+        setLinkedMobileAccount(data.linkedMobileAccount);
+        setLinkedPhoneInput(data.linkedMobileAccount.phone);
+        setLinkedHolderInput(data.linkedMobileAccount.holderName);
+        showSuccess(`Número ${data.linkedMobileAccount.operator} guardado com sucesso!`);
+      } else {
+        showError(data.erro || 'Não foi possível guardar o número M-Pesa.');
+      }
+    } catch {
+      showError('Erro de ligação ao guardar o número M-Pesa.');
+    } finally {
+      setLinkedSaving(false);
+    }
+  };
+
+  const handleLinkedMobileAction = async (action: 'PAY_IN' | 'RECEIVE_OUT') => {
+    const val = Number(linkedActionAmount);
+    if (!Number.isFinite(val) || val <= 0) {
+      showError('Informe um valor positivo em MT.');
+      return;
+    }
+    setLinkedActionLoading(action);
+    try {
+      const res = await fetch('/api/payments/linked-account/action', {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ action, amount: val })
+      });
+      const data = await res.json();
+      setC2bResult(data);
+      if (typeof data.saldo_disponivel_mz === 'number') {
+        setSaldoDisponivel(data.saldo_disponivel_mz);
+      }
+      if (res.ok && data.sucesso) {
+        showSuccess(
+          action === 'PAY_IN'
+            ? data.transaction?.responseMessage || 'Pedido de pagamento enviado ao seu M-Pesa!'
+            : data.transaction?.responseMessage || 'Transferência enviada para o seu número M-Pesa!'
+        );
+        fetchGatewaysStatus();
+        fetchSaldo();
+      } else {
+        showError(data.transaction?.responseMessage || data.erro || 'Falha na operação direta M-Pesa.');
+      }
+    } catch {
+      showError('Erro de ligação ao servidor de pagamentos.');
+    } finally {
+      setLinkedActionLoading(null);
+    }
+  };
+
+  const handleCollectC2B = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const isDD = terminalMode === 'DD';
+    const isB2B = terminalMode === 'B2B';
+    const isB2C = terminalMode === 'B2C';
+
+    if (isDD) {
+      if (!c2bPhone.trim()) {
+        showError('Informe o telemóvel M-Pesa do cliente (+258 84/85).');
+        return;
+      }
+      if (!ddAgreedTC) {
+        showError('Confirme o consentimento dos Termos e Condições do cliente (input_AgreedTC = 1).');
+        return;
+      }
+    } else if (isB2B) {
+      if (!b2bReceiverCode.trim() || !c2bAmount || Number(c2bAmount) <= 0) {
+        showError('Informe o Shortcode da empresa destinatária e o valor em MT.');
+        return;
+      }
+    } else if (!c2bPhone.trim() || !c2bAmount || Number(c2bAmount) <= 0) {
+      showError('Informe o telemóvel moçambicano e o valor em MT.');
+      return;
+    }
+
+    setC2bLoading(true);
+    setC2bResult(null);
+    try {
+      const endpoint = isDD
+        ? '/api/payments/direct-debit/mandates'
+        : isB2B
+        ? '/api/payments/b2b/transfer'
+        : isB2C
+        ? '/api/payments/b2c/disburse'
+        : '/api/payments/c2b/collect';
+
+      const allowsDayRange = ['04', '05', '06', '07'].includes(ddFrequency);
+      const bodyPayload = isDD
+        ? {
+            phone: c2bPhone.trim(),
+            agreedTC: ddAgreedTC ? '1' : '0',
+            thirdPartyReference: c2bRef.trim() || undefined,
+            customerName: b2cBeneficiary.trim() || undefined,
+            frequency: ddFrequency || '',
+            firstPaymentDate: ddFrequency ? ddFirstPaymentDate || undefined : undefined,
+            startRangeOfDays: ddFrequency && allowsDayRange ? ddStartRange.trim() || undefined : undefined,
+            endRangeOfDays: ddFrequency && allowsDayRange ? ddEndRange.trim() || undefined : undefined,
+            expiryDate: ddExpiryDate || undefined
+          }
+        : isB2B
+        ? {
+            receiverShortcode: b2bReceiverCode.trim(),
+            amount: Number(c2bAmount),
+            beneficiaryName: b2cBeneficiary.trim() || undefined,
+            reference: c2bRef.trim() || undefined,
+            description: c2bDesc.trim() || 'Pagamento B2B ClickPay'
+          }
+        : isB2C
+        ? {
+            phone: c2bPhone.trim(),
+            amount: Number(c2bAmount),
+            beneficiaryName: b2cBeneficiary.trim() || undefined,
+            reference: c2bRef.trim() || undefined,
+            description: c2bDesc.trim() || 'Pagamento de salario'
+          }
+        : {
+            phone: c2bPhone.trim(),
+            amount: Number(c2bAmount),
+            reference: c2bRef.trim() || undefined,
+            description: c2bDesc.trim() || 'ClickPay ERP'
+          };
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(bodyPayload)
       });
       const data = await res.json();
       setC2bResult(data);
       if (data.sucesso) {
-        showSuccess(`Cobrança ${data.transaction?.operator || ''} processada!`);
+        const label = isDD
+          ? 'Mandato de Débito Direto'
+          : isB2B
+          ? 'Transferência B2B'
+          : isB2C
+          ? 'Desembolso B2C'
+          : 'Cobrança C2B';
+        showSuccess(`${label} ${data.transaction?.operator || data.mandate?.operator || ''} processado!`);
         fetchGatewaysStatus();
       } else {
-        showError(data.transaction?.responseMessage || data.erro || 'Falha na cobrança móvel.');
+        showError(
+          data.mandate?.responseMessage ||
+            data.transaction?.responseMessage ||
+            data.erro ||
+            `Falha na operação ${terminalMode}.`
+        );
       }
     } catch (err) {
       showError('Erro de ligação ao servidor de pagamentos.');
     } finally {
       setC2bLoading(false);
+    }
+  };
+
+  const handleCheckTxStatus = async (tx: any) => {
+    const queryRef = tx.conversationId || tx.thirdPartyReference || tx.operatorTransactionId || tx.id;
+    if (!queryRef) return;
+    setCheckingTxId(tx.id);
+    try {
+      const res = await fetch(`/api/payments/status/${encodeURIComponent(queryRef)}`, {
+        headers: getAuthHeaders()
+      });
+      const data = await res.json();
+      if (res.ok && data.sucesso) {
+        const updatedStatus = data.transaction?.status || 'VERIFICADO';
+        const opDesc = data.operatorResponse?.output_ResponseDesc || data.transaction?.responseMessage;
+        showSuccess(`Estado atualizado (${updatedStatus})${opDesc ? `: ${opDesc}` : ''}`);
+        fetchGatewaysStatus();
+      } else {
+        showError(data.erro || 'Não foi possível consultar o estado na operadora.');
+      }
+    } catch {
+      showError('Erro ao consultar o estado da transação.');
+    } finally {
+      setCheckingTxId(null);
+    }
+  };
+
+  const handleManualQueryStatus = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const ref = manualQueryRef.trim();
+    if (!ref) {
+      showError('Informe o TransactionID, ConversationID ou ThirdPartyConversationID.');
+      return;
+    }
+    setManualQueryLoading(true);
+    setManualQueryResult(null);
+    try {
+      const res = await fetch(`/api/payments/status/${encodeURIComponent(ref)}`, {
+        headers: getAuthHeaders()
+      });
+      const data = await res.json();
+      setManualQueryResult(data);
+      if (res.ok && data.sucesso) {
+        showSuccess('Estado da transação obtido com sucesso.');
+        fetchGatewaysStatus();
+      } else {
+        showError(data.operatorResponse?.output_ResponseDesc || data.erro || 'Transação não encontrada na operadora.');
+      }
+    } catch {
+      showError('Erro de ligação ao consultar estado da transação.');
+    } finally {
+      setManualQueryLoading(false);
+    }
+  };
+
+  const handleReverseTx = async (tx: any) => {
+    const confirmed = await confirmAction({
+      title: 'Confirmar Estorno (Inversão)',
+      message: `Deseja estornar ${Number(tx.amount || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT da transação ${tx.operatorTransactionId || tx.thirdPartyReference} (${tx.msisdn})?`,
+      confirmText: 'Estornar Agora',
+      cancelText: 'Cancelar',
+      variant: 'danger'
+    });
+    if (!confirmed) return;
+
+    const targetRef = tx.operatorTransactionId || tx.conversationId || tx.thirdPartyReference || tx.id;
+    setReversingTxId(tx.id);
+    try {
+      const res = await fetch('/api/payments/reverse', {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          ref: targetRef,
+          amount: Number(tx.amount)
+        })
+      });
+      const data = await res.json();
+      if (res.ok && data.sucesso) {
+        showSuccess(data.reversalTransaction?.responseMessage || 'Estorno processado com sucesso!');
+        fetchGatewaysStatus();
+      } else {
+        showError(data.reversalTransaction?.responseMessage || data.erro || 'Falha ao estornar transação.');
+      }
+    } catch {
+      showError('Erro de ligação ao solicitar estorno.');
+    } finally {
+      setReversingTxId(null);
     }
   };
 
@@ -1722,6 +1975,9 @@ export default function FintechPayments({
                   required
                 >
                   <option value="">-- Selecione o Banco --</option>
+                  <option value="Vodacom M-Pesa">Vodacom M-Pesa (Carteira 84/85)</option>
+                  <option value="Movitel e-Mola">Movitel e-Mola (Carteira 86/87)</option>
+                  <option value="Tmcel mKesh">Tmcel mKesh (Carteira 82/83)</option>
                   <option value="BCI">BCI (Banco Comercial e de Investimentos)</option>
                   <option value="Millennium BIM">Millennium BIM</option>
                   <option value="Moza Banco">Moza Banco</option>
@@ -2013,60 +2269,408 @@ export default function FintechPayments({
             </div>
           </div>
 
-          {/* Terminal de Cobrança C2B & Histórico de Transações Móveis */}
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100 space-y-4">
-              <div className="flex items-center gap-2.5 border-b border-slate-100 pb-3">
-                <div className="p-2 bg-blue-50 text-blue-900 rounded-xl">
+          {/* Meu Número M-Pesa (Pagar via C2B e Receber via B2C diretamente) */}
+          <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 bg-rose-50 text-rose-700 rounded-xl">
                   <Smartphone size={18} />
                 </div>
                 <div>
-                  <h4 className="font-bold text-slate-900 text-sm">Cobrança C2B (Prompt PIN)</h4>
-                  <p className="text-[10px] text-slate-500">Testar ou cobrar subscrição/factura no telemóvel do cliente.</p>
+                  <h4 className="font-bold text-slate-900 text-sm">Meu Número M-Pesa (Pagar e Receber Diretamente)</h4>
+                  <p className="text-[10px] text-slate-500">
+                    Na API da Vodacom, os pagamentos passam pelo Shortcode Empresarial (<code className="font-mono">MPESA_SHORTCODE</code>). Associe aqui o seu número <code className="font-mono">84/85</code> para depositar (C2B) ou receber fundos do sistema diretamente (B2C).
+                  </p>
                 </div>
               </div>
+              {linkedMobileAccount && (
+                <span className="text-[10px] font-bold px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 self-start sm:self-center">
+                  Associado: +{linkedMobileAccount.phone} ({linkedMobileAccount.operator})
+                </span>
+              )}
+            </div>
 
-              <form onSubmit={handleCollectC2B} className="space-y-3">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-end">
+              <form onSubmit={handleSaveLinkedMobile} className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end">
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold text-slate-700 block">Telemóvel (+258)</label>
+                  <label className="text-[11px] font-semibold text-slate-700 block">Meu Telemóvel M-Pesa</label>
                   <input
                     type="tel"
                     required
-                    value={c2bPhone}
-                    onChange={(e) => setC2bPhone(e.target.value)}
-                    placeholder="Ex: 841234567 ou 861234567"
+                    value={linkedPhoneInput}
+                    onChange={(e) => setLinkedPhoneInput(e.target.value)}
+                    placeholder="Ex: 841234567"
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono focus:bg-white focus:outline-none focus:border-blue-900"
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold text-slate-700 block">Valor (MT)</label>
-                  <input
-                    type="number"
-                    required
-                    min="1"
-                    step="0.01"
-                    value={c2bAmount}
-                    onChange={(e) => setC2bAmount(e.target.value)}
-                    placeholder="Ex: 5000"
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold focus:bg-white focus:outline-none focus:border-blue-900"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-slate-700 block">Descrição</label>
+                  <label className="text-[11px] font-semibold text-slate-700 block">Nome do Titular</label>
                   <input
                     type="text"
-                    value={c2bDesc}
-                    onChange={(e) => setC2bDesc(e.target.value)}
-                    placeholder="Subscrição ClickPay ERP"
+                    value={linkedHolderInput}
+                    onChange={(e) => setLinkedHolderInput(e.target.value)}
+                    placeholder={company?.nome || 'Nome completo'}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:bg-white focus:outline-none focus:border-blue-900"
                   />
                 </div>
                 <button
                   type="submit"
+                  disabled={linkedSaving}
+                  className="py-2 px-3 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 text-white font-bold rounded-xl text-xs cursor-pointer transition-colors"
+                >
+                  {linkedSaving ? 'A guardar...' : linkedMobileAccount ? 'Atualizar Número' : 'Guardar Meu Número'}
+                </button>
+              </form>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end bg-slate-50 p-3 rounded-xl border border-slate-200">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-slate-700 block">Montante (MT)</label>
+                  <input
+                    type="number"
+                    min="1"
+                    step="0.01"
+                    value={linkedActionAmount}
+                    onChange={(e) => setLinkedActionAmount(e.target.value)}
+                    placeholder="Ex: 1000"
+                    className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-mono font-bold focus:outline-none focus:border-blue-900"
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={!linkedMobileAccount || linkedActionLoading !== null}
+                  onClick={() => handleLinkedMobileAction('PAY_IN')}
+                  className="py-2 px-3 bg-blue-900 hover:bg-blue-950 disabled:bg-slate-300 text-white font-bold rounded-xl text-[11px] cursor-pointer transition-colors"
+                  title="Enviar pedido PIN USSD para o seu telemóvel e carregar o sistema"
+                >
+                  {linkedActionLoading === 'PAY_IN' ? 'A enviar PIN...' : 'Pagar c/ Meu M-Pesa'}
+                </button>
+                <button
+                  type="button"
+                  disabled={!linkedMobileAccount || linkedActionLoading !== null}
+                  onClick={() => handleLinkedMobileAction('RECEIVE_OUT')}
+                  className="py-2 px-3 bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 text-white font-bold rounded-xl text-[11px] cursor-pointer transition-colors"
+                  title="Transferir do Shortcode do sistema diretamente para o seu telemóvel M-Pesa"
+                >
+                  {linkedActionLoading === 'RECEIVE_OUT' ? 'A transferir...' : 'Receber no Meu M-Pesa'}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Terminal de Cobrança C2B & Histórico de Transações Móveis */}
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100 space-y-4">
+              <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="p-2 bg-blue-50 text-blue-900 rounded-xl">
+                    <Smartphone size={18} />
+                  </div>
+                  <div>
+                    <h4 className="font-bold text-slate-900 text-sm">
+                      {terminalMode === 'C2B'
+                        ? 'Cobrança C2B (Prompt PIN)'
+                        : terminalMode === 'B2C'
+                        ? 'Pagamento B2C (Etapa Única)'
+                        : terminalMode === 'B2B'
+                        ? 'Transferência B2B (Entre Empresas)'
+                        : 'Criar Mandato de Débito Direto'}
+                    </h4>
+                    <p className="text-[10px] text-slate-500">
+                      {terminalMode === 'C2B'
+                        ? 'Receber subscrição/factura na carteira empresarial.'
+                        : terminalMode === 'B2C'
+                        ? 'Transferir salário ou pagamento da empresa para o cliente.'
+                        : terminalMode === 'B2B'
+                        ? 'Pagar fornecedor ou outra empresa via Shortcode M-Pesa.'
+                        : 'Autorização recorrente M-Pesa sem interação futura de PIN.'}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-4 gap-1 bg-slate-100 p-1 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTerminalMode('C2B');
+                    setC2bResult(null);
+                    setC2bDesc('Subscrição ClickPay ERP');
+                  }}
+                  className={`py-1.5 rounded-lg text-[10px] font-bold transition-colors cursor-pointer ${
+                    terminalMode === 'C2B' ? 'bg-white text-blue-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  C2B
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTerminalMode('B2C');
+                    setC2bResult(null);
+                    setC2bDesc('Pagamento de salário');
+                  }}
+                  className={`py-1.5 rounded-lg text-[10px] font-bold transition-colors cursor-pointer ${
+                    terminalMode === 'B2C' ? 'bg-white text-blue-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  B2C
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTerminalMode('B2B');
+                    setC2bResult(null);
+                    setC2bDesc('Pagamento a fornecedor');
+                  }}
+                  className={`py-1.5 rounded-lg text-[10px] font-bold transition-colors cursor-pointer ${
+                    terminalMode === 'B2B' ? 'bg-white text-blue-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  B2B
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTerminalMode('DD');
+                    setC2bResult(null);
+                  }}
+                  className={`py-1.5 rounded-lg text-[10px] font-bold transition-colors cursor-pointer ${
+                    terminalMode === 'DD' ? 'bg-white text-blue-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Déb. Direto
+                </button>
+              </div>
+
+              <form onSubmit={handleCollectC2B} className="space-y-3">
+                {terminalMode === 'B2B' ? (
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-slate-700 block">Shortcode Empresa Destino</label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={12}
+                      value={b2bReceiverCode}
+                      onChange={(e) => setB2bReceiverCode(e.target.value)}
+                      placeholder="Ex: 171718 ou ORG001"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono focus:bg-white focus:outline-none focus:border-blue-900"
+                    />
+                  </div>
+                ) : (
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-slate-700 block">
+                      {terminalMode === 'B2C'
+                        ? 'Telemóvel Beneficiário (+258)'
+                        : terminalMode === 'DD'
+                        ? 'Telemóvel Pagador M-Pesa (+258)'
+                        : 'Telemóvel (+258)'}
+                    </label>
+                    <input
+                      type="tel"
+                      required
+                      value={c2bPhone}
+                      onChange={(e) => setC2bPhone(e.target.value)}
+                      placeholder={terminalMode === 'DD' ? 'Ex: 841234567 ou 851234567' : 'Ex: 841234567 ou 861234567'}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono focus:bg-white focus:outline-none focus:border-blue-900"
+                    />
+                  </div>
+                )}
+
+                {(terminalMode === 'B2C' || terminalMode === 'B2B' || terminalMode === 'DD') && (
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-slate-700 block">
+                      {terminalMode === 'B2B'
+                        ? 'Empresa Fornecedora (opcional)'
+                        : terminalMode === 'DD'
+                        ? 'Cliente / Empresa Pagadora (opcional)'
+                        : 'Nome do Beneficiário (opcional)'}
+                    </label>
+                    <input
+                      type="text"
+                      value={b2cBeneficiary}
+                      onChange={(e) => setB2cBeneficiary(e.target.value)}
+                      placeholder={
+                        terminalMode === 'B2B'
+                          ? 'Ex: Distribuidora Maputo Lda'
+                          : terminalMode === 'DD'
+                          ? 'Ex: Horizonte Logística Lda'
+                          : 'Ex: João Cumbe'
+                      }
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:bg-white focus:outline-none focus:border-blue-900"
+                    />
+                  </div>
+                )}
+
+                {terminalMode !== 'DD' && (
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-slate-700 block">Valor (MT)</label>
+                    <input
+                      type="number"
+                      required
+                      min="1"
+                      step="0.01"
+                      value={c2bAmount}
+                      onChange={(e) => setC2bAmount(e.target.value)}
+                      placeholder="Ex: 5000"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold focus:bg-white focus:outline-none focus:border-blue-900"
+                    />
+                  </div>
+                )}
+
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-slate-700 block">
+                    {terminalMode === 'DD'
+                      ? 'Referência do Mandato (ThirdPartyRef, opcional)'
+                      : terminalMode === 'B2C'
+                      ? 'Referência de Pagamento (opcional)'
+                      : 'Referência / Factura (opcional)'}
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={terminalMode === 'DD' ? 32 : 20}
+                    value={c2bRef}
+                    onChange={(e) => setC2bRef(e.target.value)}
+                    placeholder={
+                      terminalMode === 'DD'
+                        ? 'Ex: MANDATO2026 (alfanumérico)'
+                        : terminalMode === 'B2C'
+                        ? 'Ex: SAL202612'
+                        : 'Ex: FT2026001'
+                    }
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono focus:bg-white focus:outline-none focus:border-blue-900"
+                  />
+                </div>
+
+                {terminalMode === 'DD' ? (
+                  <>
+                    <div className="space-y-1">
+                      <label className="text-xs font-semibold text-slate-700 block">Frequência dos Débitos</label>
+                      <select
+                        value={ddFrequency}
+                        onChange={(e) => setDdFrequency(e.target.value)}
+                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold focus:bg-white focus:outline-none focus:border-blue-900 cursor-pointer"
+                      >
+                        <option value="">Sem frequência fixa</option>
+                        <option value="01">01 — Única (Uma vez)</option>
+                        <option value="02">02 — Diariamente</option>
+                        <option value="03">03 — Semanal</option>
+                        <option value="04">04 — Mensal</option>
+                        <option value="05">05 — Trimestral</option>
+                        <option value="06">06 — Semestral</option>
+                        <option value="07">07 — Anual</option>
+                        <option value="08">08 — Sob Demanda</option>
+                      </select>
+                    </div>
+
+                    {ddFrequency && (
+                      <div className="grid grid-cols-2 gap-2">
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-semibold text-slate-700 block">1.º Pagamento</label>
+                          <input
+                            type="date"
+                            value={ddFirstPaymentDate}
+                            onChange={(e) => setDdFirstPaymentDate(e.target.value)}
+                            className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-[11px] font-mono focus:bg-white focus:outline-none focus:border-blue-900"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-semibold text-slate-700 block">Expiração (opc.)</label>
+                          <input
+                            type="date"
+                            value={ddExpiryDate}
+                            onChange={(e) => setDdExpiryDate(e.target.value)}
+                            className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-[11px] font-mono focus:bg-white focus:outline-none focus:border-blue-900"
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {!ddFrequency && (
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-semibold text-slate-700 block">Data de Expiração (opc.)</label>
+                        <input
+                          type="date"
+                          value={ddExpiryDate}
+                          onChange={(e) => setDdExpiryDate(e.target.value)}
+                          className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-[11px] font-mono focus:bg-white focus:outline-none focus:border-blue-900"
+                        />
+                      </div>
+                    )}
+
+                    {['04', '05', '06', '07'].includes(ddFrequency) && (
+                      <div className="grid grid-cols-2 gap-2">
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-semibold text-slate-700 block">Dia Inicial (01-31)</label>
+                          <input
+                            type="text"
+                            maxLength={2}
+                            value={ddStartRange}
+                            onChange={(e) => setDdStartRange(e.target.value.replace(/\D/g, '').slice(0, 2))}
+                            placeholder="01"
+                            className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono focus:bg-white focus:outline-none focus:border-blue-900"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-semibold text-slate-700 block">Dia Final (01-31)</label>
+                          <input
+                            type="text"
+                            maxLength={2}
+                            value={ddEndRange}
+                            onChange={(e) => setDdEndRange(e.target.value.replace(/\D/g, '').slice(0, 2))}
+                            placeholder="28"
+                            className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono focus:bg-white focus:outline-none focus:border-blue-900"
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    <label className="flex items-start gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={ddAgreedTC}
+                        onChange={(e) => setDdAgreedTC(e.target.checked)}
+                        className="mt-0.5 rounded border-slate-300 text-blue-900 focus:ring-blue-900"
+                      />
+                      <span className="text-[11px] text-slate-700 leading-tight">
+                        O cliente concordou com os Termos e Condições do mandato M-Pesa (<code className="font-mono">input_AgreedTC=1</code>).
+                      </span>
+                    </label>
+                  </>
+                ) : (
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-slate-700 block">
+                      {terminalMode === 'B2B' ? 'Itens Adquiridos / Descrição' : 'Descrição'}
+                    </label>
+                    <input
+                      type="text"
+                      value={c2bDesc}
+                      onChange={(e) => setC2bDesc(e.target.value)}
+                      placeholder={
+                        terminalMode === 'B2B'
+                          ? 'Pagamento a fornecedor'
+                          : terminalMode === 'B2C'
+                          ? 'Pagamento de salário'
+                          : 'Subscrição ClickPay ERP'
+                      }
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:bg-white focus:outline-none focus:border-blue-900"
+                    />
+                  </div>
+                )}
+
+                <button
+                  type="submit"
                   disabled={c2bLoading}
                   className="w-full py-2.5 bg-blue-900 hover:bg-blue-950 disabled:bg-slate-300 text-white font-bold rounded-xl text-xs cursor-pointer transition-colors"
                 >
-                  {c2bLoading ? 'A enviar pedido...' : 'Solicitar Pagamento Móvel'}
+                  {c2bLoading
+                    ? 'A enviar pedido...'
+                    : terminalMode === 'DD'
+                    ? 'Criar Mandato de Débito Direto'
+                    : terminalMode === 'B2B'
+                    ? 'Transferir B2B (Empresa)'
+                    : terminalMode === 'B2C'
+                    ? 'Enviar Pagamento B2C'
+                    : 'Solicitar Pagamento Móvel'}
                 </button>
               </form>
 
@@ -2076,20 +2680,93 @@ export default function FintechPayments({
                 }`}>
                   <p className="font-bold">
                     {c2bResult.transaction.operator} · {c2bResult.transaction.status}
+                    {c2bResult.transaction.responseCode ? ` (${c2bResult.transaction.responseCode})` : ''}
                   </p>
                   <p>{c2bResult.transaction.responseMessage}</p>
-                  <p className="font-mono text-[10px]">Ref: {c2bResult.transaction.thirdPartyReference}</p>
+                  <p className="font-mono text-[10px] break-all">
+                    ThirdPartyConvID: {c2bResult.transaction.thirdPartyReference}
+                  </p>
+                  {c2bResult.transaction.conversationId && (
+                    <p className="font-mono text-[10px] break-all">
+                      ConversationID: {c2bResult.transaction.conversationId}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {c2bResult?.mandate && (
+                <div className={`p-3 rounded-xl border text-[11px] space-y-1 ${
+                  c2bResult.sucesso ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-rose-50 border-rose-200 text-rose-900'
+                }`}>
+                  <p className="font-bold">
+                    Débito Direto · {c2bResult.mandate.status}
+                    {c2bResult.mandate.responseCode ? ` (${c2bResult.mandate.responseCode})` : ''}
+                  </p>
+                  <p>{c2bResult.mandate.responseMessage}</p>
+                  {c2bResult.mandate.mandateId && (
+                    <p className="font-mono text-[10px] font-bold">MandateID: {c2bResult.mandate.mandateId}</p>
+                  )}
+                  <p className="font-mono text-[10px] break-all">
+                    Ref: {c2bResult.mandate.thirdPartyReference}
+                  </p>
+                  {c2bResult.mandate.msisdnToken && (
+                    <p className="font-mono text-[10px]">MsisdnToken: {c2bResult.mandate.msisdnToken}</p>
+                  )}
                 </div>
               )}
             </div>
 
             <div className="lg:col-span-2 bg-white rounded-2xl p-6 shadow-sm border border-slate-100 space-y-4">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
                 <div>
-                  <h4 className="font-bold text-slate-900 text-sm">Registo de Transações das Operadoras (B2C & C2B)</h4>
+                  <h4 className="font-bold text-slate-900 text-sm">Registo de Transações das Operadoras (C2B · B2C · B2B)</h4>
                   <p className="text-[10px] text-slate-500">Inclui referências de API, modo (Produção / Sandbox / Simulação) e confirmações de Webhook.</p>
                 </div>
+                <form onSubmit={handleManualQueryStatus} className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={manualQueryRef}
+                    onChange={(e) => setManualQueryRef(e.target.value)}
+                    placeholder="Consultar ID / ConversationID..."
+                    className="w-44 sm:w-52 px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-[11px] font-mono focus:bg-white focus:outline-none focus:border-blue-900"
+                  />
+                  <button
+                    type="submit"
+                    disabled={manualQueryLoading}
+                    className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 text-white font-bold rounded-lg text-[11px] cursor-pointer transition-colors shrink-0"
+                  >
+                    {manualQueryLoading ? '...' : 'Consultar'}
+                  </button>
+                </form>
               </div>
+
+              {manualQueryResult && (
+                <div className={`p-3 rounded-xl border text-[11px] flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+                  manualQueryResult.sucesso ? 'bg-blue-50/70 border-blue-200 text-slate-800' : 'bg-amber-50 border-amber-200 text-amber-900'
+                }`}>
+                  <div className="space-y-0.5">
+                    <p className="font-bold">
+                      Consulta: {manualQueryResult.operatorResponse?.output_ResponseTransactionStatus || manualQueryResult.transaction?.status || 'Não encontrada'}
+                      {manualQueryResult.operatorResponse?.output_ResponseCode ? ` (${manualQueryResult.operatorResponse.output_ResponseCode})` : ''}
+                    </p>
+                    <p className="text-[10px]">
+                      {manualQueryResult.operatorResponse?.output_ResponseDesc || manualQueryResult.transaction?.responseMessage || 'Sem resposta detalhada da operadora.'}
+                    </p>
+                    {(manualQueryResult.operatorResponse?.output_OriginalTransactionID || manualQueryResult.operatorResponse?.output_Reversed !== undefined) && (
+                      <p className="font-mono text-[10px] text-slate-600">
+                        OriginalTxID: {manualQueryResult.operatorResponse?.output_OriginalTransactionID || '-'} · Estornado: {String(manualQueryResult.operatorResponse?.output_Reversed ?? 'Falso')}
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setManualQueryResult(null)}
+                    className="text-[10px] font-bold text-slate-500 hover:text-slate-800 self-start sm:self-center cursor-pointer"
+                  >
+                    Fechar
+                  </button>
+                </div>
+              )}
 
               {mobileTransactions.length === 0 ? (
                 <div className="py-10 text-center text-xs text-slate-400">
@@ -2102,10 +2779,11 @@ export default function FintechPayments({
                       <tr className="border-b border-slate-200 text-[10px] font-bold text-slate-500 uppercase">
                         <th className="py-2 pr-3">Tipo</th>
                         <th className="py-2 pr-3">Rede</th>
-                        <th className="py-2 pr-3">MSISDN</th>
+                        <th className="py-2 pr-3">Destino / MSISDN</th>
                         <th className="py-2 pr-3 text-right">Valor</th>
                         <th className="py-2 pr-3">Referência</th>
-                        <th className="py-2 text-right">Estado</th>
+                        <th className="py-2 pr-3 text-right">Estado</th>
+                        <th className="py-2 text-right">Ação</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -2113,21 +2791,57 @@ export default function FintechPayments({
                         <tr key={tx.id} className="hover:bg-slate-50">
                           <td className="py-2 pr-3 font-mono font-bold text-slate-700">{tx.direction}</td>
                           <td className="py-2 pr-3 font-bold text-blue-900">{tx.operator}</td>
-                          <td className="py-2 pr-3 font-mono text-slate-600">{tx.msisdn}</td>
+                          <td className="py-2 pr-3 font-mono text-slate-600">
+                            {tx.receiverPartyCode ? `Shortcode: ${tx.receiverPartyCode}` : tx.msisdn}
+                          </td>
                           <td className="py-2 pr-3 text-right font-mono font-bold text-slate-900">
                             {Number(tx.amount || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT
                           </td>
-                          <td className="py-2 pr-3 font-mono text-[10px] text-slate-500">{tx.operatorTransactionId || tx.thirdPartyReference}</td>
-                          <td className="py-2 text-right">
+                          <td className="py-2 pr-3 font-mono text-[10px] text-slate-500">
+                            <div>{tx.operatorTransactionId || tx.thirdPartyReference}</div>
+                            {tx.conversationId && tx.conversationId !== tx.operatorTransactionId && (
+                              <div className="text-[9px] text-slate-400 truncate max-w-[140px]">Conv: {tx.conversationId}</div>
+                            )}
+                          </td>
+                          <td className="py-2 pr-3 text-right">
                             <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
                               tx.status === 'FALHOU'
                                 ? 'bg-rose-100 text-rose-800'
+                                : tx.status === 'ESTORNADO'
+                                ? 'bg-purple-100 text-purple-800'
+                                : tx.status === 'INICIADO'
+                                ? 'bg-blue-100 text-blue-800'
                                 : tx.simulated
                                 ? 'bg-amber-100 text-amber-800'
                                 : 'bg-emerald-100 text-emerald-800'
                             }`}>
                               {tx.status}
                             </span>
+                          </td>
+                          <td className="py-2 text-right">
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleCheckTxStatus(tx)}
+                                disabled={checkingTxId === tx.id}
+                                className="px-2 py-1 text-[10px] font-bold text-blue-900 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                                title="Consultar estado na operadora"
+                              >
+                                {checkingTxId === tx.id ? '...' : 'Verificar'}
+                              </button>
+                              {tx.direction !== 'REVERSAL' &&
+                                (tx.status === 'LIQUIDADO' || tx.status === 'CONFIRMADO_OPERADORA' || tx.status === 'SIMULADO_SUCESSO') && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleReverseTx(tx)}
+                                    disabled={reversingTxId === tx.id}
+                                    className="px-2 py-1 text-[10px] font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                                    title="Solicitar Inversão (Estorno)"
+                                  >
+                                    {reversingTxId === tx.id ? '...' : 'Estornar'}
+                                  </button>
+                                )}
+                            </div>
                           </td>
                         </tr>
                       ))}
@@ -2137,6 +2851,112 @@ export default function FintechPayments({
               )}
             </div>
           </div>
+
+          {(directDebitMandates.length > 0 || terminalMode === 'DD') && (
+            <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100 space-y-4">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                <div>
+                  <h4 className="font-bold text-slate-900 text-sm">Mandatos de Débito Direto M-Pesa (directDebitCreation)</h4>
+                  <p className="text-[10px] text-slate-500">Autorizações recorrentes criadas com consentimento prévio do pagador (MandateID e Token encriptado).</p>
+                </div>
+                <span className="text-[10px] font-bold px-2.5 py-1 rounded-full bg-slate-100 text-slate-700">
+                  {directDebitMandates.length} mandato(s)
+                </span>
+              </div>
+
+              {directDebitMandates.length === 0 ? (
+                <div className="py-6 text-center text-xs text-slate-400">
+                  Nenhum mandato de Débito Direto registado nesta sessão. Preencha o formulário ao lado para criar um mandato.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-[10px] font-bold text-slate-500 uppercase">
+                        <th className="py-2 pr-3">MandateID</th>
+                        <th className="py-2 pr-3">Cliente / MSISDN</th>
+                        <th className="py-2 pr-3">Frequência</th>
+                        <th className="py-2 pr-3">1.º Pag. / Exp.</th>
+                        <th className="py-2 pr-3">Referência</th>
+                        <th className="py-2 pr-3 text-right">Estado</th>
+                        <th className="py-2 text-right">Ação</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {directDebitMandates.map((m: any) => {
+                        const freqMap: Record<string, string> = {
+                          '01': 'Única',
+                          '02': 'Diária',
+                          '03': 'Semanal',
+                          '04': 'Mensal',
+                          '05': 'Trimestral',
+                          '06': 'Semestral',
+                          '07': 'Anual',
+                          '08': 'Sob Demanda'
+                        };
+                        return (
+                          <tr key={m.id} className="hover:bg-slate-50">
+                            <td className="py-2 pr-3 font-mono font-bold text-blue-900">
+                              {m.mandateId || 'Aguardando'}
+                            </td>
+                            <td className="py-2 pr-3">
+                              {m.customerName && <div className="font-semibold text-slate-800">{m.customerName}</div>}
+                              <div className="font-mono text-[11px] text-slate-600">{m.msisdn}</div>
+                            </td>
+                            <td className="py-2 pr-3 text-slate-700">
+                              {m.frequency ? `${m.frequency} · ${freqMap[m.frequency] || ''}` : 'Livre'}
+                              {m.startRangeOfDays && m.endRangeOfDays && (
+                                <div className="text-[10px] text-slate-400">Dias {m.startRangeOfDays}–{m.endRangeOfDays}</div>
+                              )}
+                            </td>
+                            <td className="py-2 pr-3 font-mono text-[10px] text-slate-600">
+                              <div>{m.firstPaymentDate || '-'}</div>
+                              {m.expiryDate && <div className="text-slate-400">Exp: {m.expiryDate}</div>}
+                            </td>
+                            <td className="py-2 pr-3 font-mono text-[10px] text-slate-500">
+                              <div>{m.thirdPartyReference}</div>
+                              {m.msisdnToken && <div className="text-[9px] text-slate-400">Token: {m.msisdnToken}</div>}
+                            </td>
+                            <td className="py-2 pr-3 text-right">
+                              <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                                m.status === 'REJEITADO' || m.status === 'CANCELADO'
+                                  ? 'bg-rose-100 text-rose-800'
+                                  : m.status === 'PENDENTE'
+                                  ? 'bg-blue-100 text-blue-800'
+                                  : m.simulated
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : 'bg-emerald-100 text-emerald-800'
+                              }`}>
+                                {m.status}
+                              </span>
+                            </td>
+                            <td className="py-2 text-right">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleCheckTxStatus({
+                                    id: m.id,
+                                    conversationId: m.conversationId,
+                                    thirdPartyReference: m.thirdPartyConversationId,
+                                    operatorTransactionId: m.transactionReference
+                                  })
+                                }
+                                disabled={checkingTxId === m.id}
+                                className="px-2 py-1 text-[10px] font-bold text-blue-900 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                                title="Consultar estado do mandato na operadora"
+                              >
+                                {checkingTxId === m.id ? '...' : 'Verificar'}
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       ) : null}
 

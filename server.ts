@@ -12,10 +12,17 @@ import { GoogleGenAI, Type } from "@google/genai";
 import {
   getMobileGatewayStatuses,
   dispatchB2CPayment,
+  dispatchB2BPayment,
   collectC2BPayment,
   listMobileTransactions,
   queryMobileTransactionStatus,
-  processOperatorWebhook
+  reverseMobileTransaction,
+  processOperatorWebhook,
+  createDirectDebitMandate,
+  listDirectDebitMandates,
+  DirectDebitMandate,
+  normalizeMozMsisdn,
+  detectOperatorFromMsisdn
 } from './src/services/mobileMoneyService';
 import { GATEWAY_TRANSFER_FEE_MZN, formatMzn, getPlanExtraSlipFeeMzn, getPlanFeeMzn, getPlanSpec } from './src/lib/pricing';
 import { Employee } from './src/types';
@@ -1271,6 +1278,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
   const obrigacoesFiscaisByCompany: Record<string, any[]> = { cli_founders: [] };
   const periodosFechadosByCompany: Record<string, any[]> = { cli_founders: [] };
   const orcamentosByCompany: Record<string, any[]> = { cli_founders: [] };
+  const mpesaAccountByCompany: Record<string, { phone: string; holderName: string; operator: 'MPESA' | 'EMOLA' | 'MKESH'; updatedAt: string }> = {};
 
   let carteiraEmpresaFintech = {
     empresa_id: "cli_founders",
@@ -1923,7 +1931,8 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         extratosBancariosByCompany,
         obrigacoesFiscaisByCompany,
         periodosFechadosByCompany,
-        orcamentosByCompany
+        orcamentosByCompany,
+        mpesaAccountByCompany
       };
       fs.writeFileSync(RUNTIME_STATE_PATH, JSON.stringify(state), { encoding: 'utf8', mode: 0o600 });
     } catch (err) {
@@ -2078,6 +2087,9 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       }
       if (parsed.vendasByCompany && typeof parsed.vendasByCompany === 'object') {
         Object.assign(vendasByCompany, parsed.vendasByCompany);
+      }
+      if (parsed.mpesaAccountByCompany && typeof parsed.mpesaAccountByCompany === 'object') {
+        Object.assign(mpesaAccountByCompany, parsed.mpesaAccountByCompany);
       }
       if (parsed.caixaByCompany && typeof parsed.caixaByCompany === 'object') {
         Object.assign(caixaByCompany, parsed.caixaByCompany);
@@ -9443,13 +9455,111 @@ Host: https://clickpay.co.mz
       webhookUrl: `${baseUrl}${gw.webhookPath}`
     }));
 
+    const sanitizeMandate = (m: DirectDebitMandate) => ({
+      ...m,
+      hasMsisdnToken: Boolean(m.msisdnToken),
+      msisdnToken: m.msisdnToken ? `${m.msisdnToken.slice(0, 4)}***${m.msisdnToken.slice(-4)}` : undefined
+    });
+
+    const ctx = resolveTenantContext(req);
     return res.json({
       sucesso: true,
       baseUrl,
       transferFeeMzn: GATEWAY_TRANSFER_FEE_MZN,
       gateways,
-      transactions: listMobileTransactions(50)
+      linkedMobileAccount: mpesaAccountByCompany[ctx.companyId] || null,
+      transactions: listMobileTransactions(50),
+      mandates: listDirectDebitMandates(50).map(sanitizeMandate)
     });
+  });
+
+  app.post('/api/payments/linked-account', (req: Request, res: Response) => {
+    if (PAYMENTS_MODULE_LOCKED) {
+      return sendPaymentsBlocked(res, 'Configuração de conta móvel para pagamentos está bloqueada.');
+    }
+    const ctx = resolveTenantContext(req);
+    const { phone, holderName } = req.body;
+    const normalized = normalizeMozMsisdn(String(phone || ''));
+    if (!/^2588[2-7][0-9]{7}$/.test(normalized)) {
+      return res.status(400).json({ erro: 'Informe um número móvel moçambicano válido (ex: 84XXXXXXX, 85XXXXXXX, 86XXXXXXX).' });
+    }
+    const operator = detectOperatorFromMsisdn(normalized);
+    const record = {
+      phone: normalized,
+      holderName: String(holderName || ctx.company.nome || 'Titular ClickPay').trim().slice(0, 80),
+      operator,
+      updatedAt: new Date().toISOString()
+    };
+    mpesaAccountByCompany[ctx.companyId] = record;
+    saveRuntimeState();
+    return res.json({
+      sucesso: true,
+      linkedMobileAccount: record
+    });
+  });
+
+  app.post('/api/payments/linked-account/action', async (req: Request, res: Response) => {
+    if (PAYMENTS_MODULE_LOCKED) {
+      return sendPaymentsBlocked(res, 'Operações de pagamento móvel estão bloqueadas.');
+    }
+    try {
+      const ctx = resolveTenantContext(req);
+      const linked = mpesaAccountByCompany[ctx.companyId];
+      if (!linked) {
+        return res.status(400).json({ erro: 'Adicione e guarde primeiro o seu número M-Pesa antes de pagar ou receber.' });
+      }
+      const { action, amount, description } = req.body;
+      const valor = Math.round(Number(amount || 0) * 100) / 100;
+      if (!Number.isFinite(valor) || valor <= 0) {
+        return res.status(400).json({ erro: 'Informe um valor positivo em MT.' });
+      }
+
+      if (action === 'PAY_IN') {
+        const tx = await collectC2BPayment({
+          phone: linked.phone,
+          amount: valor,
+          description: description ? String(description) : `Depósito C2B ${linked.holderName}`,
+          operatorOverride: linked.operator
+        });
+        if (tx.status === 'LIQUIDADO' || tx.status === 'CONFIRMADO_OPERADORA' || tx.status === 'SIMULADO_SUCESSO') {
+          walletsByCompany[ctx.companyId] = Number(((walletsByCompany[ctx.companyId] ?? 0) + valor).toFixed(2));
+          syncCompanyGlobalsIfActive(ctx.companyId);
+          saveRuntimeState();
+        }
+        return res.status(tx.status === 'FALHOU' ? 402 : 200).json({
+          sucesso: tx.status !== 'FALHOU',
+          transaction: tx,
+          saldo_disponivel_mz: Number((walletsByCompany[ctx.companyId] ?? 0).toFixed(2))
+        });
+      }
+
+      if (action === 'RECEIVE_OUT') {
+        const tx = await dispatchB2CPayment({
+          phone: linked.phone,
+          amount: valor,
+          beneficiaryName: linked.holderName,
+          description: description ? String(description) : `Recebimento B2C ${linked.holderName}`,
+          operatorOverride: linked.operator
+        });
+        if (tx.status === 'LIQUIDADO' || tx.status === 'CONFIRMADO_OPERADORA' || tx.status === 'SIMULADO_SUCESSO') {
+          const currentWallet = walletsByCompany[ctx.companyId] ?? 0;
+          if (currentWallet >= valor) {
+            walletsByCompany[ctx.companyId] = Number((currentWallet - valor).toFixed(2));
+            syncCompanyGlobalsIfActive(ctx.companyId);
+            saveRuntimeState();
+          }
+        }
+        return res.status(tx.status === 'FALHOU' ? 402 : 200).json({
+          sucesso: tx.status !== 'FALHOU',
+          transaction: tx,
+          saldo_disponivel_mz: Number((walletsByCompany[ctx.companyId] ?? 0).toFixed(2))
+        });
+      }
+
+      return res.status(400).json({ erro: 'Ação inválida. Use PAY_IN ou RECEIVE_OUT.' });
+    } catch (err: any) {
+      return res.status(500).json({ erro: err?.message || 'Erro ao executar operação direta com o seu número M-Pesa.' });
+    }
   });
 
   app.post('/api/payments/c2b/collect', async (req: Request, res: Response) => {
@@ -9482,7 +9592,7 @@ Host: https://clickpay.co.mz
       return sendPaymentsBlocked(res, 'Desembolsos e transferências via carteira móvel estão bloqueados.');
     }
     try {
-      const { phone, amount, beneficiaryName, reference, operator } = req.body;
+      const { phone, amount, beneficiaryName, reference, description, operator } = req.body;
       if (!phone || !amount || Number(amount) <= 0) {
         return res.status(400).json({ erro: 'Informe o número da carteira móvel e o valor a transferir em MT.' });
       }
@@ -9491,6 +9601,7 @@ Host: https://clickpay.co.mz
         amount: Number(amount),
         beneficiaryName: beneficiaryName ? String(beneficiaryName) : undefined,
         reference: reference ? String(reference) : undefined,
+        description: description ? String(description) : undefined,
         operatorOverride: operator
       });
       return res.status(tx.status === 'FALHOU' ? 402 : 200).json({
@@ -9499,6 +9610,31 @@ Host: https://clickpay.co.mz
       });
     } catch (err: any) {
       return res.status(500).json({ erro: err?.message || 'Erro ao processar desembolso B2C.' });
+    }
+  });
+
+  app.post('/api/payments/b2b/transfer', async (req: Request, res: Response) => {
+    if (PAYMENTS_MODULE_LOCKED) {
+      return sendPaymentsBlocked(res, 'Transferências empresariais B2B via carteira móvel estão bloqueadas.');
+    }
+    try {
+      const { receiverShortcode, amount, beneficiaryName, reference, description } = req.body;
+      if (!receiverShortcode || !amount || Number(amount) <= 0) {
+        return res.status(400).json({ erro: 'Informe o Shortcode da empresa destinatária e o valor em MT.' });
+      }
+      const tx = await dispatchB2BPayment({
+        receiverShortcode: String(receiverShortcode).trim(),
+        amount: Number(amount),
+        beneficiaryName: beneficiaryName ? String(beneficiaryName) : undefined,
+        reference: reference ? String(reference) : undefined,
+        description: description ? String(description) : undefined
+      });
+      return res.status(tx.status === 'FALHOU' ? 402 : 200).json({
+        sucesso: tx.status !== 'FALHOU',
+        transaction: tx
+      });
+    } catch (err: any) {
+      return res.status(500).json({ erro: err?.message || 'Erro ao processar transferência B2B.' });
     }
   });
 
@@ -9518,15 +9654,85 @@ Host: https://clickpay.co.mz
     });
   });
 
+  app.post('/api/payments/reverse', async (req: Request, res: Response) => {
+    if (PAYMENTS_MODULE_LOCKED) {
+      return sendPaymentsBlocked(res, 'Estornos e operações de carteira móvel estão bloqueados.');
+    }
+    try {
+      const { ref, amount } = req.body;
+      if (!ref || !String(ref).trim()) {
+        return res.status(400).json({ erro: 'Informe a referência ou ID da transação a estornar.' });
+      }
+      const result = await reverseMobileTransaction({
+        ref: String(ref).trim(),
+        amount: amount !== undefined && amount !== '' ? Number(amount) : undefined
+      });
+      return res.status(result.success ? 200 : 402).json({
+        sucesso: result.success,
+        ...result
+      });
+    } catch (err: any) {
+      return res.status(400).json({ erro: err?.message || 'Erro ao executar estorno (Inversão).' });
+    }
+  });
+
+  app.get('/api/payments/direct-debit/mandates', (req: Request, res: Response) => {
+    const limit = Number(req.query.limit || 50);
+    const mandates = listDirectDebitMandates(limit).map((m) => ({
+      ...m,
+      hasMsisdnToken: Boolean(m.msisdnToken),
+      msisdnToken: m.msisdnToken ? `${m.msisdnToken.slice(0, 4)}***${m.msisdnToken.slice(-4)}` : undefined
+    }));
+    return res.json({ sucesso: true, mandates });
+  });
+
+  app.post('/api/payments/direct-debit/mandates', async (req: Request, res: Response) => {
+    if (PAYMENTS_MODULE_LOCKED) {
+      return sendPaymentsBlocked(res, 'Criação de mandatos de Débito Direto está bloqueada.');
+    }
+    try {
+      const {
+        phone,
+        agreedTC,
+        thirdPartyReference,
+        frequency,
+        firstPaymentDate,
+        startRangeOfDays,
+        endRangeOfDays,
+        expiryDate,
+        customerName
+      } = req.body;
+      if (!phone || !String(phone).trim()) {
+        return res.status(400).json({ erro: 'Informe o número M-Pesa do cliente (+258 84/85).' });
+      }
+      const mandate = await createDirectDebitMandate({
+        phone: String(phone),
+        agreedTC: agreedTC === true || String(agreedTC) === '1' ? '1' : '0',
+        thirdPartyReference: thirdPartyReference ? String(thirdPartyReference) : undefined,
+        frequency: frequency ? String(frequency) as any : '',
+        firstPaymentDate: firstPaymentDate ? String(firstPaymentDate) : undefined,
+        startRangeOfDays: startRangeOfDays ? String(startRangeOfDays) : undefined,
+        endRangeOfDays: endRangeOfDays ? String(endRangeOfDays) : undefined,
+        expiryDate: expiryDate ? String(expiryDate) : undefined,
+        customerName: customerName ? String(customerName) : undefined
+      });
+      return res.status(mandate.status === 'REJEITADO' ? 402 : 200).json({
+        sucesso: mandate.status !== 'REJEITADO',
+        mandate: {
+          ...mandate,
+          hasMsisdnToken: Boolean(mandate.msisdnToken),
+          msisdnToken: mandate.msisdnToken ? `${mandate.msisdnToken.slice(0, 4)}***${mandate.msisdnToken.slice(-4)}` : undefined
+        }
+      });
+    } catch (err: any) {
+      return res.status(500).json({ erro: err?.message || 'Erro ao criar mandato de Débito Direto.' });
+    }
+  });
+
   app.post('/api/webhooks/mpesa', (req: Request, res: Response) => {
     try {
-      const result = processOperatorWebhook('MPESA', req.headers, req.body);
-      return res.status(200).json({
-        received: true,
-        output_ResponseCode: 'INS-0',
-        output_ResponseDesc: 'Request processed successfully',
-        transaction: result.transaction
-      });
+      const result = processOperatorWebhook('MPESA', req.headers, req.body, req.query as Record<string, any>);
+      return res.status(200).json(result.ackPayload);
     } catch (err: any) {
       return res.status(401).json({ received: false, erro: err?.message || 'Webhook não autorizado.' });
     }
@@ -9534,7 +9740,7 @@ Host: https://clickpay.co.mz
 
   app.post('/api/webhooks/emola', (req: Request, res: Response) => {
     try {
-      const result = processOperatorWebhook('EMOLA', req.headers, req.body);
+      const result = processOperatorWebhook('EMOLA', req.headers, req.body, req.query as Record<string, any>);
       return res.status(200).json({
         received: true,
         status: 'OK',
@@ -9547,7 +9753,7 @@ Host: https://clickpay.co.mz
 
   app.post('/api/webhooks/mkesh', (req: Request, res: Response) => {
     try {
-      const result = processOperatorWebhook('MKESH', req.headers, req.body);
+      const result = processOperatorWebhook('MKESH', req.headers, req.body, req.query as Record<string, any>);
       return res.status(200).json({
         received: true,
         status: 'OK',
