@@ -21,7 +21,8 @@ import {
   Building2,
   ShieldCheck,
   QrCode,
-  Scale
+  Scale,
+  Smartphone
 } from 'lucide-react';
 import { CompanyData } from '../types';
 import { getFormattedCurrentDateLong } from '../db_tax';
@@ -31,6 +32,7 @@ export interface LeftModuleNavProps {
   activeTab: string;
   financialSubTab: string;
   accountingSubTab?: string;
+  fintechSubTab?: string;
   userRole?: string | null;
   company?: CompanyData;
   availableCompanies?: any[];
@@ -50,6 +52,7 @@ export const LeftModuleNav: React.FC<LeftModuleNavProps> = ({
   activeTab,
   financialSubTab,
   accountingSubTab = 'diario',
+  fintechSubTab = 'batch',
   userRole,
   company,
   availableCompanies,
@@ -70,9 +73,10 @@ export const LeftModuleNav: React.FC<LeftModuleNavProps> = ({
 
   const isM1Active = activeTab === 'financial' && financialSubTab === 'vendas';
   const isM2Active = activeTab === 'financial' && financialSubTab === 'compras';
-  const isM3Active = ['employees', 'sissmo', 'simulator', 'fintech', 'contracts'].includes(
+  const isM3Active = ['employees', 'sissmo', 'simulator', 'contracts'].includes(
     activeTab
   );
+  const isFintechActive = activeTab === 'fintech';
   const isM4Active =
     activeTab === 'financial' &&
     ['caixa', 'iva', 'relatorios', 'conformidade', 'plano_contas'].includes(financialSubTab);
@@ -373,26 +377,6 @@ export const LeftModuleNav: React.FC<LeftModuleNavProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  onSelectTab('fintech');
-                  onCloseMobile();
-                }}
-                title={PAYMENTS_MODULE_LOCKED ? 'Pagamentos bloqueados — apenas Facturação ativa' : undefined}
-                className={`text-[11px] px-2.5 py-1.5 rounded-md text-left transition-colors cursor-pointer flex items-center justify-between ${
-                  activeTab === 'fintech'
-                    ? 'bg-slate-100 text-blue-900 font-semibold'
-                    : PAYMENTS_MODULE_LOCKED
-                    ? 'text-slate-400 hover:text-slate-700 hover:bg-slate-50 font-medium'
-                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50 font-medium'
-                }`}
-              >
-                <span>Vales &amp; Carteira Móvel</span>
-                {(PAYMENTS_MODULE_LOCKED || isBronze) && (
-                  <Lock size={10} className={PAYMENTS_MODULE_LOCKED ? 'text-rose-600' : 'text-amber-600'} />
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
                   onSelectTab('contracts');
                   onCloseMobile();
                 }}
@@ -405,6 +389,73 @@ export const LeftModuleNav: React.FC<LeftModuleNavProps> = ({
                 <span>Contratos de Trabalho</span>
                 {isBronze && <Lock size={10} className="text-amber-600" />}
               </button>
+            </div>
+          )}
+        </div>
+
+        {/* 6b. Módulo Fintech: Carteira Móvel & Adiantamentos (Módulo Independente) */}
+        <div className="flex flex-col gap-0.5">
+          <button
+            type="button"
+            onClick={() => {
+              onSelectTab('fintech', fintechSubTab || 'batch');
+              onCloseMobile();
+            }}
+            title={PAYMENTS_MODULE_LOCKED ? 'Pagamentos bloqueados — apenas Facturação ativa' : undefined}
+            className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer ${
+              isFintechActive
+                ? 'bg-blue-900 text-white font-semibold'
+                : PAYMENTS_MODULE_LOCKED
+                ? 'text-slate-400 hover:text-slate-700 hover:bg-slate-100 font-medium'
+                : 'text-slate-700 hover:text-slate-950 hover:bg-slate-100 font-medium'
+            }`}
+          >
+            <span className="flex items-center gap-2.5 min-w-0">
+              <Smartphone size={15} className="shrink-0" />
+              <span className="text-xs truncate">Fintech &amp; Carteira Móvel</span>
+            </span>
+            {PAYMENTS_MODULE_LOCKED || isBronze ? (
+              <span
+                title={PAYMENTS_MODULE_LOCKED ? 'Pagamentos bloqueados' : 'Requer Plano Profissional (Silver)'}
+                className="shrink-0"
+              >
+                <Lock size={12} className={PAYMENTS_MODULE_LOCKED ? 'text-rose-500' : 'text-amber-600'} />
+              </span>
+            ) : (
+              <ChevronRight
+                size={13}
+                className={`shrink-0 transition-transform ${
+                  isFintechActive ? 'text-white rotate-90' : 'text-slate-400'
+                }`}
+              />
+            )}
+          </button>
+
+          {isFintechActive && (
+            <div className="ml-3.5 pl-2.5 border-l border-slate-200 flex flex-col gap-0.5 py-1">
+              {[
+                { id: 'batch', label: 'Liquidação em Lote' },
+                { id: 'advances', label: 'Adiantamento de Vales' },
+                { id: 'bankAccounts', label: 'Contas Bancárias (Real)' },
+                { id: 'autoPilot', label: 'Piloto Automático' },
+                { id: 'gateways', label: 'Operadoras & Webhooks' }
+              ].map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    onSelectTab('fintech', item.id);
+                    onCloseMobile();
+                  }}
+                  className={`text-[11px] px-2.5 py-1.5 rounded-md text-left transition-colors cursor-pointer ${
+                    fintechSubTab === item.id
+                      ? 'bg-slate-100 text-blue-900 font-semibold'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50 font-medium'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
             </div>
           )}
         </div>

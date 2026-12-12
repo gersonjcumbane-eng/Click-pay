@@ -50,11 +50,15 @@ import {
   generateValesRelatorioPdfBlob
 } from '../lib/clientPdf';
 
+export type FintechSubTab = 'batch' | 'advances' | 'bankAccounts' | 'autoPilot' | 'gateways';
+
 interface FintechPaymentsProps {
   employees: Employee[];
   company: CompanyData;
   selectedPeriod: string;
   logs?: PaymentLog[];
+  initialSubTab?: FintechSubTab;
+  onSubTabChange?: (sub: FintechSubTab) => void;
   onReload: () => void;
 }
 
@@ -72,11 +76,13 @@ export default function FintechPayments({
   company,
   selectedPeriod,
   logs = [],
+  initialSubTab,
+  onSubTabChange,
   onReload
 }: FintechPaymentsProps) {
   const { showSuccess, showError } = useToast();
   const confirmAction = useConfirm();
-  const [activeSubTab, setActiveSubTab] = useState<'batch' | 'advances' | 'bankAccounts' | 'autoPilot' | 'gateways'>('batch');
+  const [activeSubTab, setActiveSubTab] = useState<FintechSubTab>(initialSubTab || 'batch');
   const [vales, setVales] = useState<Vale[]>([]);
   const [loadingVales, setLoadingVales] = useState(false);
 
@@ -725,6 +731,15 @@ export default function FintechPayments({
     fetchContasBancarias();
   }, []);
 
+  useEffect(() => {
+    if (initialSubTab) {
+      setActiveSubTab(initialSubTab);
+      if (initialSubTab === 'gateways' && !PAYMENTS_MODULE_LOCKED) {
+        fetchGatewaysStatus();
+      }
+    }
+  }, [initialSubTab]);
+
   // Set all employees as selected by default when directory loads
   useEffect(() => {
     if (employees.length > 0) {
@@ -1118,9 +1133,9 @@ export default function FintechPayments({
         </div>
 
         {/* Subtab selection badges */}
-        <div className="flex bg-slate-100 p-1 rounded-xl border border-slate-200">
+        <div className="flex flex-wrap bg-slate-100 p-1 rounded-xl border border-slate-200 gap-1">
           <button
-            onClick={() => { setActiveSubTab('batch'); setLiquidationSuccess(null); }}
+            onClick={() => { setActiveSubTab('batch'); onSubTabChange?.('batch'); setLiquidationSuccess(null); }}
             className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
               activeSubTab === 'batch' 
                 ? 'bg-white text-blue-900 shadow-xs' 
@@ -1130,7 +1145,7 @@ export default function FintechPayments({
             Liquidação em Lote
           </button>
           <button
-            onClick={() => { setActiveSubTab('advances'); setValesMessage(null); }}
+            onClick={() => { setActiveSubTab('advances'); onSubTabChange?.('advances'); setValesMessage(null); }}
             className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
               activeSubTab === 'advances' 
                 ? 'bg-white text-blue-900 shadow-xs' 
@@ -1140,7 +1155,7 @@ export default function FintechPayments({
             Adiantamento de Vales
           </button>
           <button
-            onClick={() => { setActiveSubTab('bankAccounts'); setBankRegSuccess(null); setBankRegError(null); }}
+            onClick={() => { setActiveSubTab('bankAccounts'); onSubTabChange?.('bankAccounts'); setBankRegSuccess(null); setBankRegError(null); }}
             className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
               activeSubTab === 'bankAccounts' 
                 ? 'bg-white text-blue-900 shadow-xs' 
@@ -1150,7 +1165,7 @@ export default function FintechPayments({
             💳 Contas Bancárias (Real)
           </button>
           <button
-            onClick={() => { setActiveSubTab('autoPilot'); setAutoPilotSuccessResult(null); setAutoPilotError(null); }}
+            onClick={() => { setActiveSubTab('autoPilot'); onSubTabChange?.('autoPilot'); setAutoPilotSuccessResult(null); setAutoPilotError(null); }}
             className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
               activeSubTab === 'autoPilot' 
                 ? 'bg-blue-900 text-white shadow-xs' 
@@ -1161,7 +1176,7 @@ export default function FintechPayments({
             🤖 Piloto Automático
           </button>
           <button
-            onClick={() => { setActiveSubTab('gateways'); fetchGatewaysStatus(); }}
+            onClick={() => { setActiveSubTab('gateways'); onSubTabChange?.('gateways'); fetchGatewaysStatus(); }}
             className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
               activeSubTab === 'gateways' 
                 ? 'bg-emerald-700 text-white shadow-xs' 

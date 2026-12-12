@@ -56,7 +56,7 @@ import EmployeeDirectory from './components/EmployeeDirectory';
 import TaxSimulator from './components/TaxSimulator';
 import SISSMOExport from './components/SISSMOExport';
 import CorporateSettings from './components/CorporateSettings';
-import FintechPayments from './components/FintechPayments';
+import FintechPayments, { FintechSubTab } from './components/FintechPayments';
 import Login from './components/Login';
 import LandingPage from './components/LandingPage';
 import ContractManagement from './components/ContractManagement';
@@ -207,6 +207,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<'dashboard' | 'crm' | 'employees' | 'simulator' | 'sissmo' | 'settings' | 'fintech' | 'contracts' | 'alerts' | 'clients' | 'financial' | 'accounting' | 'brain' | 'credentials'>('dashboard');
   const [financialSubTab, setFinancialSubTab] = useState<'caixa' | 'compras' | 'vendas' | 'iva' | 'cadastros' | 'relatorios' | 'conformidade' | 'plano_contas'>('conformidade');
   const [accountingSubTab, setAccountingSubTab] = useState<AccountingSubTab>('diario');
+  const [fintechSubTab, setFintechSubTab] = useState<FintechSubTab>('batch');
   const [financialRevision, setFinancialRevision] = useState<number>(0);
   const [mobileNavOpen, setMobileNavOpen] = useState<boolean>(false);
   const [supportModalOpen, setSupportModalOpen] = useState<boolean>(false);
@@ -1298,6 +1299,7 @@ export default function App() {
           activeTab={activeTab}
           financialSubTab={financialSubTab}
           accountingSubTab={accountingSubTab}
+          fintechSubTab={fintechSubTab}
           userRole={userRole}
           company={company}
           availableCompanies={availableCompanies}
@@ -1305,7 +1307,9 @@ export default function App() {
           selectedPeriod={selectedPeriod}
           onSelectTab={(tab, subTab) => {
             setActiveTab(tab as any);
-            if (tab === 'accounting' && subTab) {
+            if (tab === 'fintech' && subTab) {
+              setFintechSubTab(subTab as FintechSubTab);
+            } else if (tab === 'accounting' && subTab) {
               setAccountingSubTab(subTab as AccountingSubTab);
             } else if (subTab) {
               setFinancialSubTab(subTab as any);
@@ -1339,7 +1343,7 @@ export default function App() {
                   : activeTab === 'simulator'
                   ? 'Simulador IRPS & INSS'
                   : activeTab === 'fintech'
-                  ? 'Vales & Carteira Móvel'
+                  ? 'Módulo Fintech: Carteira Móvel & Adiantamentos'
                   : activeTab === 'contracts'
                   ? 'Contratos Laborais'
                   : activeTab === 'financial'
@@ -1557,6 +1561,8 @@ export default function App() {
                         company={company}
                         selectedPeriod={selectedPeriod}
                         logs={logs}
+                        initialSubTab={fintechSubTab}
+                        onSubTabChange={setFintechSubTab}
                         onReload={loadData}
                       />
                     )
