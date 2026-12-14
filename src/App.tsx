@@ -414,7 +414,7 @@ export default function App() {
             if (
               key !== 'clickpay_tenant_cli_founders' &&
               (parsed.company?.logo === '/clickpay-logo.png' ||
-                parsed.company?.logo === '/assets/aistudio/clickpay-logo-transparente_050e4e60.png')
+                String(parsed.company?.logo || '').includes('clickpay-logo'))
             ) {
               parsed.company.logo = '';
             }
@@ -982,7 +982,7 @@ export default function App() {
       });
       const isJson = (res.headers.get('content-type') || '').includes('application/json');
       if (isJson) {
-        if (!res.ok) throw new Error('Erro ao salvar as configurações.');
+        if (!res.ok) throw new Error('Erro ao guardar as configurações.');
         await loadData();
       } else {
         setConfigFiscal(newConfig);
@@ -990,7 +990,7 @@ export default function App() {
         saveTenantSnapshot(cid, { config: newConfig, company: newCompany });
       }
     } catch (err: any) {
-      showError(err.message || 'Erro ao salvar as configurações.');
+      showError(err.message || 'Erro ao guardar as configurações.');
     }
   };
 
@@ -1019,7 +1019,7 @@ export default function App() {
   const handleResetCosts = async () => {
     const confirmed = await confirmAction({
       title: 'Zerar Cálculos Fiscais',
-      message: 'Deseja zerar e limpar todos os cálculos fiscais, compras, vendas e histórico financeiro? A estrutura cadastral das empresas será preservada.',
+      message: 'Deseja zerar e limpar todos os cálculos fiscais, compras, vendas e histórico financeiro? Os registos das empresas serão preservados.',
       confirmText: 'Zerar Cálculos',
       variant: 'danger'
     });
@@ -1375,7 +1375,7 @@ export default function App() {
                   ? 'Gestor de Clientes (Outsourcing)'
                   : activeTab === 'credentials'
                   ? 'Acesso, OTP & Credenciais'
-                  : 'ClickPay IA'}
+                  : 'Automação & Auditoria Fiscal'}
               </span>
             </div>
 
@@ -1663,9 +1663,9 @@ export default function App() {
                   {activeTab === 'brain' && (
                     (company.subscription_plan === 'Bronze' || company.subscription_plan === 'Silver') ? (
                       <LockedFeatureOverlay 
-                        featureName="BRAIN IA · 4 Agentes Financeiros Autónomos" 
+                        featureName="Automação & Auditoria · 4 Módulos Financeiros" 
                         requiredPlan="Empresarial (Gold)" 
-                        description="O BRAIN IA conta com 4 agentes de inteligência artificial autónomos treinados na legislação moçambicana (Consultor Tributário AT, Auditor Contabilístico PGC, Otimizador de Custos e Gestor de Folha)."
+                        description="O módulo de Automação Financeira inclui 4 ferramentas especializadas calibradas na legislação moçambicana (Auditoria de Facturas AT, Gestão de Cobranças AR, Controlo de Contratos e Normas de Despesas)."
                       />
                     ) : (
                       <ClickPayBrain

@@ -50,7 +50,7 @@ export const ComplianceAssist: React.FC<ComplianceAssistProps> = ({
   const [showWizardModal, setShowWizardModal] = useState<boolean>(false);
   const [wizardSuccess, setWizardSuccess] = useState<boolean>(false);
 
-  // Estados para o Relatório de Conformidade com IA (Gemini)
+  // Estados para o Relatório de Conformidade Fiscal PGC-NIRF
   const [loadingAiReport, setLoadingAiReport] = useState<boolean>(false);
   const [aiReportData, setAiReportData] = useState<{
     relatorio: string;
@@ -182,7 +182,7 @@ export const ComplianceAssist: React.FC<ComplianceAssistProps> = ({
     setShowAiReportModal(true);
     setCopiedReport(false);
     try {
-      const res = await fetch('/api/compliance/relatorio-ia', {
+      const res = await fetch('/api/compliance/relatorio-fiscal', {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
@@ -210,7 +210,7 @@ export const ComplianceAssist: React.FC<ComplianceAssistProps> = ({
         if (data.sucesso) {
           setAiReportData(data);
         } else {
-          showError(data.error || 'Erro ao gerar relatório com IA.');
+          showError(data.error || 'Erro ao gerar relatório de conformidade.');
         }
       } else {
         const saldoIva = totalIvaLiquidado - totalIvaDedutivel;
@@ -262,15 +262,15 @@ export const ComplianceAssist: React.FC<ComplianceAssistProps> = ({
               Você não precisa de entender débito, crédito ou código de contas! O sistema traduz automaticamente todas as suas operações diárias para a contabilidade PGC-NIRF de Moçambique, valida NUITs e prepara as guias fiscais sem erros.
             </p>
 
-            {/* BOTÃO GERAR RELATÓRIO COM GEMINI IA */}
+            {/* BOTÃO GERAR RELATÓRIO DE CONFORMIDADE FISCAL */}
             <div className="pt-3">
               <button
-                id="btn-gerar-relatorio-gemini"
+                id="btn-gerar-relatorio-auditoria"
                 onClick={handleGenerateAiReport}
                 className="px-5 py-2.5 bg-gradient-to-r from-amber-400 via-emerald-400 to-teal-300 hover:from-amber-300 hover:to-teal-200 text-slate-950 font-black text-xs rounded-xl shadow-lg hover:shadow-xl transition-all flex items-center gap-2 cursor-pointer border border-amber-300/60 transform hover:-translate-y-0.5"
               >
                 <Sparkles size={16} className="text-slate-950 animate-pulse" />
-                <span>Gerar Relatório de Conformidade Fiscal (Gemini IA)</span>
+                <span>Gerar Diagnóstico de Conformidade Fiscal PGC</span>
                 <Bot size={16} className="text-slate-900 ml-1" />
               </button>
             </div>
@@ -612,7 +612,7 @@ export const ComplianceAssist: React.FC<ComplianceAssistProps> = ({
                   <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 space-y-2">
                     <h4 className="font-black text-slate-900">Passo 4: Bloqueio Contabilístico do Mês</h4>
                     <p className="text-slate-600 leading-relaxed">
-                      Ao fechar o mês, o sistema gera o arquivo digital do período e impede alterações retroativas para manter a auditoria inviolável.
+                      Ao fechar o mês, o sistema gera o ficheiro digital do período e impede alterações retroactivas para manter a auditoria inviolável.
                     </p>
                     <div className="p-2.5 bg-amber-50 text-amber-900 rounded border border-amber-200 text-[11px] font-bold">
                       🔒 Bloqueio de Segurança Activo após a confirmação.
@@ -664,7 +664,7 @@ export const ComplianceAssist: React.FC<ComplianceAssistProps> = ({
         </div>
       )}
 
-      {/* MODAL RELATÓRIO DE CONFORMIDADE FISCAL GEMINI IA */}
+      {/* MODAL RELATÓRIO DE CONFORMIDADE FISCAL PGC-NIRF */}
       {showAiReportModal && (
         <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4 z-50 overflow-y-auto">
           <div className="bg-white rounded-3xl max-w-4xl w-full max-h-[90vh] flex flex-col shadow-2xl border border-slate-200 my-auto overflow-hidden">

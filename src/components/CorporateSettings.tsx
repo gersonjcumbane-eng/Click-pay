@@ -531,7 +531,7 @@ export default function CorporateSettings({
         const dataPerfil = await resPerfil.json();
         if (!resPerfil.ok || !dataPerfil.sucesso) {
           apiSucceeded = false;
-          showError(dataPerfil.erro || "Erro ao salvar perfil da empresa.");
+          showError(dataPerfil.erro || "Erro ao guardar perfil da empresa.");
         }
       }
 
@@ -589,7 +589,7 @@ export default function CorporateSettings({
       }
     } catch (err) {
       console.error(err);
-      showError("Erro de comunicação ao salvar perfil fiscal.");
+      showError("Erro de comunicação ao guardar perfil fiscal.");
     } finally {
       setSavingPerfil(false);
     }
@@ -628,7 +628,7 @@ export default function CorporateSettings({
       setTimeout(() => setShowConfigSuccess(false), 4000);
     } catch (err) {
       console.error(err);
-      showError("Erro ao salvar parâmetros fiscais.");
+      showError("Erro ao guardar parâmetros fiscais.");
     } finally {
       setSavingConfig(false);
     }
@@ -640,7 +640,7 @@ export default function CorporateSettings({
         <div>
           <h2 className="text-xl font-bold text-slate-900">Configurações Gerais &amp; Perfil Fiscal</h2>
           <p className="text-xs text-slate-500">
-            Modifique o cadastro institucional da sua empresa, configure o regime tributário e ajuste parâmetros de retenção para Moçambique.
+            Modifique o registo institucional da sua empresa, configure o regime tributário e ajuste parâmetros de retenção para Moçambique.
           </p>
         </div>
         <button
@@ -1436,7 +1436,7 @@ export default function CorporateSettings({
                   title="Descarregar logótipo oficial ClickPay em formato PNG"
                 >
                   <span className="flex items-center gap-2">
-                    <img src="/assets/aistudio/clickpay-logo-transparente_050e4e60.png" alt="ClickPay" className="h-6 w-auto object-contain" referrerPolicy="no-referrer" />
+                    <img src="/assets/brand/clickpay-logo.png" alt="ClickPay" className="h-6 w-auto object-contain" referrerPolicy="no-referrer" />
                     Logótipo Oficial ClickPay (.PNG)
                   </span>
                   <span className="text-[10px] bg-emerald-200 text-emerald-950 font-extrabold px-2 py-0.5 rounded-md uppercase tracking-wider font-mono">PNG</span>
@@ -1449,7 +1449,7 @@ export default function CorporateSettings({
                   title="Descarregar logótipo ClickPay com fundo transparente para artes de workshop e redes sociais"
                 >
                   <span className="flex items-center gap-2">
-                    <img src="/assets/aistudio/clickpay-logo-transparente_050e4e60.png" alt="ClickPay Transparente" className="h-6 w-auto object-contain" referrerPolicy="no-referrer" />
+                    <img src="/assets/brand/clickpay-logo.png" alt="ClickPay Transparente" className="h-6 w-auto object-contain" referrerPolicy="no-referrer" />
                     Logótipo ClickPay Fundo Transparente (.PNG)
                   </span>
                   <span className="text-[10px] bg-slate-200 text-slate-800 font-extrabold px-2 py-0.5 rounded-md uppercase tracking-wider font-mono">TRANSP.</span>

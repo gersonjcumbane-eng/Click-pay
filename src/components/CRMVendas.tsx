@@ -183,7 +183,7 @@ export const CRMVendas: React.FC<CRMVendasProps> = ({ companyData, onNavigateToF
         fetchData();
       }
     } catch (err) {
-      showNotification('error', 'Erro ao salvar lead.');
+      showNotification('error', 'Erro ao guardar oportunidade (lead).');
     }
   };
 
@@ -360,7 +360,7 @@ export const CRMVendas: React.FC<CRMVendasProps> = ({ companyData, onNavigateToF
         fetchData();
       }
     } catch (err) {
-      showNotification('error', 'Erro ao salvar contrato.');
+      showNotification('error', 'Erro ao guardar contrato.');
     }
   };
 
@@ -410,7 +410,7 @@ export const CRMVendas: React.FC<CRMVendasProps> = ({ companyData, onNavigateToF
             </div>
             <h1 className="text-2xl sm:text-3xl font-black tracking-tight">Módulo CRM & Gestão Comercial</h1>
             <p className="text-xs sm:text-sm text-blue-200/80 max-w-2xl font-medium leading-relaxed">
-              Gerencie prospectos, emita propostas comerciais com cálculo automático de IVA 16%, controle contratos e converta negócios diretamente em Faturas de Tesouraria.
+              Gere prospectos, emita propostas comerciais com cálculo automático de IVA 16%, acompanhe contratos e converta negócios directamente em Facturas de Tesouraria.
             </p>
           </div>
 

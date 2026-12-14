@@ -93,7 +93,7 @@ export function validarEClassificarLancamentoPGC(
   const nuit = (tipo === 'compra' ? dados.nuit_fornecedor : dados.nuit_cliente) || dados.nuit || 'Consumidor Final';
   const documentoRef = dados.numero_factura || (tipo === 'compra' ? `${tipoDoc}-COMP-PROVISORIA` : `${tipoDoc}-VD-PROVISORIA`);
   const data = dados.data || new Date().toISOString().split('T')[0];
-  const descricao = dados.descricao || (tipo === 'compra' ? 'Aquisição Operacional' : 'Faturação / Prestação de Serviços');
+  const descricao = dados.descricao || (tipo === 'compra' ? 'Aquisição Operacional' : 'Facturação / Prestação de Serviços');
   const estado = dados.estado || (tipo === 'compra' ? 'Pago' : 'Cobrado');
   const metodo = (tipo === 'compra' ? dados.metodo_pagamento : dados.metodo_recebimento) || 'Transferencia_Bancaria';
 
@@ -103,11 +103,11 @@ export function validarEClassificarLancamentoPGC(
   }
 
   if (tipo === 'compra' && (!dados.fornecedor || dados.fornecedor.trim() === '')) {
-    erros.push('O nome do fornecedor é obrigatório para a classificação do passivo/despesa no PGC (Conta 4.2).');
+    erros.push('O nome do fornecedor é obrigatório para a classificação do passivo/gasto no PGC (Conta 4.2).');
   }
 
   if (tipo === 'venda' && (!dados.cliente || dados.cliente.trim() === '')) {
-    erros.push('O nome do cliente é obrigatório para a classificação do ativo/receita no PGC (Conta 4.1).');
+    erros.push('O nome do cliente é obrigatório para a classificação do activo/rendimento no PGC (Conta 4.1).');
   }
 
   if (taxaIva !== 0 && taxaIva !== 5 && taxaIva !== 16) {
@@ -119,7 +119,7 @@ export function validarEClassificarLancamentoPGC(
   }
 
   if (isProForma) {
-    alertas.push('Factura Pró-Forma (PF) serve apenas para orçamentação: não gera lançamento contabilístico nem IVA fiscal no PGC até ser faturada.');
+    alertas.push('Factura Pró-Forma (PF) serve apenas para orçamentação: não gera lançamento contabilístico nem IVA fiscal no PGC até ser facturada.');
   }
 
   const pushLinha = (
@@ -157,10 +157,10 @@ export function validarEClassificarLancamentoPGC(
       contaCustoNome = '6.3.2 — Fornecimentos e Serviços de Terceiros (FST)';
     } else if (categoria === 'Equipamentos' || categoria === 'Equipamento') {
       contaCustoCodigo = '3.2.2';
-      contaCustoNome = '3.2.2 — Ativos Tangíveis - Equipamentos e Instalações';
+      contaCustoNome = '3.2.2 — Activos Tangíveis - Equipamento Básico e Instalações';
     } else if (categoria === 'Insumos') {
       contaCustoCodigo = '2.1.2';
-      contaCustoNome = '2.1.2 — Matérias-primas e Insumos Operacionais';
+      contaCustoNome = '2.1.2 — Matérias-primas, Auxiliares e Materiais';
     } else if (categoria === 'Mercadorias') {
       contaCustoCodigo = '2.1.1';
       contaCustoNome = '2.1.1 — Mercadorias (Compras)';
@@ -171,7 +171,7 @@ export function validarEClassificarLancamentoPGC(
       contaCustoNome,
       'DEBITO',
       valorBase,
-      `Reconhecimento do custo/matéria-prima de ${descricao} (${documentoRef})`
+      `Reconhecimento do gasto/matéria-prima de ${descricao} (${documentoRef})`
     );
 
     if (valorIvaCalculado > 0) {
@@ -180,7 +180,7 @@ export function validarEClassificarLancamentoPGC(
         `4.4.3.2 — Estado: IVA Dedutível (${taxaIva}%)`,
         'DEBITO',
         valorIvaCalculado,
-        `Apuramento do IVA Suportado dedutível junto à AT de Moçambique`
+        `Apuramento do IVA Suportado dedutível junto da AT de Moçambique`
       );
     }
 
@@ -207,7 +207,7 @@ export function validarEClassificarLancamentoPGC(
           '1.2.1 — Bancos e Carteiras Móveis (Millennium BIM/BCI/M-Pesa/e-Mola)',
           'CREDITO',
           totalGeral,
-          `Saída de fundos bancários/eletrónicos para pagamento ao fornecedor ${entidade}`
+          `Saída de fundos bancários/electrónicos para pagamento ao fornecedor ${entidade}`
         );
       }
     }
@@ -237,7 +237,7 @@ export function validarEClassificarLancamentoPGC(
           '1.2.1 — Bancos e Carteiras Móveis (Millennium BIM/BCI/M-Pesa/e-Mola)',
           'DEBITO',
           totalGeral,
-          `Recebimento bancário/eletrónico da venda efetuada ao cliente ${entidade}`
+          `Recebimento bancário/electrónico da venda efectuada ao cliente ${entidade}`
         );
       }
     }
@@ -246,7 +246,7 @@ export function validarEClassificarLancamentoPGC(
     let contaVendaNome = '7.1.1 — Vendas de Mercadorias e Produtos';
     if (categoria === 'Servicos') {
       contaVendaCodigo = '7.2';
-      contaVendaNome = '7.2 — Prestação de Serviços (Proveitos Operacionais)';
+      contaVendaNome = '7.2 — Prestações de Serviços (Rendimentos Operacionais)';
     } else if (categoria === 'Outros') {
       contaVendaCodigo = '7.6';
       contaVendaNome = '7.6 — Outros Rendimentos e Ganhos Operacionais';
@@ -257,7 +257,7 @@ export function validarEClassificarLancamentoPGC(
       contaVendaNome,
       'CREDITO',
       valorBase,
-      `Reconhecimento da receita ilíquida de ${descricao}`
+      `Reconhecimento do rendimento ilíquido de ${descricao}`
     );
 
     if (valorIvaCalculado > 0) {
@@ -319,7 +319,7 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     natureza: 'Devedora',
     tipo: 'Disponibilidades',
     descricao: 'Numerário em poder da empresa, notas e moedas nacionais (Meticais) e divisas estrangeiras.',
-    regrasLancamento: 'Debita-se pelas entradas em dinheiro (recebimentos, vendas a dinheiro). Credita-se pelos pagamentos efetuados em numerário.'
+    regrasLancamento: 'Debita-se pelas entradas em dinheiro (recebimentos, vendas a dinheiro). Credita-se pelos pagamentos efectuados em numerário.'
   },
   {
     codigo: '1.2',
@@ -339,7 +339,7 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     natureza: 'Devedora',
     tipo: 'Disponibilidades',
     descricao: 'Depósitos à ordem imediatamente disponíveis em bancos comerciais e carteiras móveis (M-Pesa / e-Mola / mKesh).',
-    regrasLancamento: 'Débito: Recebimentos de clientes e vendas via banco. Crédito: Pagamentos de fornecedores, ordenados e guias fiscais.'
+    regrasLancamento: 'Débito: Recebimentos de clientes e vendas via banco. Crédito: Pagamentos a fornecedores, ordenados e guias fiscais.'
   },
   {
     codigo: '1.2.2',
@@ -368,18 +368,18 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     classeNome: 'Classe 1 — Meios Financeiros',
     natureza: 'Devedora',
     tipo: 'Disponibilidades',
-    descricao: 'Derivados, ativos detidos para negociação e outros instrumentos ao justo valor.',
+    descricao: 'Derivados, activos detidos para negociação e outros instrumentos ao justo valor.',
     regrasLancamento: 'Débito: Aquisição ou revalorização favorável. Crédito: Alienação ou perda de valor.'
   },
 
   // ==========================================
-  // CLASSE 2 — INVENTÁRIOS E ATIVOS BIOLÓGICOS
+  // CLASSE 2 — INVENTÁRIOS E ACTIVOS BIOLÓGICOS
   // ==========================================
   {
     codigo: '2.1',
     nome: 'COMPRAS',
     classe: 2,
-    classeNome: 'Classe 2 — Inventários e Ativos Biológicos',
+    classeNome: 'Classe 2 — Inventários e Activos Biológicos',
     natureza: 'Devedora',
     tipo: 'Patrimonial',
     descricao: 'Aquisições de mercadorias, matérias-primas e materiais destinados ao consumo ou revenda.',
@@ -389,27 +389,27 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     codigo: '2.1.1',
     nome: 'Mercadorias',
     classe: 2,
-    classeNome: 'Classe 2 — Inventários e Ativos Biológicos',
+    classeNome: 'Classe 2 — Inventários e Activos Biológicos',
     natureza: 'Devedora',
     tipo: 'Patrimonial',
-    descricao: 'Compras de bens destinados a venda direta sem transformação.',
-    regrasLancamento: 'Débito: Faturas de fornecedores de mercadorias. Crédito: Transferência para conta 2.2 Mercadorias.'
+    descricao: 'Compras de bens destinados a venda directa sem transformação.',
+    regrasLancamento: 'Débito: Facturas de fornecedores de mercadorias. Crédito: Transferência para conta 2.2 Mercadorias.'
   },
   {
     codigo: '2.1.2',
     nome: 'Matérias-primas, auxiliares e materiais',
     classe: 2,
-    classeNome: 'Classe 2 — Inventários e Ativos Biológicos',
+    classeNome: 'Classe 2 — Inventários e Activos Biológicos',
     natureza: 'Devedora',
     tipo: 'Patrimonial',
-    descricao: 'Compras de insumos, combustíveis, lubrificantes e materiais para incorporação.',
-    regrasLancamento: 'Débito: Faturas de compras de materiais e insumos industriais ou de construção.'
+    descricao: 'Compras de matérias subsidiárias, combustíveis, lubrificantes e materiais de consumo.',
+    regrasLancamento: 'Débito: Facturas de compras de materiais industriais ou de construção.'
   },
   {
     codigo: '2.1.7',
     nome: 'Devoluções de compras',
     classe: 2,
-    classeNome: 'Classe 2 — Inventários e Ativos Biológicos',
+    classeNome: 'Classe 2 — Inventários e Activos Biológicos',
     natureza: 'Credora',
     tipo: 'Patrimonial',
     descricao: 'Devolução de compras de bens aos fornecedores.',
@@ -419,17 +419,17 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     codigo: '2.1.8',
     nome: 'Descontos e abatimentos em compras',
     classe: 2,
-    classeNome: 'Classe 2 — Inventários e Ativos Biológicos',
+    classeNome: 'Classe 2 — Inventários e Activos Biológicos',
     natureza: 'Credora',
     tipo: 'Patrimonial',
-    descricao: 'Descontos comerciais obtidos nas faturas dos fornecedores.',
-    regrasLancamento: 'Crédito: Valor dos descontos comerciais obtidos fora da fatura inicial.'
+    descricao: 'Descontos comerciais obtidos nas facturas dos fornecedores.',
+    regrasLancamento: 'Crédito: Valor dos descontos comerciais obtidos fora da factura inicial.'
   },
   {
     codigo: '2.2',
     nome: 'MERCADORIAS',
     classe: 2,
-    classeNome: 'Classe 2 — Inventários e Ativos Biológicos',
+    classeNome: 'Classe 2 — Inventários e Activos Biológicos',
     natureza: 'Devedora',
     tipo: 'Patrimonial',
     descricao: 'Existências físicas de mercadorias em armazém ou em trânsito.',
@@ -439,51 +439,51 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     codigo: '2.2.3',
     nome: 'Mercadorias em armazém',
     classe: 2,
-    classeNome: 'Classe 2 — Inventários e Ativos Biológicos',
+    classeNome: 'Classe 2 — Inventários e Activos Biológicos',
     natureza: 'Devedora',
     tipo: 'Patrimonial',
     descricao: 'Produtos armazenados disponíveis para comercialização imediata.',
-    regrasLancamento: 'Débito: Stock de fecho / entradas. Crédito: Custo das mercadorias vendidas.'
+    regrasLancamento: 'Débito: Existências de fecho / entradas. Crédito: Custo dos inventários vendidos.'
   },
   {
     codigo: '2.3',
     nome: 'PRODUTOS ACABADOS E INTERMÉDIOS',
     classe: 2,
-    classeNome: 'Classe 2 — Inventários e Ativos Biológicos',
+    classeNome: 'Classe 2 — Inventários e Activos Biológicos',
     natureza: 'Devedora',
     tipo: 'Patrimonial',
-    descricao: 'Bens resultantes da atividade produtiva da empresa prontos para venda.',
+    descricao: 'Bens resultantes da actividade produtiva da empresa prontos para venda.',
     regrasLancamento: 'Débito: Produção acabada ao custo de fabrico. Crédito: Saída por venda.'
   },
   {
     codigo: '2.6',
     nome: 'MATÉRIAS-PRIMAS, AUXILIARES E MATERIAIS',
     classe: 2,
-    classeNome: 'Classe 2 — Inventários e Ativos Biológicos',
+    classeNome: 'Classe 2 — Inventários e Activos Biológicos',
     natureza: 'Devedora',
     tipo: 'Patrimonial',
-    descricao: 'Insumos, combustíveis, embalagens e peças em armazém.',
+    descricao: 'Matérias-primas, combustíveis, embalagens e peças em armazém.',
     regrasLancamento: 'Débito: Entrada de materiais em armazém. Crédito: Consumo na produção/obras.'
   },
   {
     codigo: '2.7',
-    nome: 'ATIVOS BIOLÓGICOS',
+    nome: 'ACTIVOS BIOLÓGICOS',
     classe: 2,
-    classeNome: 'Classe 2 — Inventários e Ativos Biológicos',
+    classeNome: 'Classe 2 — Inventários e Activos Biológicos',
     natureza: 'Devedora',
     tipo: 'Patrimonial',
-    descricao: 'Animais e plantas vivos (de produção ou consumíveis) para atividade agrícola/pecuária.',
+    descricao: 'Animais e plantas vivos (de produção ou consumíveis) para actividade agrícola/pecuária.',
     regrasLancamento: 'Débito: Nascimento ou aquisição de animais/plantas. Crédito: Abate ou venda.'
   },
   {
     codigo: '2.10',
     nome: 'ADIANTAMENTOS POR CONTA DE COMPRAS',
     classe: 2,
-    classeNome: 'Classe 2 — Inventários e Ativos Biológicos',
+    classeNome: 'Classe 2 — Inventários e Activos Biológicos',
     natureza: 'Devedora',
     tipo: 'Patrimonial',
-    descricao: 'Entregas efetuadas previamente a fornecedores por conta de compras futuras.',
-    regrasLancamento: 'Débito: Adiantamento efetuado. Crédito: Anulação aquando da receção da fatura definitiva.'
+    descricao: 'Entregas efectuadas previamente a fornecedores por conta de compras futuras.',
+    regrasLancamento: 'Débito: Adiantamento efectuado. Crédito: Anulação aquando da recepção da factura definitiva.'
   },
 
   // ==========================================
@@ -497,16 +497,16 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     natureza: 'Devedora',
     tipo: 'Patrimonial',
     descricao: 'Participações de capital em subsidiárias, associadas e títulos de longo prazo.',
-    regrasLancamento: 'Débito: Subscrição ou compra de quotas/ações. Crédito: Venda da participação.'
+    regrasLancamento: 'Débito: Subscrição ou compra de quotas/acções. Crédito: Venda da participação.'
   },
   {
     codigo: '3.2',
-    nome: 'ATIVOS TANGÍVEIS',
+    nome: 'ACTIVOS TANGÍVEIS',
     classe: 3,
     classeNome: 'Classe 3 — Investimentos de capital',
     natureza: 'Devedora',
     tipo: 'Patrimonial',
-    descricao: 'Bens corpóreos imobilizados de uso duradouro destinados à atividade operacional.',
+    descricao: 'Bens corpóreos imobilizados de uso duradouro destinados à actividade operacional.',
     regrasLancamento: 'Debita-se pelo custo de aquisição ou construção. Credita-se por abate ou alienação.'
   },
   {
@@ -537,7 +537,7 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     natureza: 'Devedora',
     tipo: 'Patrimonial',
     descricao: 'Móveis de escritório, secretárias, cadeiras e aparelhos de ar condicionado.',
-    regrasLancamento: 'Débito: Faturas de mobiliário corporativo.'
+    regrasLancamento: 'Débito: Facturas de mobiliário corporativo.'
   },
   {
     codigo: '3.2.4',
@@ -546,7 +546,7 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     classeNome: 'Classe 3 — Investimentos de capital',
     natureza: 'Devedora',
     tipo: 'Patrimonial',
-    descricao: 'Viaturas ligeiras de passageiros, camiões de carga, carrinhas e tratores.',
+    descricao: 'Viaturas ligeiras de passageiros, camiões de carga, carrinhas e tractores.',
     regrasLancamento: 'Débito: Compra de veículos automóveis corporativos.'
   },
   {
@@ -561,7 +561,7 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
   },
   {
     codigo: '3.3',
-    nome: 'ATIVOS INTANGÍVEIS',
+    nome: 'ACTIVOS INTANGÍVEIS',
     classe: 3,
     classeNome: 'Classe 3 — Investimentos de capital',
     natureza: 'Devedora',
@@ -577,7 +577,7 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     natureza: 'Devedora',
     tipo: 'Patrimonial',
     descricao: 'Sistemas informáticos de gestão, software de contabilidade e licenças corporativas.',
-    regrasLancamento: 'Débito: Licenciamento do software Payroll Tech MZ ERP Cloud.'
+    regrasLancamento: 'Débito: Licenciamento do software ClickPay ERP Cloud.'
   },
   {
     codigo: '3.8',
@@ -586,8 +586,8 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     classeNome: 'Classe 3 — Investimentos de capital',
     natureza: 'Credora',
     tipo: 'Patrimonial',
-    descricao: 'Depreciações e amortizações acumuladas do imobilizado tangível e intangível.',
-    regrasLancamento: 'Credita-se pela quota anual de depreciação. Debita-se pelo abate do bem.'
+    descricao: 'Depreciações e amortizações acumuladas dos activos tangíveis e intangíveis.',
+    regrasLancamento: 'Credita-se pela quota anual de amortização. Debita-se pelo abate do bem.'
   },
 
   // ==========================================
@@ -601,7 +601,7 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     natureza: 'Devedora',
     tipo: 'Patrimonial',
     descricao: 'Direitos de crédito sobre clientes resultantes da venda de bens ou prestação de serviços.',
-    regrasLancamento: 'Debita-se pelas faturas emitidas. Credita-se pelos recebimentos ou notas de crédito.'
+    regrasLancamento: 'Debita-se pelas facturas emitidas. Credita-se pelos recebimentos ou notas de crédito.'
   },
   {
     codigo: '4.1.1',
@@ -610,8 +610,8 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     classeNome: 'Classe 4 — Contas a receber, contas a pagar, acréscimos e diferimentos',
     natureza: 'Devedora',
     tipo: 'Patrimonial',
-    descricao: 'Saldos em aberto faturados a clientes pendentes de pagamento.',
-    regrasLancamento: 'Débito: Emissão da Fatura com IVA. Crédito: Liquidação por transferência bancária ou M-Pesa.'
+    descricao: 'Saldos em aberto facturados a clientes pendentes de pagamento.',
+    regrasLancamento: 'Débito: Emissão da Factura com IVA. Crédito: Liquidação por transferência bancária ou M-Pesa.'
   },
   {
     codigo: '4.1.9',
@@ -621,7 +621,7 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     natureza: 'Credora',
     tipo: 'Patrimonial',
     descricao: 'Valores recebidos antecipadamente de clientes por conta de serviços ou mercadorias futuras.',
-    regrasLancamento: 'Crédito: Recebimento do sinal do cliente. Débito: Emissão da fatura definitiva.'
+    regrasLancamento: 'Crédito: Recebimento do sinal do cliente. Débito: Emissão da factura definitiva.'
   },
   {
     codigo: '4.2',
@@ -631,7 +631,7 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     natureza: 'Credora',
     tipo: 'Patrimonial',
     descricao: 'Dívidas e obrigações a pagar a fornecedores por compras e serviços prestados.',
-    regrasLancamento: 'Credita-se pelas faturas recebidas. Debita-se pelos pagamentos efetuados.'
+    regrasLancamento: 'Credita-se pelas facturas recebidas. Debita-se pelos pagamentos efectuados.'
   },
   {
     codigo: '4.2.1',
@@ -640,8 +640,8 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     classeNome: 'Classe 4 — Contas a receber, contas a pagar, acréscimos e diferimentos',
     natureza: 'Credora',
     tipo: 'Patrimonial',
-    descricao: 'Saldos devedores a fornecedores por faturas comerciais pendentes de liquidação.',
-    regrasLancamento: 'Crédito: Entrada da fatura do fornecedor com IVA. Débito: Pagamento por banco ou dinheiro.'
+    descricao: 'Saldos credores a favor de fornecedores por facturas comerciais pendentes de liquidação.',
+    regrasLancamento: 'Crédito: Entrada da factura do fornecedor com IVA. Débito: Pagamento por banco ou numerário.'
   },
   {
     codigo: '4.2.9',
@@ -651,7 +651,7 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     natureza: 'Devedora',
     tipo: 'Patrimonial',
     descricao: 'Adiantamentos financeiros concedidos a fornecedores.',
-    regrasLancamento: 'Débito: Transferência de sinal. Crédito: Liquidação na fatura do fornecedor.'
+    regrasLancamento: 'Débito: Transferência de sinal. Crédito: Liquidação na factura do fornecedor.'
   },
   {
     codigo: '4.3',
@@ -710,8 +710,8 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     classeNome: 'Classe 4 — Contas a receber, contas a pagar, acréscimos e diferimentos',
     natureza: 'Credora',
     tipo: 'Patrimonial',
-    descricao: 'Retenções na fonte efetuadas na folha salarial ou a prestadores de serviços.',
-    regrasLancamento: 'Credita-se pela retenção no pagamento. Debita-se pela entrega da Guia M/20 na AT.'
+    descricao: 'Retenções na fonte efectuadas na folha salarial ou a prestadores de serviços.',
+    regrasLancamento: 'Credita-se pela retenção no pagamento. Debita-se pela entrega da Guia M/19 na AT.'
   },
   {
     codigo: '4.4.2.1',
@@ -721,7 +721,7 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     natureza: 'Credora',
     tipo: 'Patrimonial',
     descricao: 'IRPS retido na fonte aos trabalhadores na folha mensal de salários a entregar à AT até ao dia 20.',
-    regrasLancamento: 'Crédito: Retenção no processamento do mapa de salários. Débito: Liquidação da Guia M/20 no banco.'
+    regrasLancamento: 'Crédito: Retenção no processamento do mapa de salários. Débito: Liquidação da Guia M/19 no banco.'
   },
   {
     codigo: '4.4.2.2',
@@ -730,7 +730,7 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     classeNome: 'Classe 4 — Contas a receber, contas a pagar, acréscimos e diferimentos',
     natureza: 'Credora',
     tipo: 'Patrimonial',
-    descricao: 'Retenção na fonte a trabalhadores independentes e prestadores de serviços sem fatura formal.',
+    descricao: 'Retenção na fonte a trabalhadores independentes e prestadores de serviços sem factura formal.',
     regrasLancamento: 'Crédito: Retenção no pagamento de honorários. Débito: Pagamento na repartição de finanças.'
   },
   {
@@ -740,7 +740,7 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     classeNome: 'Classe 4 — Contas a receber, contas a pagar, acréscimos e diferimentos',
     natureza: 'Mista',
     tipo: 'Patrimonial',
-    descricao: 'Operações de IVA suportado, dedutível, liquidado e apuramento mensal (Declaração M/01).',
+    descricao: 'Operações de IVA suportado, dedutível, liquidado e apuramento mensal (Declaração Modelo A).',
     regrasLancamento: 'Registo de débitos (suportado/dedutível) e créditos (liquidado) do imposto.'
   },
   {
@@ -751,7 +751,7 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     natureza: 'Devedora',
     tipo: 'Patrimonial',
     descricao: 'IVA de 16% pago aos fornecedores nas compras de bens e serviços.',
-    regrasLancamento: 'Débito: Destaque do IVA em faturas de fornecedores com NUIT.'
+    regrasLancamento: 'Débito: Destaque do IVA em facturas de fornecedores com NUIT.'
   },
   {
     codigo: '4.4.3.2',
@@ -760,7 +760,7 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     classeNome: 'Classe 4 — Contas a receber, contas a pagar, acréscimos e diferimentos',
     natureza: 'Devedora',
     tipo: 'Patrimonial',
-    descricao: 'Parcela de IVA suportado legally passível de dedução na declaração M/01.',
+    descricao: 'Parcela de IVA suportado legalmente passível de dedução na declaração Modelo A.',
     regrasLancamento: 'Débito: IVA dedutível do mês.'
   },
   {
@@ -770,8 +770,8 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     classeNome: 'Classe 4 — Contas a receber, contas a pagar, acréscimos e diferimentos',
     natureza: 'Credora',
     tipo: 'Patrimonial',
-    descricao: 'IVA de 16% cobrado aos clientes nas faturas de vendas e serviços.',
-    regrasLancamento: 'Crédito: IVA faturado nas vendas e serviços.'
+    descricao: 'IVA de 16% cobrado aos clientes nas facturas de vendas e serviços.',
+    regrasLancamento: 'Crédito: IVA facturado nas vendas e serviços.'
   },
   {
     codigo: '4.4.3.4',
@@ -780,8 +780,8 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     classeNome: 'Classe 4 — Contas a receber, contas a pagar, acréscimos e diferimentos',
     natureza: 'Credora',
     tipo: 'Patrimonial',
-    descricao: 'Saldo devedor ao Estado quando IVA Liquidado é superior ao IVA Dedutível.',
-    regrasLancamento: 'Crédito: Transferência de apuramento mensal de IVA. Débito: Pagamento da guia à AT.'
+    descricao: 'Saldo credor a entregar ao Estado quando o IVA Liquidado é superior ao IVA Dedutível.',
+    regrasLancamento: 'Crédito: Transferência de apuramento mensal de IVA. Débito: Pagamento da guia na AT.'
   },
   {
     codigo: '4.4.3.5',
@@ -790,8 +790,8 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     classeNome: 'Classe 4 — Contas a receber, contas a pagar, acréscimos e diferimentos',
     natureza: 'Devedora',
     tipo: 'Patrimonial',
-    descricao: 'Crédito do contribuinte a transportar para o mês seguinte quando IVA Dedutível excede IVA Liquidado.',
-    regrasLancamento: 'Débito: Saldo credor de IVA a recuperar do mês.'
+    descricao: 'Crédito do contribuinte a transportar para o mês seguinte quando o IVA Dedutível excede o IVA Liquidado.',
+    regrasLancamento: 'Débito: Saldo de IVA a recuperar do mês.'
   },
   {
     codigo: '4.4.9',
@@ -810,8 +810,8 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     classeNome: 'Classe 4 — Contas a receber, contas a pagar, acréscimos e diferimentos',
     natureza: 'Credora',
     tipo: 'Patrimonial',
-    descricao: 'Contribuições obrigatórias de Segurança Social apuradas no mapa mensal SISSMO a pagar até dia 10 do mês seguinte (Decreto nº 51/2017).',
-    regrasLancamento: 'Crédito: Lançamento do mapa salarial (3% retido + 4% encargo patronal). Débito: Pagamento da guia SISSMO.'
+    descricao: 'Contribuições obrigatórias de Segurança Social apuradas no mapa mensal SISSMO a pagar até ao dia 10 do mês seguinte (Decreto nº 51/2017).',
+    regrasLancamento: 'Crédito: Lançamento da folha salarial (3% retido + 4% encargo patronal). Débito: Pagamento da guia SISSMO.'
   },
   {
     codigo: '4.5',
@@ -821,7 +821,7 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     natureza: 'Mista',
     tipo: 'Patrimonial',
     descricao: 'Contas com o pessoal, órgãos sociais, sócios e devedores/credores diversos.',
-    regrasLancamento: 'Agrupa adiantamentos e salários a pagar ao pessoal e transações com sócios.'
+    regrasLancamento: 'Agrupa adiantamentos e salários a pagar ao pessoal e transacções com sócios.'
   },
   {
     codigo: '4.5.2',
@@ -831,7 +831,7 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     natureza: 'Credora',
     tipo: 'Patrimonial',
     descricao: 'Obrigações salariais e adiantamentos com o quadro de pessoal da empresa.',
-    regrasLancamento: 'Subcontas para salários líquidos a pagar e vales concedidos.'
+    regrasLancamento: 'Subcontas para remunerações líquidas a pagar e adiantamentos concedidos.'
   },
   {
     codigo: '4.5.2.1',
@@ -840,18 +840,18 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     classeNome: 'Classe 4 — Contas a receber, contas a pagar, acréscimos e diferimentos',
     natureza: 'Credora',
     tipo: 'Patrimonial',
-    descricao: 'Montante líquido líquido que a empresa deve aos trabalhadores após deduções legais de IRPS e INSS.',
-    regrasLancamento: 'Crédito: Processamento do mapa mensal de vencimentos. Débito: Transferência dos salários no banco.'
+    descricao: 'Montante líquido que a empresa deve aos trabalhadores após deduções legais de IRPS e INSS.',
+    regrasLancamento: 'Crédito: Processamento mensal da folha de vencimentos. Débito: Transferência dos salários no banco.'
   },
   {
     codigo: '4.5.2.2',
-    nome: 'Adiantamentos e Vales ao Pessoal',
+    nome: 'Adiantamentos ao pessoal (Vales de Salário)',
     classe: 4,
     classeNome: 'Classe 4 — Contas a receber, contas a pagar, acréscimos e diferimentos',
     natureza: 'Devedora',
     tipo: 'Patrimonial',
     descricao: 'Vales e adiantamentos de salário concedidos aos trabalhadores antes da data habitual de pagamento.',
-    regrasLancamento: 'Débito: Concessão do vale via M-Pesa ou banco. Crédito: Desconto efetuado no fecho do mês.'
+    regrasLancamento: 'Débito: Concessão do vale via M-Pesa ou banco. Crédito: Desconto efectuado no fecho do mês.'
   },
 
   // ==========================================
@@ -908,8 +908,8 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     classeNome: 'Classe 6 — Gastos e perdas',
     natureza: 'Devedora',
     tipo: 'Resultados',
-    descricao: 'Custo das mercadorias vendidas e das matérias-primas e insumos consumidos na atividade.',
-    regrasLancamento: 'Debita-se pelo valor das saídas de stock para venda ou consumo produtivo.'
+    descricao: 'Custo das mercadorias vendidas e das matérias-primas e materiais consumidos na actividade.',
+    regrasLancamento: 'Debita-se pelo valor das saídas de existências para venda ou consumo produtivo.'
   },
   {
     codigo: '6.1.1',
@@ -918,7 +918,7 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     classeNome: 'Classe 6 — Gastos e perdas',
     natureza: 'Devedora',
     tipo: 'Resultados',
-    descricao: 'Custo direto das mercadorias e materiais que originaram as receitas do período.',
+    descricao: 'Custo directo das mercadorias e matérias que originaram os rendimentos do período.',
     regrasLancamento: 'Débito: Saída de armazém ao custo histórico de aquisição.'
   },
   {
@@ -929,7 +929,7 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     natureza: 'Devedora',
     tipo: 'Resultados',
     descricao: 'Custo de aquisição de mercadorias revendidas aos clientes.',
-    regrasLancamento: 'Débito: Registo do Custo das Mercadorias Vendidas.'
+    regrasLancamento: 'Débito: Registo do Custo dos Inventários Vendidos.'
   },
   {
     codigo: '6.2',
@@ -938,8 +938,8 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     classeNome: 'Classe 6 — Gastos e perdas',
     natureza: 'Devedora',
     tipo: 'Resultados',
-    descricao: 'Remunerações ilíquidas dos órgãos sociais e trabalhadores, encargos patronais de INSS e seguros.',
-    regrasLancamento: 'Debita-se mensalmente pelo valor bruto da folha salarial e encargos da empresa.'
+    descricao: 'Remunerações ilíquidas dos órgãos sociais e trabalhadores, encargos sobre remunerações (INSS) e seguros.',
+    regrasLancamento: 'Debita-se mensalmente pelo valor ilíquido da folha salarial e encargos da empresa.'
   },
   {
     codigo: '6.2.1',
@@ -948,18 +948,18 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     classeNome: 'Classe 6 — Gastos e perdas',
     natureza: 'Devedora',
     tipo: 'Resultados',
-    descricao: 'Honorários e salários dos administradores e gerentes da sociedade.',
+    descricao: 'Remunerações dos administradores e gerentes da sociedade.',
     regrasLancamento: 'Débito pelo valor ilíquido das remunerações dos gerentes.'
   },
   {
     codigo: '6.2.2',
-    nome: 'Remunerações dos trabalhadores (Salários Brutos)',
+    nome: 'Remunerações dos trabalhadores (Salários Ilíquidos)',
     classe: 6,
     classeNome: 'Classe 6 — Gastos e perdas',
     natureza: 'Devedora',
     tipo: 'Resultados',
-    descricao: 'Vencimentos base, horas extras, subsídios e bónus ilíquidos dos empregados.',
-    regrasLancamento: 'Débito: Total dos salários brutos no mapa de processamento mensal.'
+    descricao: 'Vencimentos base, horas extraordinárias, subsídios e prémios ilíquidos dos trabalhadores.',
+    regrasLancamento: 'Débito: Total dos salários ilíquidos na folha de processamento mensal.'
   },
   {
     codigo: '6.2.3',
@@ -969,7 +969,7 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     natureza: 'Devedora',
     tipo: 'Resultados',
     descricao: 'Contribuição obrigatória de 4% a cargo da entidade patronal para o INSS.',
-    regrasLancamento: 'Débito: 4% sobre a massa salarial bruta contra crédito em 4.4.9.1 INSS.'
+    regrasLancamento: 'Débito: 4% sobre a massa salarial ilíquida contra crédito em 4.4.9.1 INSS.'
   },
   {
     codigo: '6.2.7',
@@ -979,7 +979,7 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     natureza: 'Devedora',
     tipo: 'Resultados',
     descricao: 'Prémio do seguro de acidentes de trabalho obrigatório por lei em Moçambique.',
-    regrasLancamento: 'Débito: Faturas de seguradoras da apólice de acidentes de trabalho.'
+    regrasLancamento: 'Débito: Facturas de seguradoras da apólice de acidentes de trabalho.'
   },
   {
     codigo: '6.3',
@@ -989,8 +989,8 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     natureza: 'Devedora',
     tipo: 'Resultados',
     nivel: 'Integradora',
-    descricao: 'Gastos operacionais com energia, água, combustíveis, rendas, comunicações e honorários.',
-    regrasLancamento: 'Debita-se pelo valor base (sem IVA) das faturas de serviços consumidos.'
+    descricao: 'Gastos operacionais com água, electricidade, combustíveis, rendas, comunicações e honorários.',
+    regrasLancamento: 'Debita-se pelo valor base (sem IVA) das facturas de serviços consumidos.'
   },
   {
     codigo: '6.3.2',
@@ -1000,8 +1000,8 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     natureza: 'Devedora',
     tipo: 'Resultados',
     nivel: 'Movimento',
-    descricao: 'Subcontratações, serviços especializados, manutenção e despesas operacionais correntes de terceiros.',
-    regrasLancamento: 'Débito: Faturas de prestação de serviços técnicos, manutenção e outros serviços externos.'
+    descricao: 'Subcontratos, serviços especializados, manutenção e despesas operacionais correntes de terceiros.',
+    regrasLancamento: 'Débito: Facturas de prestação de serviços técnicos, manutenção e outros serviços externos.'
   },
   {
     codigo: '6.3.2.1.1',
@@ -1011,7 +1011,7 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     natureza: 'Devedora',
     tipo: 'Resultados',
     descricao: 'Consumos de água potável para uso nas instalações da empresa.',
-    regrasLancamento: 'Débito: Faturas de água.'
+    regrasLancamento: 'Débito: Facturas de água.'
   },
   {
     codigo: '6.3.2.1.2',
@@ -1020,8 +1020,8 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     classeNome: 'Classe 6 — Gastos e perdas',
     natureza: 'Devedora',
     tipo: 'Resultados',
-    descricao: 'Energia elétrica fornecida pela Electricidade de Moçambique (EDM).',
-    regrasLancamento: 'Débito: Recibos Credelec ou faturas de energia elétrica.'
+    descricao: 'Energia eléctrica fornecida pela Electricidade de Moçambique (EDM).',
+    regrasLancamento: 'Débito: Recibos Credelec ou facturas de energia eléctrica.'
   },
   {
     codigo: '6.3.2.1.3',
@@ -1031,7 +1031,7 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     natureza: 'Devedora',
     tipo: 'Resultados',
     descricao: 'Abastecimento de viaturas de serviço e geradores de emergência.',
-    regrasLancamento: 'Débito: Talões e faturas de abastecimento de combustível.'
+    regrasLancamento: 'Débito: Talões e facturas de abastecimento de combustível.'
   },
   {
     codigo: '6.3.2.2.4',
@@ -1040,8 +1040,8 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     classeNome: 'Classe 6 — Gastos e perdas',
     natureza: 'Devedora',
     tipo: 'Resultados',
-    descricao: 'Serviços de internet de banda larga, telefonia móvel corporativa e comunicações.',
-    regrasLancamento: 'Débito: Faturas de operadoras de telecomunicações.'
+    descricao: 'Serviços de internet de banda larga, rede móvel corporativa e comunicações.',
+    regrasLancamento: 'Débito: Facturas de operadoras de telecomunicações.'
   },
   {
     codigo: '6.3.2.2.5',
@@ -1051,7 +1051,7 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     natureza: 'Devedora',
     tipo: 'Resultados',
     descricao: 'Serviços profissionais prestados por contabilistas certificados OCAM, advogados e auditores.',
-    regrasLancamento: 'Débito: Faturas de honorários profissionais de terceiros.'
+    regrasLancamento: 'Débito: Facturas de honorários profissionais de terceiros.'
   },
   {
     codigo: '6.3.2.3.2',
@@ -1061,7 +1061,7 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     natureza: 'Devedora',
     tipo: 'Resultados',
     descricao: 'Arrendamento mensal do imóvel das instalações administrativas ou industriais.',
-    regrasLancamento: 'Débito: Recibos/faturas de renda do imóvel corporativo.'
+    regrasLancamento: 'Débito: Recibos/facturas de renda do imóvel corporativo.'
   },
   {
     codigo: '6.5',
@@ -1070,7 +1070,7 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     classeNome: 'Classe 6 — Gastos e perdas',
     natureza: 'Devedora',
     tipo: 'Resultados',
-    descricao: 'Depreciação e amortização anual de ativos tangíveis e intangíveis.',
+    descricao: 'Depreciação e amortização anual de activos tangíveis e intangíveis.',
     regrasLancamento: 'Débito: Quota de amortização do exercício (Decreto 28/2014).'
   },
   {
@@ -1081,7 +1081,7 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     natureza: 'Devedora',
     tipo: 'Resultados',
     descricao: 'Impostos autárquicos, imposto de selo, taxas aduaneiras e donativos.',
-    regrasLancamento: 'Débito: Guias de impostos autárquicos e despesas operacionais diversas.'
+    regrasLancamento: 'Débito: Guias de impostos autárquicos e gastos operacionais diversos.'
   },
   {
     codigo: '6.9',
@@ -1104,8 +1104,8 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     classeNome: 'Classe 7 — Rendimentos e ganhos',
     natureza: 'Credora',
     tipo: 'Resultados',
-    descricao: 'Receita proveniente da venda de mercadorias e produtos acabados no mercado.',
-    regrasLancamento: 'Credita-se pelo valor base (sem IVA) das faturas emitidas aos clientes.'
+    descricao: 'Rendimento proveniente da venda de mercadorias e produtos acabados no mercado.',
+    regrasLancamento: 'Credita-se pelo valor base (sem IVA) das facturas emitidas aos clientes.'
   },
   {
     codigo: '7.1.1',
@@ -1114,18 +1114,18 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     classeNome: 'Classe 7 — Rendimentos e ganhos',
     natureza: 'Credora',
     tipo: 'Resultados',
-    descricao: 'Faturação de vendas de mercadorias no mercado nacional.',
-    regrasLancamento: 'Crédito: Preço de venda base das faturas emitidas.'
+    descricao: 'Facturação de vendas de mercadorias no mercado nacional.',
+    regrasLancamento: 'Crédito: Preço de venda base das facturas emitidas.'
   },
   {
     codigo: '7.2',
-    nome: 'PRESTAÇÃO DE SERVIÇOS',
+    nome: 'PRESTAÇÕES DE SERVIÇOS',
     classe: 7,
     classeNome: 'Classe 7 — Rendimentos e ganhos',
     natureza: 'Credora',
     tipo: 'Resultados',
-    descricao: 'Receita gerada pela prestação de serviços, empreitadas e consultorias técnicas.',
-    regrasLancamento: 'Credita-se pelo valor base faturado pelas prestações de serviços.'
+    descricao: 'Rendimento gerado pela prestação de serviços, empreitadas e consultorias técnicas.',
+    regrasLancamento: 'Credita-se pelo valor base facturado pelas prestações de serviços.'
   },
   {
     codigo: '7.6',
@@ -1134,7 +1134,7 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     classeNome: 'Classe 7 — Rendimentos e ganhos',
     natureza: 'Credora',
     tipo: 'Resultados',
-    descricao: 'Subsídios à exploração, ganhos em inventários e receitas suplementares.',
+    descricao: 'Subsídios à exploração, ganhos em inventários e rendimentos suplementares.',
     regrasLancamento: 'Crédito: Recebimento de subsídios ou rendimentos diversos.'
   },
   {
@@ -1159,7 +1159,7 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     natureza: 'Mista',
     tipo: 'Resultados',
     descricao: 'Diferença entre Rendimentos Operacionais (Classe 7) e Gastos Operacionais (Classe 6).',
-    regrasLancamento: 'Apuramento do lucro operacional bruto do exercício.'
+    regrasLancamento: 'Apuramento do resultado operacional bruto do exercício.'
   },
   {
     codigo: '8.2',
@@ -1178,7 +1178,7 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     classeNome: 'Classe 8 — Resultados',
     natureza: 'Mista',
     tipo: 'Resultados',
-    descricao: 'Resultado das atividades correntes antes de impostos (Lucro Contabilístico / RAI).',
+    descricao: 'Resultado das actividades correntes antes de impostos (Resultado Antes de Impostos / RAI).',
     regrasLancamento: 'Soma dos resultados operacionais e financeiros.'
   },
   {
@@ -1198,7 +1198,7 @@ export const PLANO_CONTAS_PGC_MOZAMBIQUE: PgcConta[] = [
     classeNome: 'Classe 8 — Resultados',
     natureza: 'Mista',
     tipo: 'Resultados',
-    descricao: 'Lucro Líquido final do exercício após deduções do IRPC a transferir para o Capital Próprio (5.9).',
+    descricao: 'Resultado Líquido final do exercício após deduções do IRPC a transferir para o Capital Próprio (5.9).',
     regrasLancamento: 'Saldo final definitivo das operações da empresa no período.'
   }
 ];

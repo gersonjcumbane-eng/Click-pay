@@ -104,7 +104,7 @@ export const LeftModuleNav: React.FC<LeftModuleNavProps> = ({
       {/* Brand Lockup */}
       <div className="flex items-center gap-3 px-1 pb-3 border-b border-slate-200">
         <img
-          src="/assets/aistudio/clickpay-logo-transparente_050e4e60.png"
+          src="/assets/brand/clickpay-logo.png"
           alt="ClickPay"
           className="h-11 w-auto object-contain shrink-0"
           referrerPolicy="no-referrer"
@@ -189,7 +189,7 @@ export const LeftModuleNav: React.FC<LeftModuleNavProps> = ({
           </span>
         </button>
 
-        {/* 2. Assistente IA */}
+        {/* 2. Automação Fiscal */}
         <button
           type="button"
           onClick={() => {
@@ -204,7 +204,7 @@ export const LeftModuleNav: React.FC<LeftModuleNavProps> = ({
         >
           <span className="flex items-center gap-2.5 min-w-0">
             <Brain size={15} className="shrink-0" />
-            <span className="text-xs truncate">ClickPay IA</span>
+            <span className="text-xs truncate">Automação Fiscal</span>
           </span>
           {(isBronze || isSilver) && (
             <span title="Requer Plano Empresarial (Gold)" className="shrink-0">

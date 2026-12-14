@@ -762,7 +762,7 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
             title="ClickPay"
           >
             <img 
-              src="/assets/aistudio/clickpay-logo-transparente_050e4e60.png" 
+              src="/assets/brand/clickpay-logo.png" 
               alt="ClickPay · Sua Empresa num Clique" 
               className="h-24 w-auto mx-auto object-contain pointer-events-none"
               referrerPolicy="no-referrer"

@@ -18,7 +18,7 @@ interface SystemQrModalProps {
   onClose: () => void;
 }
 
-export const CLICKPAY_LOGO_PATH = '/assets/aistudio/clickpay-logo-transparente_050e4e60.png';
+export const CLICKPAY_LOGO_PATH = '/assets/brand/clickpay-logo.png';
 export const CLICKPAY_PRODUCTION_URL = 'https://clickpay.co.mz/';
 
 export function getLiveDomainUrl(): string {

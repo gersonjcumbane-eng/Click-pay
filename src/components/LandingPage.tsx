@@ -52,7 +52,7 @@ export default function LandingPage({
             title="ClickPay"
           >
             <img
-              src="/assets/aistudio/clickpay-logo-transparente_050e4e60.png"
+              src="/assets/brand/clickpay-logo.png"
               alt="ClickPay · Sua Empresa num Clique"
               className="h-11 w-auto object-contain pointer-events-none"
               referrerPolicy="no-referrer"
@@ -103,8 +103,8 @@ export default function LandingPage({
             </h1>
 
             <p className="text-[15px] sm:text-base text-slate-600 leading-relaxed max-w-2xl">
-              Emita faturas A4 em Meticais, calcule salários com IRPS e INSS, execute pagamentos via
-              carteira móvel e gerencie a sua contabilidade numa plataforma concebida para empresas
+              Emita facturas A4 em Meticais, calcule salários com IRPS e INSS, execute pagamentos via
+              carteira móvel e gere a sua contabilidade numa plataforma concebida para empresas
               em Moçambique.
             </p>
 
@@ -296,9 +296,9 @@ export default function LandingPage({
                 ClickPay Moçambique
               </h2>
               <p className="text-sm text-slate-600 leading-relaxed max-w-2xl">
-                Desenvolvemos tecnologia de faturação eletrónica e gestão empresarial concebida para a
+                Desenvolvemos tecnologia de facturação electrónica e gestão empresarial concebida para a
                 realidade fiscal e laboral de Moçambique. A nossa plataforma reúne emissão de
-                faturas A4 em Meticais, processamento documental de salários com IRPS e INSS e
+                facturas A4 em Meticais, processamento documental de salários com IRPS e INSS e
                 contabilidade PGC-NIRF.
               </p>
             </div>
@@ -341,7 +341,7 @@ export default function LandingPage({
                 <p className="text-xs font-semibold text-slate-950">Visão</p>
               </div>
               <p className="text-[13px] text-slate-600 leading-relaxed">
-                Ser a plataforma de referência em faturação eletrónica e gestão empresarial em
+                Ser a plataforma de referência em facturação electrónica e gestão empresarial em
                 Moçambique, reconhecida pela fiabilidade e conformidade contínua.
               </p>
             </div>
@@ -357,7 +357,7 @@ export default function LandingPage({
                 <li>• Rigor na conformidade fiscal e laboral</li>
                 <li>• Transparência de preços em Meticais</li>
                 <li>• Segurança e integridade da informação</li>
-                <li>• Excelência documental em faturação A4</li>
+                <li>• Excelência documental em facturação A4</li>
               </ul>
             </div>
           </div>

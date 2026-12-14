@@ -349,7 +349,7 @@ const PRESETS_IMOBILIZADO: Array<{
   { label: 'Equipamento Básico / Máquinas (16.67%)', conta: '3.2.2', taxa: 16.67 },
   { label: 'Edifícios e Construções Industriais (4%)', conta: '3.2.1', taxa: 4 },
   { label: 'Ferramentas e Utensílios (25%)', conta: '3.2.6', taxa: 25 },
-  { label: 'Software e Ativos Intangíveis (33.33%)', conta: '3.3.5', taxa: 33.33 }
+  { label: 'Software e Activos Intangíveis (33.33%)', conta: '3.3.5', taxa: 33.33 }
 ];
 
 const CONTAS_BANCARIAS_OPCOES = [
@@ -885,18 +885,18 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
       });
       if ((res.headers.get('content-type') || '').includes('application/json')) {
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Erro ao registar ativo.');
+        if (!res.ok) throw new Error(data.error || 'Erro ao registar activo.');
       } else {
         addAtivoImobilizado(payload);
       }
-      showSuccess('Bem registado na ficha do Ativo Imobilizado!');
+      showSuccess('Bem registado na ficha do Activo Imobilizado!');
       setImobDesc('');
       setImobValorAq('');
       setImobValorRes('0');
       setImobFornecedor('');
       await loadAllAccounting();
     } catch (err: any) {
-      showError(err.message || 'Erro ao registar ativo imobilizado.');
+      showError(err.message || 'Erro ao registar activo imobilizado.');
     }
   };
 
@@ -928,7 +928,7 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
   const handleDeleteAtivo = async (id: string) => {
     const ok = await confirmAction({
       title: 'Abater / Remover Bem Imobilizado',
-      message: 'Confirma a remoção desta ficha do cadastro de imobilizado?',
+      message: 'Confirma a remoção desta ficha do registo de imobilizado?',
       confirmText: 'Remover',
       variant: 'danger'
     });
@@ -1671,7 +1671,7 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
                                 type="button"
                                 onClick={async () => {
                                   await onSwitchCompany(cli.companyId);
-                                  showSuccess(`Empresa ativa alterada para "${cli.nome}".`);
+                                  showSuccess(`Empresa activa alterada para "${cli.nome}".`);
                                 }}
                                 className="px-2.5 py-1.5 bg-white hover:bg-slate-50 border border-slate-200 text-slate-800 rounded-md text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                               >
@@ -1727,7 +1727,7 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
                   Enviar Documento Contabilístico ({company.nome} · {effectivePeriod})
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Carregue faturas de fornecedores, recibos de despesas, extratos bancários ou guias AT/INSS para revisão e lançamento no Diário.
+                  Carregue facturas de fornecedores, recibos de despesas, extractos bancários ou guias AT/INSS para revisão e lançamento no Diário.
                 </p>
               </div>
               <span className="text-xs font-mono text-slate-500">{clientDocs.length} documentos no período</span>
@@ -1957,7 +1957,7 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
                   {clientDocs.length === 0 && (
                     <tr>
                       <td colSpan={6} className="p-8 text-center text-slate-400 text-xs">
-                        Nenhum documento submetido neste período. Use o formulário acima para enviar faturas, recibos ou extratos.
+                        Nenhum documento submetido neste período. Use o formulário acima para enviar facturas, recibos ou extractos.
                       </td>
                     </tr>
                   )}
@@ -2123,7 +2123,7 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
                   {avencaConfig.historicoCobrancas.length === 0 && (
                     <tr>
                       <td colSpan={7} className="p-8 text-center text-slate-400 text-xs">
-                        Nenhuma cobrança de avença efetuada ainda para este cliente. Configure o valor e clique em Cobrar M-Pesa.
+                        Nenhuma cobrança de avença efectuada ainda para este cliente. Configure o valor e clique em Cobrar M-Pesa.
                       </td>
                     </tr>
                   )}
@@ -2914,7 +2914,7 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
           <form onSubmit={handleAddAtivo} className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
             <div className="pb-3 border-b border-slate-200">
               <h3 className="text-sm font-semibold text-slate-950">
-                Registar Bem do Ativo Imobilizado (Taxas Oficiais Decreto nº 28/2014)
+                Registar Bem do Activo Imobilizado (Taxas Oficiais Decreto nº 28/2014)
               </h3>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
@@ -3073,7 +3073,7 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
                   {ativos.length === 0 && (
                     <tr>
                       <td colSpan={9} className="p-8 text-center text-slate-400 text-xs">
-                        Nenhum bem registado no ativo imobilizado. Registe equipamentos, viaturas ou mobiliário acima.
+                        Nenhum bem registado no activo imobilizado. Registe equipamentos, viaturas ou mobiliário acima.
                       </td>
                     </tr>
                   )}

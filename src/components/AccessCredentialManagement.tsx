@@ -969,7 +969,7 @@ O Fundador (gersonjcumbane@gmail.com) é notificado em cada tentativa.
               </h2>
             </div>
             <p className="text-xs text-slate-500">
-              Estes valores são inseridos automaticamente em faturas M/01, folhas de pagamento, guias de INSS e relatórios fiscais.
+              Estes valores são inseridos automaticamente em facturas M/01, folhas de pagamento, guias de INSS e relatórios fiscais.
             </p>
           </div>
 
@@ -1012,7 +1012,7 @@ O Fundador (gersonjcumbane@gmail.com) é notificado em cada tentativa.
               className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-lg text-sm font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-900 focus:border-transparent"
             />
             <p className="text-[11px] text-slate-500">
-              Número Único de Identificação Tributária registrado perante a Autoridade Tributária de Moçambique.
+              Número Único de Identificação Tributária registado perante a Autoridade Tributária de Moçambique.
             </p>
           </div>
 

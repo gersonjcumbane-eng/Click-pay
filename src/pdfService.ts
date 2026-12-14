@@ -685,7 +685,7 @@ export function criarRelatorioAuditoriaPDF(
 
       if (!dadosAuditoria.detalhesPorTrabalhador || dadosAuditoria.detalhesPorTrabalhador.length === 0) {
         yLinha += 10;
-        doc.fontSize(9).text('Nenhum registro consolidado encontrado para este período.', 55, yLinha, { align: 'center', width: 485 });
+        doc.fontSize(9).text('Nenhum registo consolidado encontrado para este período.', 55, yLinha, { align: 'center', width: 485 });
       } else {
         dadosAuditoria.detalhesPorTrabalhador.forEach((det, index) => {
           // Check for page overflow

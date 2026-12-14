@@ -1238,7 +1238,7 @@ export default function Dashboard({
                 Operações de Pagamento Desativadas no Sistema
               </h3>
               <p className="text-xs text-slate-600 max-w-2xl">
-                {PAYMENTS_LOCKED_MESSAGE} Utilize o módulo de <strong>Facturação &amp; Vendas</strong> para emitir faturas e gerir documentos fiscais.
+                {PAYMENTS_LOCKED_MESSAGE} Utilize o módulo de <strong>Facturação &amp; Vendas</strong> para emitir facturas e gerir documentos fiscais.
               </p>
             </div>
 
@@ -1429,7 +1429,7 @@ export default function Dashboard({
               <h4 className="font-semibold text-xs text-slate-900">Conformidade Laboral</h4>
             </div>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Colaboradores ativos com enquadramento regular sob a Lei nº 13/2023.
+              Colaboradores activos com enquadramento regular sob a Lei nº 13/2023.
             </p>
           </div>
         </div>
@@ -1444,7 +1444,7 @@ export default function Dashboard({
                 Histórico de Liquidações Móveis
               </h3>
               <p className="text-xs text-slate-500">
-                Registo de transferências diretas efetuadas para carteiras móveis.
+                Registo de transferências directas efectuadas para carteiras móveis.
               </p>
             </div>
           </div>

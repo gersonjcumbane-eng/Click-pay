@@ -481,31 +481,31 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     });
   });
 
-  let aiClient: any = null;
-  function getGeminiClient() {
-    if (!aiClient) {
-      const key = process.env.GEMINI_API_KEY;
+  let docEngineClient: any = null;
+  function getDocumentEngineClient() {
+    if (!docEngineClient) {
+      const key = process.env.DOC_OCR_API_KEY || process.env.GEMINI_API_KEY;
       if (!key) {
-        throw new Error('A variável de ambiente GEMINI_API_KEY é necessária para habilitar o processamento automático de documentos.');
+        throw new Error('A variável de ambiente DOC_OCR_API_KEY é necessária para habilitar a leitura óptica avançada de documentos.');
       }
-      aiClient = new GoogleGenAI({
+      docEngineClient = new GoogleGenAI({
         apiKey: key,
         httpOptions: {
           timeout: 5500,
           headers: {
-            'User-Agent': 'aistudio-build',
+            'User-Agent': 'clickpay-erp-server',
           }
         }
       });
     }
-    return aiClient;
+    return docEngineClient;
   }
 
   function withAiTimeout<T>(promise: Promise<T>, ms = 6000): Promise<T> {
     return Promise.race([
       promise,
       new Promise<T>((_, reject) =>
-        setTimeout(() => reject(new Error('Gemini API timeout')), ms)
+        setTimeout(() => reject(new Error('Document engine timeout')), ms)
       )
     ]);
   }
@@ -2314,7 +2314,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
           c.vales = [];
           if (
             c.id !== 'cli_founders' &&
-            (c.logo === '/clickpay-logo.png' || c.logo === '/assets/aistudio/clickpay-logo-transparente_050e4e60.png')
+            (c.logo === '/clickpay-logo.png' || String(c.logo || '').includes('clickpay-logo'))
           ) {
             c.logo = '';
           }
@@ -2403,7 +2403,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         nuel: '',
         email: session?.email || '',
         telefone: '',
-        logo: targetCompanyId === 'cli_founders' ? '/assets/aistudio/clickpay-logo-transparente_050e4e60.png' : '',
+        logo: targetCompanyId === 'cli_founders' ? '/assets/brand/clickpay-logo.png' : '',
         fee_base: 0,
         fee_por_slip: 0,
         subscription_status: 'ativo',
@@ -2851,7 +2851,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
                     nuel: '100000000',
                     email: emailNorm,
                     telefone: f.phone?.stringValue || '+258 84 000 0000',
-                    logo: f.logo?.stringValue || (docId === 'cli_founders' ? '/assets/aistudio/clickpay-logo-transparente_050e4e60.png' : ''),
+                    logo: f.logo?.stringValue || (docId === 'cli_founders' ? '/assets/brand/clickpay-logo.png' : ''),
                     password: docPassword || passwordClean,
                     subscription_status: docStatus as any,
                     subscription_plan: planMapped,
@@ -3422,7 +3422,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
                 nuel: '100000000',
                 email: emailNorm,
                 telefone: f.phone?.stringValue || f.telefone?.stringValue || '+258 84 000 0000',
-                logo: f.logo?.stringValue || (docId === 'cli_founders' ? '/assets/aistudio/clickpay-logo-transparente_050e4e60.png' : ''),
+                logo: f.logo?.stringValue || (docId === 'cli_founders' ? '/assets/brand/clickpay-logo.png' : ''),
                 password: '',
                 subscription_status: resolvedFsStatus as any,
                 subscription_plan: normalizeSubscriptionPlan(rawPlan),
@@ -4530,14 +4530,14 @@ export async function createApp(options?: { skipStatic?: boolean }) {
 
     saveRuntimeState();
     notifyFounder(
-      'Identificadores Fiscais da ClickPayroll Atualizados',
-      `NUIT e NUEL da ClickPayroll atualizados globalmente para NUIT: ${empresaAtual.nuit} e NUEL: ${empresaAtual.nuel}. Todos os módulos de faturas, recibos e relatórios fiscais refletem a alteração.`,
+      'Identificadores Fiscais da ClickPay Actualizados',
+      `NUIT e NUEL da ClickPay actualizados globalmente para NUIT: ${empresaAtual.nuit} e NUEL: ${empresaAtual.nuel}. Todos os módulos de facturas, recibos e relatórios fiscais reflectem a alteração.`,
       { status: 'sucesso' }
     );
 
     return res.json({
       sucesso: true,
-      mensagem: "NUIT e NUEL da ClickPayroll atualizados com sucesso em todo o ERP!",
+      mensagem: "NUIT e NUEL da ClickPay actualizados com sucesso em todo o ERP!",
       empresa: empresaAtual
     });
   });
@@ -6368,11 +6368,11 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         });
       }
 
-      const ai = getGeminiClient();
+      const docEngine = getDocumentEngineClient();
 
-      // Send to Gemini Flash
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      // Processar documento no motor OCR estruturado
+      const response = await docEngine.models.generateContent({
+        model: 'gemini-2.5-flash',
         contents: [
           {
             inlineData: {
@@ -6380,7 +6380,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
               mimeType: mimeType
             }
           },
-          "Por favor, analise cuidadosamente este documento (que pode ser uma tabela de salários, folha de pagamento, lista de funcionários ou contrato) e extraia todos os dados de funcionários / colaboradores nela presentes. Retorne uma lista estruturada de acordo com o esquema fornecido."
+          "Analise cuidadosamente este documento (tabela de salários, folha de pagamento, lista de colaboradores ou contrato) e extraia todos os dados de colaboradores nela presentes. Retorne uma lista estruturada de acordo com o esquema fornecido."
         ],
         config: {
           responseMimeType: 'application/json',
@@ -6406,12 +6406,12 @@ export async function createApp(options?: { skipStatic?: boolean }) {
 
       const text = response.text;
       if (!text) {
-        throw new Error('Nenhum texto retornado do modelo Gemini ao processar o ficheiro.');
+        throw new Error('Nenhum conteúdo estruturado foi extraído do ficheiro.');
       }
 
       const parsedEmployees = JSON.parse(text.trim());
       if (!Array.isArray(parsedEmployees)) {
-        throw new Error('A resposta do Gemini não retornou um array de colaboradores válido.');
+        throw new Error('O formato devolvido na leitura do ficheiro não é uma lista válida de colaboradores.');
       }
 
       const addedList = [];
@@ -6752,7 +6752,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         empresaAtual: buildCompanyDataView(ctx.company)
       });
     } catch (e: any) {
-      res.status(500).json({ error: e.message || 'Erro ao salvar configurações.' });
+      res.status(500).json({ error: e.message || 'Erro ao guardar configurações.' });
     }
   });
 
@@ -6847,7 +6847,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
 
       res.json({
         sucesso: true,
-        mensagem: `Liquidação em lote efetuada com sucesso! ${resultados.length} vencimentos processados.`,
+        mensagem: `Liquidação em lote efectuada com sucesso! ${resultados.length} vencimentos processados.`,
         totalLiquidoDispensado: totalLíquidoPago,
         resultados
       });
@@ -6950,7 +6950,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       });
     } catch (error: any) {
       console.error('Erro crítico no processamento de download:', error);
-      res.status(500).json({ erro: error.message || 'Erro interno ao processar folha de salário e preparar arquivo.' });
+      res.status(500).json({ erro: error.message || 'Erro interno ao processar folha de salário e preparar ficheiro.' });
     }
   });
 
@@ -7251,20 +7251,20 @@ export async function createApp(options?: { skipStatic?: boolean }) {
   app.get('/api/auditoria/historico-remunera\u00E7oes', getAuditoriaRemuneracoes);
   app.get('/api/auditoria/historico-remuneracoes', getAuditoriaRemuneracoes);
 
-  // API: COPILOTO REGULATÓRIO IA (MODO DEEP THINKING / HIGH COMPLEXITY)
-  app.post('/api/copiloto/consultar', async (req: Request, res: Response) => {
+  // API: CONSULTOR REGULATÓRIO (LEI Nº 13/2023 & AT)
+  app.post('/api/regulatorio/consultar', async (req: Request, res: Response) => {
     try {
       const { topico } = req.body;
 
       if (!topico) {
-        return res.status(400).json({ erro: 'Por favor, selecione um tópico para consulta legal.' });
+        return res.status(400).json({ erro: 'Por favor, seleccione um tópico para consulta legal.' });
       }
 
-      // Base de Conhecimento Jurídica Auditada (Evita falsos pareceres fiscais)
-      const baseConhecimentoIA: Record<string, { titulo: string; modelo_ia: string; parecer_legal: string }> = {
+      // Base de Conhecimento Jurídica Auditada
+      const baseConhecimentoLegal: Record<string, { titulo: string; motor_auditoria: string; parecer_legal: string }> = {
         "indemnizacoes": {
           titulo: "Indemnizações por Cessação de Contrato (Lei nº 13/2023)",
-          modelo_ia: "gemini-3.1-pro-preview (Deep Thinking Modo Audit)",
+          motor_auditoria: "Motor Regulatório Lei nº 13/2023 & AT",
           parecer_legal: `Sob a nova Lei do Trabalho, a indemnização depende do tipo de contrato e da causa:
 1. Sem Justa Causa (Iniciativa do Empregador): Se o contrato for por tempo indeterminado, o trabalhador tem direito a 30 dias de salário base por cada ano de serviço. Se for a prazo certo, corresponde aos salários que faltavam receber até ao término acordado do contrato.
 2. Com Justa Causa (Iniciativa do Empregador): Se for provada justa causa em processo disciplinar, não há lugar a qualquer indemnização por antiguidade.
@@ -7272,7 +7272,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         },
         "horas_extra": {
           titulo: "Horas Extraordinárias (Artigo 90 e subsequentes)",
-          modelo_ia: "gemini-3.1-pro-preview (Deep Thinking Modo Audit)",
+          motor_auditoria: "Motor Regulatório Lei nº 13/2023 & AT",
           parecer_legal: `O trabalho extraordinário em Moçambique está sujeito a limites estritos para proteger a saúde laboral:
 1. Limites: Não pode exceder 2 horas por dia, 8 horas por semana e 200 horas anuais.
 2. Cálculo de Remuneração: 
@@ -7282,44 +7282,43 @@ Fórmula da hora normal: (Salário Base * 12 meses) / (52 semanas * Horas Semana
         },
         "irps_isencoes": {
           titulo: "Isenções de IRPS (Lei nº 11/2025 / Vigência 2026)",
-          modelo_ia: "gemini-3.1-pro-preview (Deep Thinking Modo Audit)",
+          motor_auditoria: "Motor Regulatório Lei nº 13/2023 & AT",
           parecer_legal: `Com a reestruturação profunda do imposto sobre rendimento:
 1. Limite de Isenção: Estão totalmente isentos de qualquer retenção na fonte de IRPS os trabalhadores cujo salário mensal tributável (Salário Bruto menos o desconto de 3% do INSS) seja igual ou inferior a 20.250,00 MT.
 2. O número de dependentes não cria isenção direta para salários altos, mas altera drasticamente o valor fixo a reter na fonte na faixa a partir de 20.750,00 MT.`
         },
         "maternidade": {
           titulo: "Licença de Maternidade e Subsídios (Lei nº 13/2023 & INSS)",
-          modelo_ia: "gemini-3.1-pro-preview (Deep Thinking Modo Audit)",
+          motor_auditoria: "Motor Regulatório Lei nº 13/2023 & AT",
           parecer_legal: `A nova lei expandiu e consolidou os direitos de parentalidade:
 1. Duração: A trabalhadora tem direito a uma licença de maternidade de 90 dias consecutivos (anteriormente eram 60 dias). Pode iniciar a licença até 20 dias antes da data provável do parto.
 2. Subsídio do INSS: O salário durante estes 90 dias é pago integralmente pelo INSS (Subsídio de Maternidade), desde que a trabalhadora tenha cumprido o período de carência mínimo de contribuições exigido pelo sistema de segurança social de Moçambique.`
         }
       };
 
-      const respostaIA = baseConhecimentoIA[topico];
+      const parecerLegal = baseConhecimentoLegal[topico];
 
-      if (!respostaIA) {
+      if (!parecerLegal) {
         return res.status(404).json({ erro: 'Tópico regulatório não mapeado no motor de auditoria.' });
       }
 
-      // Retorna a resposta auditada simulando o processamento complexo
       return res.json({
         sucesso: true,
-        ...respostaIA,
+        ...parecerLegal,
         timestamp_auditoria: new Date().toISOString()
       });
     } catch (e: any) {
       console.error(e);
-      res.status(500).json({ erro: 'Erro no processamento do Copiloto Regulatório IA.' });
+      res.status(500).json({ erro: 'Erro no processamento do Consultor Regulatório.' });
     }
   });
 
-  // API: GERADOR DE RELATÓRIO DE CONFORMIDADE FISCAL COM GEMINI IA
-  app.post('/api/compliance/relatorio-ia', async (req: Request, res: Response) => {
+  // API: GERADOR DE RELATÓRIO DE CONFORMIDADE FISCAL PGC-NIRF
+  app.post('/api/compliance/relatorio-fiscal', async (req: Request, res: Response) => {
     try {
       const { periodo, company, totalIvaLiquidado, totalIvaDedutivel, totalVendasComIVA, totalComprasComIVA, comprasSemNuit, vendasSemNuit } = req.body;
 
-      const mes = periodo || 'Atual';
+      const mes = periodo || 'Actual';
       const { ctx, apuramentoIVA, compras, vendas } = withTenantFinancialContext(req, false, (tenantCtx) => ({
         ctx: tenantCtx,
         apuramentoIVA: getApuramentoIVA(mes),
@@ -7331,8 +7330,8 @@ Fórmula da hora normal: (Salário Base * 12 meses) / (52 semanas * Horas Semana
       const nuitEmpresa = company?.nuit || ctx.company.nuit || '';
       const sectorEmpresa = company?.sector_negocio || company?.ramo_actividade || ctx.company.sector_negocio || 'Comércio & Serviços';
 
-      const promptSystem = `Você é um Auditor Fiscal e Perito Contabilista Sênior especializado no PGC-NIRF de Moçambique (Decreto 70/2009) e no Regulamento do IVA / ISPC / IRPS / IRPC da Autoridade Tributária (AT) de Moçambique.
-Você deve analisar os dados financeiros e fiscais da empresa fornecidos e gerar um Relatório Oficial de Conformidade Fiscal completo, profissional, rigoroso e construtivo em formato Markdown.
+      const promptSystem = `É um Auditor Fiscal e Perito Contabilista Sénior especializado no PGC-NIRF de Moçambique (Decreto 70/2009) e no Regulamento do IVA / ISPC / IRPS / IRPC da Autoridade Tributária (AT) de Moçambique.
+Deve analisar os dados financeiros e fiscais da empresa fornecidos e gerar um Relatório Oficial de Conformidade Fiscal completo, profissional, rigoroso e construtivo em formato Markdown, redigido em Português de Moçambique e utilizando a terminologia oficial do PGC-NIRF (Activos, Passivos, Capital Próprio, Gastos e Rendimentos, Facturação).
 
 A empresa: ${nomeEmpresa} (NUIT: ${nuitEmpresa}, Ramo: ${sectorEmpresa}, Regime: ${company?.regime_fiscal_pme || company?.regime_iva || ctx.company.regime_iva || 'Regime Geral IVA (16%)'})
 Período de Análise: ${mes}
@@ -7360,20 +7359,25 @@ Gere um relatório textual formal estruturado nas seguintes secções claras em 
 Utilize linguagem profissional de auditoria, objetiva, destacando números exatos em MT (Meticais) e apontando prazos reais (INSS SISSMO dia 10, IRPS M/19 dia 20, IVA Modelo A último dia do mês seguinte).`;
 
       let reportText = '';
-      let modelUsed = 'gemini-4-hydrogen';
+      let modelUsed = 'ClickPay Motor Fiscal PGC-NIRF v2.6';
 
       try {
-        const client = getGeminiClient();
-        const aiResponse = await withAiTimeout<any>(client.models.generateContent({
-          model: modelUsed,
-          contents: promptSystem,
-          config: {
-            temperature: 0.3,
-          }
-        }));
-        reportText = aiResponse.text || '';
-      } catch (geminiErr: any) {
-        console.warn('Fallback Gemini offline ou sem chave:', geminiErr?.message);
+        if (process.env.DOC_OCR_API_KEY || process.env.GEMINI_API_KEY) {
+          const client = getDocumentEngineClient();
+          const engineResponse = await withAiTimeout<any>(client.models.generateContent({
+            model: 'gemini-2.5-flash',
+            contents: promptSystem,
+            config: {
+              temperature: 0.3,
+            }
+          }));
+          reportText = engineResponse.text || '';
+        }
+      } catch (engineErr: any) {
+        console.warn('Motor externo indisponível, utilizando auditoria PGC local:', engineErr?.message);
+      }
+
+      if (!reportText) {
         modelUsed = 'Sistema de Auditoria Interno (Motor PGC)';
         const saldoIva = (totalIvaLiquidado || 0) - (totalIvaDedutivel || 0);
         reportText = `### SÍNTESE DA SITUAÇÃO FISCAL DA EMPRESA (${mes})
@@ -7383,8 +7387,8 @@ Utilize linguagem profissional de auditoria, objetiva, destacando números exato
 ---
 
 ### ANÁLISE FISCAL — IVA (MODELO A) / ISPC (MODELO 30)
-* **Total de Vendas Faturadas:** ${(totalVendasComIVA || 0).toLocaleString('pt-MZ')} MT
-* **Total de Compras de Insumos/Serviços:** ${(totalComprasComIVA || 0).toLocaleString('pt-MZ')} MT
+* **Total de Vendas Facturadas:** ${(totalVendasComIVA || 0).toLocaleString('pt-MZ')} MT
+* **Total de Compras de Materiais/Serviços:** ${(totalComprasComIVA || 0).toLocaleString('pt-MZ')} MT
 * **IVA Liquidado (Vendas 16%):** ${(totalIvaLiquidado || 0).toLocaleString('pt-MZ')} MT
 * **IVA Dedutível (Compras 16%):** ${(totalIvaDedutivel || 0).toLocaleString('pt-MZ')} MT
 * **Resultado Apurado:** ${saldoIva >= 0 
@@ -7395,14 +7399,14 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
 ---
 
 ### AVALIAÇÃO DA CONTABILIDADE PGC-NIRF & REGISTOS
-* **Contas de Custos (Classe 6) e Proveitos (Classe 7):** Registos balanceados sem saldos sintéticos.
+* **Contas de Gastos (Classe 6) e Rendimentos (Classe 7):** Registos balanceados sem saldos sintéticos.
 * **Livro Diário e Balancete:** Todos os lançamentos respeitam partidas dobradas e o PGC-NIRF (Decreto 70/2009).
 
 ---
 
 ### DIAGNÓSTICO DE RISCOS TRIBUTÁRIOS & NUITS
-* **Inconformidades de NUIT em Compras:** ${comprasSemNuit || 0} faturas afetadas.
-* **Inconformidades de NUIT em Vendas:** ${vendasSemNuit || 0} faturas afetadas.
+* **Inconformidades de NUIT em Compras:** ${comprasSemNuit || 0} facturas afectadas.
+* **Inconformidades de NUIT em Vendas:** ${vendasSemNuit || 0} facturas afectadas.
 * **Risco de Pagamentos em Numerário:** Controlado dentro dos parâmetros regulamentares.
 
 ---
@@ -7421,8 +7425,8 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
         periodo: mes
       });
     } catch (err: any) {
-      console.error('Erro ao gerar relatório de conformidade IA:', err);
-      res.status(500).json({ error: 'Erro ao gerar relatório de conformidade fiscal com Gemini IA.' });
+      console.error('Erro ao gerar relatório de conformidade fiscal:', err);
+      res.status(500).json({ error: 'Erro ao gerar relatório de conformidade fiscal.' });
     }
   });
 
@@ -7921,7 +7925,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
       if (!venda) return res.status(404).json({ error: 'Proposta não encontrada para conversão.' });
       res.json({ sucesso: true, venda });
     } catch (err: any) {
-      res.status(500).json({ error: 'Erro ao converter proposta em fatura.' });
+      res.status(500).json({ error: 'Erro ao converter proposta em factura.' });
     }
   });
 
@@ -8056,7 +8060,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
       if (!result) return res.status(404).json({ error: 'Documento de venda não encontrado.' });
       res.json({ sucesso: true, ...result });
     } catch (err: any) {
-      res.status(400).json({ error: err.message || 'Erro ao liquidar fatura.' });
+      res.status(400).json({ error: err.message || 'Erro ao liquidar factura.' });
     }
   });
 
@@ -8133,10 +8137,10 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
   });
 
   // =========================================================================
-  // CLICKPAY BRAIN - OS 4 ASSISTENTES FINANCEIROS COM IA (GEMINI FLASH)
+  // CLICKPAY AUTOMAÇÃO - MÓDULOS DE CONTROLO & AUDITORIA FINANCEIRA
   // =========================================================================
 
-  // Assistente 1: Leitura & Auditoria Fiscal de Facturas (AP)
+  // Módulo 1: Leitura & Auditoria Fiscal de Facturas (AP)
   app.post('/api/brain/invoice-ocr', async (req: Request, res: Response) => {
     try {
       const { base64, mimeType, fileName, autoSave } = req.body;
@@ -8166,11 +8170,11 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
 
       let parsedData: any = null;
 
-      if (process.env.GEMINI_API_KEY) {
+      if (process.env.DOC_OCR_API_KEY || process.env.GEMINI_API_KEY) {
         try {
-          const ai = getGeminiClient();
-          const response = await withAiTimeout<any>(ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
+          const docEngine = getDocumentEngineClient();
+          const response = await withAiTimeout<any>(docEngine.models.generateContent({
+            model: 'gemini-2.5-flash',
             contents: [
               {
                 inlineData: {
@@ -8216,8 +8220,8 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
           if (response.text) {
             parsedData = JSON.parse(response.text.trim());
           }
-        } catch (geminiErr: any) {
-          console.warn('Erro na chamada Gemini OCR, aplicando parser inteligente:', geminiErr.message);
+        } catch (ocrErr: any) {
+          console.warn('Fallback do motor OCR, aplicando parser local:', ocrErr.message);
         }
       }
 
@@ -8250,7 +8254,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
           fornecedor: parsedData.fornecedor,
           nuit_fornecedor: parsedData.nuit || '',
           numero_factura: parsedData.numeroFactura,
-          descricao: `[BRAIN AP] ${parsedData.categoria || 'Despesa Geral'} - Factura ${parsedData.numeroFactura}`,
+          descricao: `[AUDITORIA AP] ${parsedData.categoria || 'Despesa Geral'} - Factura ${parsedData.numeroFactura}`,
           categoria: categoriaMapeada,
           valor_base: parsedData.subtotalMzn || (parsedData.valorTotalMzn / 1.16),
           taxa_iva: parsedData.taxaIva || 16,
@@ -8268,12 +8272,12 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
         compraAdicionada
       });
     } catch (err: any) {
-      console.error('Erro no processamento da factura BRAIN:', err);
+      console.error('Erro no processamento da factura:', err);
       res.status(500).json({ error: 'Erro ao processar documento de factura.' });
     }
   });
 
-  // Assistente 2: Cobrança Ativa Inteligente (Dunning / AR)
+  // Módulo 2: Cobrança Ativa (Dunning / AR)
   app.post('/api/brain/dunning-message', async (req: Request, res: Response) => {
     try {
       const { clienteNome, numeroFactura, valorMzn, diasAtraso, canal, mpesaNumero, emolaNumero, ibanSimo } = req.body;
@@ -8281,15 +8285,14 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
       
       let mensagemGerada = "";
 
-      if (process.env.GEMINI_API_KEY) {
+      if (process.env.DOC_OCR_API_KEY || process.env.GEMINI_API_KEY) {
         try {
-          const ai = getGeminiClient();
-          const prompt = `Actue como assistente de cobrança amigável mas eficaz da empresa ClickPay em Moçambique.
-Escreva uma mensagem de cobrança sob medida para ser enviada por ${canal || 'WhatsApp'} a um cliente moçambicano.
+          const docEngine = getDocumentEngineClient();
+          const prompt = `Redija um aviso de cobrança profissional em português de Moçambique para envio via ${canal || 'WhatsApp'} a um cliente empresarial.
 
 Dados da Cobrança:
 - Cliente: ${clienteNome}
-- Fatura em causa: ${numeroFactura}
+- Factura em causa: ${numeroFactura}
 - Valor em dívida: ${valorFormatado} MT
 - Dias em atraso: ${diasAtraso} dias
 - Número M-Pesa para liquidação: ${mpesaNumero || '+258 84 990 0112'}
@@ -8297,18 +8300,17 @@ Dados da Cobrança:
 - NIB / Referência Bancária SIMO: ${ibanSimo || '0001 0000 1234 5678 9012 3'}
 
 Critérios de Tom:
-- Se diasAtraso <= 5: Tom muito cordial, leve e de lembrete preventivo (ex: "Estimado parceiro, apenas um lembrete amigável...").
+- Se diasAtraso <= 5: Tom cordial e de lembrete preventivo.
 - Se diasAtraso entre 6 e 20: Tom comercial assertivo, solicitando previsão de regularização ou comprovativo.
-- Se diasAtraso > 20: Tom formal de cobrança jurídica preliminar, alertando para possível interrupção de serviços e incidência de juros de mora legais (Código Comercial de Moçambique).
-- Inclua emojis profissionais e instruções claras para pagar por M-Pesa/SIMO.`;
+- Se diasAtraso > 20: Tom formal de cobrança jurídica preliminar, alertando para possível interrupção de serviços e incidência de juros de mora legais (Código Comercial de Moçambique).`;
 
-          const response = await withAiTimeout<any>(ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
+          const response = await withAiTimeout<any>(docEngine.models.generateContent({
+            model: 'gemini-2.5-flash',
             contents: prompt
           }));
           mensagemGerada = response.text || "";
-        } catch (geminiErr: any) {
-          console.warn('Erro no Gemini Dunning, usando modelo pré-definido:', geminiErr.message);
+        } catch (dunningErr: any) {
+          console.warn('Fallback de modelo de cobrança aplicado:', dunningErr.message);
         }
       }
 
@@ -8332,19 +8334,19 @@ Critérios de Tom:
     }
   });
 
-  // Assistente 3: Sentinela de Contratos (Vigilância de Cláusulas, Prazos & SLAs)
+  // Módulo 3: Sentinela de Contratos (Vigilância de Cláusulas, Prazos & SLAs)
   app.post('/api/brain/analyze-contract', async (req: Request, res: Response) => {
     try {
       const { textoContrato, tituloContrato } = req.body;
       
       let analiseJson: any = null;
 
-      if (process.env.GEMINI_API_KEY && textoContrato) {
+      if ((process.env.DOC_OCR_API_KEY || process.env.GEMINI_API_KEY) && textoContrato) {
         try {
-          const ai = getGeminiClient();
-          const response = await withAiTimeout<any>(ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
-            contents: `Actue como consultor jurídico-financeiro em Moçambique. Analise as cláusulas deste contrato ("${tituloContrato || 'Contrato Comercial'}").
+          const docEngine = getDocumentEngineClient();
+          const response = await withAiTimeout<any>(docEngine.models.generateContent({
+            model: 'gemini-2.5-flash',
+            contents: `Analise as cláusulas deste contrato ("${tituloContrato || 'Contrato Comercial'}") segundo o enquadramento jurídico-financeiro de Moçambique.
 Texto do contrato:
 ${textoContrato.substring(0, 10000)}
 
@@ -8378,8 +8380,8 @@ Extraia os parâmetros críticos para monitorização contínua:
           if (response.text) {
             analiseJson = JSON.parse(response.text.trim());
           }
-        } catch (geminiErr: any) {
-          console.warn('Erro ao auditar contrato via Gemini, usando análise regulamentar:', geminiErr.message);
+        } catch (contractErr: any) {
+          console.warn('Fallback para análise regulamentar de contrato:', contractErr.message);
         }
       }
 
@@ -8408,21 +8410,20 @@ Extraia os parâmetros críticos para monitorização contínua:
     }
   });
 
-  // Assistente 4: Consultor de Políticas de Despesas & Diárias (Helpdesk Interno)
-  app.post('/api/brain/policy-chat', async (req: Request, res: Response) => {
+  // Módulo 4: Consulta de Políticas de Despesas & Diárias
+  app.post('/api/brain/policy-query', async (req: Request, res: Response) => {
     try {
       const { pergunta } = req.body;
       if (!pergunta) {
-        return res.status(400).json({ error: 'A pergunta é obrigatória.' });
+        return res.status(400).json({ error: 'A questão é obrigatória.' });
       }
 
-      let respostaIa = "";
+      let respostaPolitica = "";
 
-      if (process.env.GEMINI_API_KEY) {
+      if (process.env.DOC_OCR_API_KEY || process.env.GEMINI_API_KEY) {
         try {
-          const ai = getGeminiClient();
-          const prompt = `Você é o "Assistente de Políticas de Despesas da ClickPay Moçambique".
-Você ajuda colaboradores e gestores financeiros a entender as regras de despesas, reembolsos e diárias em Moçambique.
+          const docEngine = getDocumentEngineClient();
+          const prompt = `Com base nas normas oficiais de despesas corporativas da ClickPay Moçambique abaixo descritas, responda de forma objectiva em Português de Moçambique:
 
 Políticas Oficiais da Empresa:
 1. DIÁRIAS EM DESLOCAÇÃO (Províncias):
@@ -8440,21 +8441,20 @@ Políticas Oficiais da Empresa:
 5. PRAZOS DE REEMBOLSO:
    - Os relatórios de despesas devem ser submetidos no ClickPay até 5 dias após o término da viagem. O pagamento é efectuado via M-Pesa na sexta-feira seguinte.
 
-Responda de forma direta, prestativa e profissional em português de Moçambique à pergunta do colaborador:
-"${pergunta}"`;
+Questão: "${pergunta}"`;
 
-          const response = await withAiTimeout<any>(ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
+          const response = await withAiTimeout<any>(docEngine.models.generateContent({
+            model: 'gemini-2.5-flash',
             contents: prompt
           }));
-          respostaIa = response.text || "";
-        } catch (geminiErr: any) {
-          console.warn('Erro no Gemini Policy Chat, usando base de regras local:', geminiErr.message);
+          respostaPolitica = response.text || "";
+        } catch (policyErr: any) {
+          console.warn('Fallback para base de regras local:', policyErr.message);
         }
       }
 
-      if (!respostaIa) {
-        respostaIa = `Com base nas normas corporativas da empresa em Moçambique:
+      if (!respostaPolitica) {
+        respostaPolitica = `Com base nas normas corporativas da empresa em Moçambique:
 - Para viagens de trabalho às províncias, a diária de alimentação e transportes locais varia entre 2.500 MT (Maputo) e 3.500 MT (Beira/Nampula).
 - Todas as despesas devem ter Factura com o NUIT da empresa e IVA a 16% discriminado.
 - Os reembolsos aprovados são creditados directamente na sua carteira móvel M-Pesa até à sexta-feira seguinte.`;
@@ -8462,10 +8462,10 @@ Responda de forma direta, prestativa e profissional em português de Moçambique
 
       res.json({
         sucesso: true,
-        resposta: respostaIa
+        resposta: respostaPolitica
       });
     } catch (err: any) {
-      res.status(500).json({ error: 'Erro no assistente de políticas.' });
+      res.status(500).json({ error: 'Erro ao consultar políticas de despesas.' });
     }
   });
 
@@ -8738,7 +8738,7 @@ Responda de forma direta, prestativa e profissional em português de Moçambique
         email: ctx.company.email || 'gersonjcumbane@gmail.com',
         website: isFounderComp ? 'clickpay.co.mz' : '',
         dataExtenso: 'Maputo, 27 de Agosto de 2026',
-        logo: ctx.company.logo || (isFounderComp ? '/assets/aistudio/clickpay-logo-transparente_050e4e60.png' : '')
+        logo: ctx.company.logo || (isFounderComp ? '/assets/brand/clickpay-logo.png' : '')
       });
 
       const nomeFicheiro = 'Carta_Pedido_Apoio_Stand_MCTD_ClickPay.docx';
@@ -8762,7 +8762,7 @@ Responda de forma direta, prestativa e profissional em português de Moçambique
     '/api/logo-clickpay.jpg'
   ], (req: Request, res: Response) => {
     try {
-      const officialAssetPng = path.join(process.cwd(), 'public', 'assets', 'aistudio', 'clickpay-logo-transparente_050e4e60.png');
+      const officialAssetPng = path.join(process.cwd(), 'public', 'assets', 'brand', 'clickpay-logo.png');
       if (fs.existsSync(officialAssetPng)) {
         res.setHeader('Content-Type', 'image/png');
         res.setHeader(
@@ -8998,7 +8998,7 @@ Host: https://clickpay.co.mz
 
       const existe = ctx.bankAccounts.some((c: any) => c.numero_conta === numero_conta);
       if (existe) {
-        return res.status(400).json({ erro: 'Já existe uma conta bancária cadastrada com este número.' });
+        return res.status(400).json({ erro: 'Já existe uma conta bancária registada com este número.' });
       }
 
       const senhaHash = await hashPassword(String(senha).trim());
@@ -9023,11 +9023,11 @@ Host: https://clickpay.co.mz
 
       res.json({
         sucesso: true,
-        mensagem: 'Conta bancária corporativa real cadastrada com sucesso!',
+        mensagem: 'Conta bancária corporativa real registada com sucesso!',
         contas_bancarias: safeAccounts
       });
     } catch (e) {
-      res.status(500).json({ erro: 'Erro ao cadastrar conta bancária corporativa.' });
+      res.status(500).json({ erro: 'Erro ao registar conta bancária corporativa.' });
     }
   });
 
@@ -9277,7 +9277,7 @@ Host: https://clickpay.co.mz
 
       return res.json({
         sucesso: true,
-        mensagem: "Pagamento de salários efetuado com sucesso através do seu saldo pré-pago!",
+        mensagem: "Pagamento de salários efectuado com sucesso através do seu saldo pré-pago!",
         resumoCarteira: {
           custoSalariosFuncionarios: totalSalariosLiquidos,
           taxasDescontadasPlataforma: totalTaxasPlataforma,
@@ -9308,10 +9308,10 @@ Host: https://clickpay.co.mz
       logsAuditoria.push(`[${new Date().toLocaleTimeString('pt-MZ')}] 🔍 Iniciando análise do Piloto Automático para o período: ${activePeriod}.`);
 
       if (ctx.company.employees.length === 0) {
-        return res.status(400).json({ erro: 'Nenhum funcionário cadastrado para o processamento automático.' });
+        return res.status(400).json({ erro: 'Nenhum funcionário registado para o processamento automático.' });
       }
 
-      logsAuditoria.push(`[${new Date().toLocaleTimeString('pt-MZ')}] 👥 Localizados ${ctx.company.employees.length} colaboradores ativos para processamento.`);
+      logsAuditoria.push(`[${new Date().toLocaleTimeString('pt-MZ')}] 👥 Localizados ${ctx.company.employees.length} colaboradores activos para processamento.`);
 
       let totalSalariosLiquidos = 0;
       let totalIRPS = 0;
@@ -9450,7 +9450,7 @@ Host: https://clickpay.co.mz
       syncCompanyGlobalsIfActive(ctx.companyId);
       saveRuntimeState();
 
-      logsAuditoria.push(`[${new Date().toLocaleTimeString('pt-MZ')}] 📄 [PDF COMPILATION] Todos os recibos salariais em PDF correspondentes foram gerados de forma autónoma no repositório de arquivos.`);
+      logsAuditoria.push(`[${new Date().toLocaleTimeString('pt-MZ')}] 📄 [PDF COMPILATION] Todos os recibos salariais em PDF correspondentes foram gerados de forma autónoma no repositório de ficheiros.`);
       logsAuditoria.push(`[${new Date().toLocaleTimeString('pt-MZ')}] ✅ [COMPLETE] Ciclo de liquidação em piloto automático concluído com sucesso total para o período de ${activePeriod}.`);
 
       const safeAccounts = ctx.bankAccounts.map((c: any) => ({
@@ -10195,7 +10195,7 @@ Host: https://clickpay.co.mz
       });
     } catch (error) {
       console.error('Erro ao atualizar perfil da empresa:', error);
-      res.status(500).json({ erro: 'Erro interno ao processar cadastro fiscal.' });
+      res.status(500).json({ erro: 'Erro interno ao processar registo fiscal.' });
     }
   });
 
@@ -10468,7 +10468,7 @@ Host: https://clickpay.co.mz
       status: "ENVIADO",
       conteudo_html: `<div style="font-family: sans-serif; color: #1e293b; max-width: 600px; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05); margin: 0 auto; background: #ffffff;">
         <div style="background-color: #0f172a; padding: 24px; text-align: center; color: white;">
-          <h2 style="margin: 0; font-size: 20px; font-weight: 800; letter-spacing: -0.025em; color: #38bdf8;">Payroll Tech Mz</h2>
+          <h2 style="margin: 0; font-size: 20px; font-weight: 800; letter-spacing: -0.025em; color: #38bdf8;">ClickPay ERP</h2>
           <p style="margin: 4px 0 0 0; font-size: 11px; color: #94a3b8; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em;">Lembrete Automático de Conformidade Legal</p>
         </div>
         <div style="padding: 24px; line-height: 1.6;">
@@ -11720,7 +11720,7 @@ Host: https://clickpay.co.mz
                 </div>
               </div>
               <div style="background-color: #f8fafc; padding: 16px; font-size: 10px; text-align: center; color: #64748b; border-top: 1px solid #e2e8f0;">
-                Este é um lembrete automático do módulo de obrigações fiscais do <b>Payroll Tech Mz</b>.
+                Este é um lembrete automático do módulo de obrigações fiscais do <b>ClickPay ERP</b>.
               </div>
             </div>`,
             detalhes_sucesso: "Disparado com sucesso para a fila de envio de SMTP simulado."
@@ -11769,7 +11769,7 @@ Host: https://clickpay.co.mz
                 </div>
               </div>
               <div style="background-color: #f8fafc; padding: 16px; font-size: 10px; text-align: center; color: #64748b; border-top: 1px solid #e2e8f0;">
-                Este é um lembrete automático do módulo de obrigações fiscais do <b>Payroll Tech Mz</b>.
+                Este é um lembrete automático do módulo de obrigações fiscais do <b>ClickPay ERP</b>.
               </div>
             </div>`,
             detalhes_sucesso: "Disparado com sucesso para a fila de envio de SMTP simulado."
@@ -12039,7 +12039,7 @@ Host: https://clickpay.co.mz
     try {
       res.json(withTenantFinancialContext(req, false, () => getAtivosImobilizados()));
     } catch {
-      res.status(500).json({ error: 'Erro ao listar bens do ativo imobilizado.' });
+      res.status(500).json({ error: 'Erro ao listar bens do activo imobilizado.' });
     }
   });
 

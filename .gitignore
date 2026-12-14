@@ -8,3 +8,8 @@ coverage/
 !.env.example
 tmp/
 api/_server.cjs
+.aistudio/
+assets/.aistudio/
+*.zip
+PRD*.md
+metadata.json

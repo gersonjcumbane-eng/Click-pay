@@ -1,7 +1,7 @@
 # Guia de Hospedagem e Implementação (Deployment Guide)
-## **PayrollTech Mz** — Sistema de Processamento Salarial e Automação
+## **ClickPay ERP** — Sistema de Gestão Empresarial, Salários & Fintech
 
-Este documento fornece as instruções detalhadas para colocar o seu sistema **PayrollTech Mz** (Landing Page + Painel de Controle + Servidor de Automação) online em produção.
+Este documento fornece as instruções detalhadas para colocar o seu sistema **ClickPay ERP** (Página Inicial + Painel de Controlo + Servidor Fintech) online em produção.
 
 ---
 
@@ -54,8 +54,8 @@ VITE_FIREBASE_STORAGE_BUCKET=seu-projeto.appspot.com
 VITE_FIREBASE_MESSAGING_SENDER_ID=seu_sender_id
 VITE_FIREBASE_APP_ID=seu_app_id
 
-# Chave para Serviços de Inteligência Artificial (Caso use o Gemini)
-GEMINI_API_KEY=sua_chave_secreta_gemini_aqui
+# Chave opcional para motor de leitura documental (OCR)
+DOC_OCR_API_KEY=sua_chave_secreta_aqui
 ```
 
 ---
@@ -105,8 +105,8 @@ gcloud run deploy payrolltech-app \
 
 ---
 
-## 6. Arquivos e Ativos Gerados para Descarregar
-Para fazer o download de todo o seu sistema de forma integrada, utilize a opção do menu do seu editor **"Export as ZIP"** ou faça o download direto dos seguintes arquivos essenciais para backup:
+## 6. Ficheiros e Activos Essenciais do Sistema
+Os seguintes ficheiros constituem a arquitectura principal do sistema:
 *   `package.json` — Gerenciador de dependências e scripts de execução de produção.
 *   `server.ts` — O backend Express unificado.
 *   `src/components/LandingPage.tsx` — A Landing Page do seu produto.

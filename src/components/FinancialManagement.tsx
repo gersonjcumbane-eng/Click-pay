@@ -419,7 +419,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
       itens: [
         {
           codigo: c.tipo_documento || 'FT',
-          descricao: c.descricao || 'Aquisição de Mercadorias / Materiais / Insumos',
+          descricao: c.descricao || 'Aquisição de Mercadorias / Matérias-Primas e Materiais',
           quantidade: qty,
           precoUnitario: unitPrice,
           taxaIva: c.taxa_iva ?? getDefaultIvaRateForCompany(company),
@@ -1360,7 +1360,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                     <div>
                       <p className="text-xs font-extrabold text-rose-950">Pagamentos / Saídas de Caixa Bloqueados — Apenas Facturação Ativa</p>
                       <p className="text-[11px] text-rose-800 mt-0.5">
-                        Não é possível registar pagamentos ou saídas financeiras neste sistema. Utilize a aba <b>Vendas & Facturação</b> para emitir facturas A4.
+                        Não é possível registar pagamentos ou saídas financeiras neste sistema. Utilize o separador <b>Vendas & Facturação</b> para emitir facturas A4.
                       </p>
                     </div>
                   </div>
@@ -1788,7 +1788,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                                   type="button"
                                   onClick={() => handleLiquidarVenda(v)}
                                   className="px-2 py-1 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
-                                  title="Liquidar Fatura & Emitir Recibo (RC)"
+                                  title="Liquidar Factura & Emitir Recibo (RC)"
                                 >
                                   <Check size={12} />
                                   <span>Liquidar RC</span>
@@ -2193,7 +2193,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                         {terceiros.length === 0 && (
                           <tr>
                             <td colSpan={6} className="p-8 text-center text-slate-400 italic">
-                              Nenhum cliente ou fornecedor cadastrado ainda. Adicione ao lado para pré-preencher facturas.
+                              Nenhum cliente ou fornecedor registado ainda. Adicione ao lado para pré-preencher facturas.
                             </td>
                           </tr>
                         )}
@@ -2339,7 +2339,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                           <th className="p-2.5">Artigo / Serviço</th>
                           <th className="p-2.5 text-right">Custo</th>
                           <th className="p-2.5 text-right">PVP</th>
-                          <th className="p-2.5 text-center">Stock Atual</th>
+                          <th className="p-2.5 text-center">Stock Actual</th>
                           <th className="p-2.5 text-center">Acção</th>
                         </tr>
                       </thead>
@@ -2382,7 +2382,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                         {artigos.length === 0 && (
                           <tr>
                             <td colSpan={6} className="p-8 text-center text-slate-400 italic">
-                              Nenhum artigo ou serviço cadastrado. As vendas e compras movimentam automaticamente o stock destes artigos.
+                              Nenhum artigo ou serviço registado. As vendas e compras movimentam automaticamente o stock destes artigos.
                             </td>
                           </tr>
                         )}
@@ -3187,14 +3187,14 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                           <span>2. Partidas Dobradas</span>
                           <span className="text-emerald-400 font-mono text-[10px]">VERIFICADO</span>
                         </p>
-                        <p className="text-[11px] text-slate-300">Total Débitos é rigorousamente igual a Total Créditos. Saldo Devedor = Saldo Credor no Balancete.</p>
+                        <p className="text-[11px] text-slate-300">Total Débitos é rigorosamente igual a Total Créditos. Saldo Devedor = Saldo Credor no Balancete.</p>
                       </div>
                       <div className="bg-slate-800/80 p-3 rounded-xl border border-slate-700 space-y-1">
                         <p className="font-bold text-white flex justify-between">
                           <span>3. Não Compensação de Saldos</span>
                           <span className="text-emerald-400 font-mono text-[10px]">VERIFICADO</span>
                         </p>
-                        <p className="text-[11px] text-slate-300">Ativos, Passivos, Custos e Proveitos indicados autonomamente sem ocultar rubricas.</p>
+                        <p className="text-[11px] text-slate-300">Activos, Passivos, Gastos e Rendimentos indicados autonomamente sem ocultar rubricas.</p>
                       </div>
                       <div className="bg-slate-800/80 p-3 rounded-xl border border-slate-700 space-y-1">
                         <p className="font-bold text-white flex justify-between">
@@ -3233,7 +3233,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                     </h3>
                     <p className="text-xs text-indigo-200 max-w-3xl mt-1 leading-relaxed">
                       Catálogo oficial e quadro homologado de contas contabilísticas para entidades em Moçambique.
-                      Todas as transações do ERP (folha de salários, faturas de vendas, compras e guias estatais) são traduzidas automaticamente em lançamentos de débito e crédito no PGC.
+                      Todas as transacções do ERP (folha de salários, facturas de vendas, compras e guias estatais) são traduzidas automaticamente em lançamentos de débito e crédito no PGC.
                     </p>
                   </div>
                   <div className="bg-indigo-900/80 border border-indigo-700 p-4 rounded-2xl shrink-0 text-right">
@@ -3507,7 +3507,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                   <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-2">
                     <div className="flex items-center justify-between">
                       <span className="font-black text-xs text-emerald-950 uppercase">2. Venda de Serviços / Mercadorias (16% IVA)</span>
-                      <span className="text-[10px] font-mono bg-emerald-100 text-emerald-900 px-2 py-0.5 rounded font-bold">Fatura</span>
+                      <span className="text-[10px] font-mono bg-emerald-100 text-emerald-900 px-2 py-0.5 rounded font-bold">Factura</span>
                     </div>
                     <div className="space-y-1 text-xs font-mono">
                       <p className="text-blue-900 font-bold">DÉBITO 4.1.1 Clientes C/C (Total com IVA 16%)</p>
@@ -3519,8 +3519,8 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                   {/* Operation 3 */}
                   <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-2">
                     <div className="flex items-center justify-between">
-                      <span className="font-black text-xs text-amber-950 uppercase">3. Compra de Insumos / Serviços com IVA Dedutível</span>
-                      <span className="text-[10px] font-mono bg-amber-100 text-amber-900 px-2 py-0.5 rounded font-bold">Fatura</span>
+                      <span className="font-black text-xs text-amber-950 uppercase">3. Compra de Matérias / Serviços com IVA Dedutível</span>
+                      <span className="text-[10px] font-mono bg-amber-100 text-amber-900 px-2 py-0.5 rounded font-bold">Factura</span>
                     </div>
                     <div className="space-y-1 text-xs font-mono">
                       <p className="text-blue-900 font-bold">DÉBITO 6.3 Fornecimentos & Serviços Terceiros / 2.1 Compras (Valor Base)</p>
@@ -3813,11 +3813,11 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                       className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-900 font-semibold"
                     >
                       <option value="Mercadorias">Mercadorias p/ Revenda (Conta 2.1.1)</option>
-                      <option value="Insumos">Matérias-Primas / Insumos (Conta 2.1.2)</option>
+                      <option value="Insumos">Matérias-Primas e Materiais (Conta 2.1.2)</option>
                       <option value="Servicos">Serviços / FST (Conta 6.3.2)</option>
                       <option value="Renda">Rendas & Alugueres (Conta 6.3.2.3.2)</option>
                       <option value="Transporte">Combustível & Transporte (Conta 6.3.2.1.3)</option>
-                      <option value="Equipamentos">Equipamentos / Ativos Tangíveis (Conta 3.2.2)</option>
+                      <option value="Equipamentos">Equipamentos / Activos Tangíveis (Conta 3.2.2)</option>
                       <option value="Outros">Outras Despesas Operacionais (Conta 6.3)</option>
                     </select>
                   </div>
@@ -4500,7 +4500,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                       className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900 font-semibold"
                     >
                       <option value="Venda">Venda / Recebimento</option>
-                      <option value="Compra">Compra / Insumos</option>
+                      <option value="Compra">Compra / Materiais</option>
                       <option value="Salarios">Salários / Pessoal</option>
                       <option value="INSS_IRPS">Impostos INSS & IRPS</option>
                       <option value="Renda">Renda de Instalações</option>

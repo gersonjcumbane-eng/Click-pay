@@ -89,10 +89,11 @@ export default function AlertScheduler({ company, onReloadMainMetrics }: AlertSc
   const [activeHistoryTab, setActiveHistoryTab] = useState<'all' | 'contratos' | 'fiscal'>('all');
   const [notificationPermission, setNotificationPermission] = useState(getNotificationPermissionState());
 
-  // Copiloto Regulatório IA States
+  // Consultor Regulatório (Lei nº 13/2023)
   const [copilotoResposta, setCopilotoResposta] = useState<{
     titulo: string;
-    modelo_ia: string;
+    motor_auditoria?: string;
+    modelo_ia?: string;
     parecer_legal: string;
     timestamp_auditoria?: string;
   } | null>(null);
@@ -103,16 +104,16 @@ export default function AlertScheduler({ company, onReloadMainMetrics }: AlertSc
     setLoadingCopiloto(true);
     setCopilotoErro(null);
     try {
-      const res = await fetch('/api/copiloto/consultar', {
+      const res = await fetch('/api/regulatorio/consultar', {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ topico })
       });
-      if (!res.ok) throw new Error('Não foi possível obter a resposta do copiloto.');
+      if (!res.ok) throw new Error('Não foi possível obter o parecer regulatório.');
       const data = await res.json();
       setCopilotoResposta(data);
     } catch (err: any) {
-      setCopilotoErro(err.message || 'Erro ao ligar com o copiloto IA.');
+      setCopilotoErro(err.message || 'Erro ao consultar o motor regulatório.');
     } finally {
       setLoadingCopiloto(false);
     }
@@ -124,8 +125,8 @@ export default function AlertScheduler({ company, onReloadMainMetrics }: AlertSc
     setNotificationPermission(status);
     if (status === 'granted') {
       sendBrowserNotification(
-        "🔔 Notificações Ativadas!",
-        "Agora você receberá alertas diretos do ClickPay Moçambique no seu navegador."
+        "🔔 Notificações Activadas!",
+        "Passará a receber alertas directos do ClickPay Moçambique no seu navegador."
       );
     }
   };
@@ -174,7 +175,7 @@ export default function AlertScheduler({ company, onReloadMainMetrics }: AlertSc
         setShowConfigSuccess(true);
         setTimeout(() => setShowConfigSuccess(false), 3000);
       } else {
-        showError("Erro ao salvar configurações do agendador.");
+        showError("Erro ao guardar configurações do agendador.");
       }
     } catch (err) {
       console.error(err);
@@ -289,7 +290,7 @@ export default function AlertScheduler({ company, onReloadMainMetrics }: AlertSc
       case 'FISCAL_IRPS': return 'Retenção IRPS';
       case 'FISCAL_IVA': return 'Declaração IVA';
       case 'ASSINATURA_ATIVA': return 'Subscrição Ativa';
-      case 'CADASTRO_COLABORADOR': return 'Cadastro Efetuado';
+      case 'CADASTRO_COLABORADOR': return 'Registo Efectuado';
       default: return 'Alerta Geral';
     }
   };
@@ -307,7 +308,7 @@ export default function AlertScheduler({ company, onReloadMainMetrics }: AlertSc
             <h2 className="text-lg font-extrabold text-slate-900 tracking-tight">Central de Alertas & Agendamentos</h2>
           </div>
           <p className="text-xs text-slate-500 max-w-2xl leading-relaxed">
-            Configure e gerencie o sistema automático de lembretes que monitoriza em tempo real as obrigações fiscais da <b>Autoridade Tributária</b> e prazos de contratos laborais sob a <b>Lei do Trabalho de Moçambique</b>.
+            Configure e gere o sistema automático de lembretes que monitoriza em tempo real as obrigações fiscais da <b>Autoridade Tributária</b> e prazos de contratos laborais sob a <b>Lei do Trabalho de Moçambique</b>.
           </p>
         </div>
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 shrink-0">
@@ -843,16 +844,16 @@ export default function AlertScheduler({ company, onReloadMainMetrics }: AlertSc
           </div>
         </div>
 
-        {/* 🤖 Seção: Copiloto Regulatório IA (Módulo 5) */}
+        {/* Secção: Consultor Regulatório (Módulo 5) */}
         <div className="bg-white rounded-2xl shadow-sm border border-slate-100 p-6 space-y-4">
           <div className="flex items-center gap-3 border-b border-slate-100 pb-4">
             <div className="p-3 bg-blue-50 text-blue-900 rounded-xl">
               <Bot size={22} />
             </div>
             <div>
-              <h3 className="text-lg font-bold text-slate-900">Copiloto Regulatório IA (Consultas em Tempo Real)</h3>
+              <h3 className="text-lg font-bold text-slate-900">Consultor Regulatório (Consultas em Tempo Real)</h3>
               <p className="text-xs text-slate-500">
-                Conselheiro fiscal virtual treinado para conformidade laboral de Moçambique sob a Lei nº 13/2023.
+                Base normativa para conformidade laboral e tributária de Moçambique sob a Lei nº 13/2023.
               </p>
             </div>
           </div>
@@ -902,7 +903,7 @@ export default function AlertScheduler({ company, onReloadMainMetrics }: AlertSc
           {loadingCopiloto && (
             <div className="p-8 text-center flex flex-col items-center justify-center space-y-2 bg-slate-50 rounded-xl border border-dashed border-slate-200">
               <div className="w-6 h-6 border-2 border-blue-900 border-t-transparent rounded-full animate-spin"></div>
-              <p className="text-xs font-semibold text-slate-500">O motor do Copiloto IA está a analisar o parecer regulatório...</p>
+              <p className="text-xs font-semibold text-slate-500">O motor de auditoria está a preparar o parecer regulatório...</p>
             </div>
           )}
 
@@ -924,7 +925,7 @@ export default function AlertScheduler({ company, onReloadMainMetrics }: AlertSc
                   {copilotoResposta.titulo}
                 </span>
                 <span className="text-[9px] bg-emerald-100 text-emerald-800 font-bold px-2 py-0.5 rounded-full uppercase tracking-wider font-mono border border-emerald-200/50">
-                  {copilotoResposta.modelo_ia}
+                  {copilotoResposta.motor_auditoria || copilotoResposta.modelo_ia || 'Motor Regulatório AT/MITSS'}
                 </span>
               </div>
 

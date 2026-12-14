@@ -563,7 +563,7 @@ export default function FintechPayments({
       });
       const data = await res.json();
       if (res.ok && data.sucesso) {
-        setBankRegSuccess('Conta bancária corporativa real cadastrada com sucesso!');
+        setBankRegSuccess('Conta bancária corporativa real registada com sucesso!');
         if (data.contas_bancarias) {
           setContasBancarias(data.contas_bancarias);
           if (data.contas_bancarias.length > 0) {
@@ -576,7 +576,7 @@ export default function FintechPayments({
         setNewBankBalance('');
         setNewBankPassword('');
       } else {
-        setBankRegError(data.erro || 'Erro ao cadastrar conta bancária.');
+        setBankRegError(data.erro || 'Erro ao registar conta bancária.');
       }
     } catch (err) {
       console.error(err);
@@ -1221,7 +1221,7 @@ export default function FintechPayments({
             <div className="space-y-3 max-h-[350px] overflow-y-auto pr-1">
               {employees.length === 0 ? (
                 <div className="text-center py-10 text-slate-400 text-xs">
-                  Não existem colaboradores cadastrados no diretório do ERP.
+                  Não existem colaboradores registados no directório do ERP.
                 </div>
               ) : (
                 employees.map(emp => {
@@ -1286,7 +1286,7 @@ export default function FintechPayments({
               </div>
 
               <p className="text-xs text-slate-500 leading-relaxed">
-                Transfira o salário líquido de todos os seus colaboradores de forma automática. O dinheiro sairá da conta da sua empresa diretamente para a carteira móvel de cada funcionário.
+                Transfira o salário líquido de todos os seus colaboradores de forma automática. O dinheiro sairá da conta da sua empresa directamente para a carteira móvel de cada funcionário.
               </p>
 
               {/* Tabela Resumo de Custos Finanças */}
@@ -1320,7 +1320,7 @@ export default function FintechPayments({
                 <span className="text-[11px] text-slate-500 font-bold block uppercase tracking-wide">Conta de Origem para Débito Direto</span>
                 {contasBancarias.length === 0 ? (
                   <p className="text-xs text-amber-600 font-semibold leading-normal">
-                    ⚠️ Nenhuma conta bancária real cadastrada. Cadastre na aba "Contas Bancárias (Real)" para poder transferir diretamente.
+                    ⚠️ Nenhuma conta bancária real registada. Registe no separador "Contas Bancárias (Real)" para poder transferir directamente.
                   </p>
                 ) : (
                   <div className="space-y-2">
@@ -1633,7 +1633,7 @@ export default function FintechPayments({
                             type="button"
                             onClick={() => handleDownloadComprovativoVale(v.vale_id)}
                             className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded text-[9px] cursor-pointer transition-colors uppercase tracking-wide"
-                            title="Baixar Comprovativo PDF"
+                            title="Descarregar Comprovativo PDF"
                           >
                             📄 PDF
                           </button>
@@ -1716,7 +1716,7 @@ export default function FintechPayments({
                 </div>
 
                 <div className="flex items-center justify-between pt-1">
-                  <span className="text-[11px] font-medium text-slate-600">Simular data atual no ERP</span>
+                  <span className="text-[11px] font-medium text-slate-600">Simular data actual no ERP</span>
                   <span className="text-[10px] font-bold bg-slate-100 text-slate-700 px-2 py-0.5 rounded font-mono">
                     Dia {autoPilotScheduledDay} (Agendado)
                   </span>
@@ -1786,7 +1786,7 @@ export default function FintechPayments({
                 </div>
 
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  Ao acionar o botão abaixo, o motor ERP Piloto Automático assumirá o controle total das seguintes etapas de forma integrada:
+                  Ao accionar o botão abaixo, o motor ERP Piloto Automático assumirá o controlo total das seguintes etapas de forma integrada:
                 </p>
 
                 <ul className="text-[11px] text-slate-700 space-y-2 font-medium">
@@ -1839,7 +1839,7 @@ export default function FintechPayments({
 
                 {!isAutoPilotActive && (
                   <p className="text-[10px] text-rose-500 font-bold text-center">
-                    ⚠️ Ative a chave de modo piloto automático para liberar o disparo autónomo.
+                    ⚠️ Active a chave de modo piloto automático para desbloquear o disparo autónomo.
                   </p>
                 )}
               </div>
@@ -1948,7 +1948,7 @@ export default function FintechPayments({
                           onClick={handleDownloadRelatorioVales}
                           className="px-2.5 py-1.5 bg-emerald-900 hover:bg-emerald-850 text-white font-bold text-[9px] rounded-lg transition-colors cursor-pointer uppercase font-sans tracking-wide"
                         >
-                          📥 Baixar Relatório Vales PDF
+                          📥 Descarregar Relatório Vales PDF
                         </button>
                       </div>
                     </div>
@@ -1957,7 +1957,7 @@ export default function FintechPayments({
 
                 {!autoPilotError && !autoPilotSuccessResult && !autoPilotRunning && (
                   <div className="flex justify-between items-center text-xs text-slate-500">
-                    <p className="font-medium">O sistema processará o total de {employees.length} funcionários cadastrados.</p>
+                    <p className="font-medium">O sistema processará o total de {employees.length} funcionários registados.</p>
                     <p className="font-mono text-[10px]">v1.0.0-PRO-AUTO</p>
                   </div>
                 )}
@@ -2089,7 +2089,7 @@ export default function FintechPayments({
                 </div>
                 <div>
                   <h3 className="font-bold text-slate-800 text-sm">Contas Bancárias Ativas no ERP</h3>
-                  <p className="text-[10px] text-slate-400">Gerencie as credenciais bancárias e os fundos disponíveis cadastrados.</p>
+                  <p className="text-[10px] text-slate-400">Gere as credenciais bancárias e os fundos disponíveis registados.</p>
                 </div>
               </div>
               <span className="text-xs font-bold text-slate-500 bg-slate-100 px-2.5 py-1 rounded-full font-mono">
@@ -2103,9 +2103,9 @@ export default function FintechPayments({
                   <Building size={32} />
                 </div>
                 <div className="max-w-xs space-y-1">
-                  <p className="text-sm font-bold text-slate-800">Nenhuma conta bancária real cadastrada</p>
+                  <p className="text-sm font-bold text-slate-800">Nenhuma conta bancária real registada</p>
                   <p className="text-xs text-slate-500 leading-normal">
-                    Todas as contas fictícias foram removidas para a segurança do seu ERP. Cadastre a sua primeira conta real usando o formulário ao lado.
+                    Todas as contas fictícias foram removidas para a segurança do seu ERP. Registe a sua primeira conta real usando o formulário ao lado.
                   </p>
                 </div>
               </div>
@@ -2135,7 +2135,7 @@ export default function FintechPayments({
 
                     <div className="border-t border-slate-200/60 pt-2 flex justify-between items-end">
                       <div>
-                        <span className="text-[9px] text-slate-400 block font-medium uppercase">Saldo Cadastrado</span>
+                        <span className="text-[9px] text-slate-400 block font-medium uppercase">Saldo Registado</span>
                         <span className="text-sm font-extrabold font-mono text-slate-800">
                           {conta.saldo.toLocaleString('pt-MZ', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MT
                         </span>
@@ -2155,7 +2155,7 @@ export default function FintechPayments({
               <div>
                 <p className="font-bold text-slate-800">Garantia de Segurança dos Dados:</p>
                 <p className="text-[11px] text-slate-500 mt-1 leading-normal">
-                  As senhas e chaves cadastradas nesta aba são mantidas encriptadas no servidor local do ERP e são utilizadas unicamente para verificar a autenticidade das solicitações de recarga efetuadas pelos administradores da empresa. Nenhuma entidade externa ou plataforma tem acesso a estas informações.
+                  As palavras-passe e chaves registadas neste separador são mantidas encriptadas no servidor local do ERP e são utilizadas unicamente para verificar a autenticidade das solicitações de recarga efectuadas pelos administradores da empresa. Nenhuma entidade externa ou plataforma tem acesso a estas informações.
                 </p>
               </div>
             </div>

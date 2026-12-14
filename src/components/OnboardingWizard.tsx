@@ -561,7 +561,7 @@ export default function OnboardingWizard({ onCancel, onEnterLogin, onSuccess }: 
         <div className="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
           <div className="flex items-center gap-2.5 cursor-pointer select-none" onClick={onCancel}>
             <img
-              src="/assets/aistudio/clickpay-logo-transparente_050e4e60.png"
+              src="/assets/brand/clickpay-logo.png"
               alt="ClickPay"
               className="h-11 w-auto object-contain shrink-0"
               referrerPolicy="no-referrer"
@@ -617,7 +617,7 @@ export default function OnboardingWizard({ onCancel, onEnterLogin, onSuccess }: 
             >
               <div className="text-center space-y-2">
                 <img
-                  src="/assets/aistudio/clickpay-logo-transparente_050e4e60.png"
+                  src="/assets/brand/clickpay-logo.png"
                   alt="ClickPay"
                   className="h-20 w-auto mx-auto object-contain"
                   referrerPolicy="no-referrer"
@@ -846,8 +846,8 @@ export default function OnboardingWizard({ onCancel, onEnterLogin, onSuccess }: 
             <div className="text-xs text-slate-600 leading-relaxed space-y-2">
               {legalModal === 'terms' ? (
                 <>
-                  <p>A plataforma <b>ClickPay Moçambique</b> (NUIT 402302399 · NUEL 105086659) disponibiliza ferramentas empresariais de gestão salarial, faturação eletrónica e contabilidade em conformidade com a legislação moçambicana vigente.</p>
-                  <p>O acesso ao sistema fica ativo após validação do comprovativo de transferência bancária ou móvel pela equipa ClickPay.</p>
+                  <p>A plataforma <b>ClickPay Moçambique</b> (NUIT 402302399 · NUEL 105086659) disponibiliza ferramentas empresariais de gestão salarial, facturação electrónica e contabilidade em conformidade com a legislação moçambicana vigente.</p>
+                  <p>O acesso ao sistema fica activo após validação do comprovativo de transferência bancária ou móvel pela equipa ClickPay.</p>
                 </>
               ) : (
                 <>

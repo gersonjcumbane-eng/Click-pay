@@ -1635,7 +1635,7 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
               Registar Nova Empresa Cliente (Outsourcing)
             </h3>
             <p className="text-[11px] text-slate-500">
-              Insira os dados cadastrais oficiais e configure o modelo comercial de faturação para processamento de salários.
+              Insira os dados de registo oficiais e configure o modelo comercial de facturação para processamento de salários.
             </p>
           </div>
 
@@ -2121,7 +2121,7 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
                     <ShieldCheck className="text-indigo-600" size={14} />
                     Gestão de Assinatura SaaS: {selectedInvoiceClient.nome}
                   </h4>
-                  <p className="text-[10px] text-slate-400">Controle o acesso do cliente e faturamento de assinatura.</p>
+                  <p className="text-[10px] text-slate-400">Gere o acesso do cliente e a facturação da subscrição.</p>
                 </div>
               </div>
 
@@ -2321,7 +2321,7 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
                         endereco: 'Av. 24 de Julho, nº 1500, 5º Andar, Maputo',
                         telefone: '+258 86 139 0061',
                         email: 'gersonjcumbane@gmail.com',
-                        logo: '/assets/aistudio/clickpay-logo-transparente_050e4e60.png'
+                        logo: '/assets/brand/clickpay-logo.png'
                       },
                       entidade: {
                         nome: selectedInvoiceClient.nome,
@@ -2420,7 +2420,7 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
                     <div className="flex flex-col sm:flex-row justify-between items-start border-b-2 border-slate-900 pb-4 gap-4">
                       <div className="space-y-1.5">
                         <div className="flex items-center gap-2.5">
-                          <img src="/assets/aistudio/clickpay-logo-transparente_050e4e60.png" alt="ClickPay" className="h-14 w-auto object-contain" referrerPolicy="no-referrer" />
+                          <img src="/assets/brand/clickpay-logo.png" alt="ClickPay" className="h-14 w-auto object-contain" referrerPolicy="no-referrer" />
                           <div>
                             <span className="text-sm font-bold text-slate-950 block uppercase tracking-tight">ClickPay Moçambique, Lda</span>
                             <span className="text-[9px] font-mono text-slate-500 tracking-wider uppercase">ERP &amp; Fintech · NUEL 105086659</span>
@@ -2708,7 +2708,7 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
               Gestor de Contas de Acesso (Firebase Auth)
             </h3>
             <p className="text-[11px] text-slate-400 leading-relaxed max-w-2xl">
-              Crie, atualize, altere senhas e gerencie múltiplos logins de utilizadores no sistema. Cada conta criada aqui é automaticamente sincronizada com o Firebase Authentication para garantir a segurança dos acessos individuais dos seus clientes.
+              Crie, actualize, altere palavras-passe e gere múltiplas sessões de utilizadores no sistema. Cada conta criada aqui é automaticamente sincronizada com o Firebase Authentication para garantir a segurança dos acessos individuais dos seus clientes.
             </p>
           </div>
           <button
@@ -2741,7 +2741,7 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
               </ol>
             </div>
             <div className="bg-slate-950/60 p-3 rounded-lg border border-slate-800 text-[10px] text-emerald-400 font-medium">
-              💡 <strong>Garantia de Funcionamento:</strong> O sistema ativou automaticamente um fallback de autenticação local seguro para que você e os seus clientes possam continuar a iniciar sessão e testar todas as funcionalidades do sistema sem interrupções!
+              💡 <strong>Garantia de Funcionamento:</strong> O sistema activou automaticamente uma alternativa de autenticação local segura para que possa continuar, juntamente com os seus clientes, a iniciar sessão e a testar todas as funcionalidades do sistema sem interrupções!
             </div>
           </div>
         )}

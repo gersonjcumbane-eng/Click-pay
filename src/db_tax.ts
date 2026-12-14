@@ -657,7 +657,7 @@ export function liquidarVenda(
     throw new Error('Não é possível emitir recibo para uma fatura anulada.');
   }
   if (current.tipo_documento === 'PF') {
-    throw new Error('Fatura Pró-forma deve ser convertida em Fatura (FT) antes da liquidação.');
+    throw new Error('Factura Pró-forma deve ser convertida em Factura (FT) antes da liquidação.');
   }
   const metodoFinal = metodo || current.metodo_recebimento || 'Transferencia_Bancaria';
   const dataFinal = dataLiquidacao || getCurrentDateFormatted();
@@ -1346,16 +1346,16 @@ export function getBalanceteVerificacao(periodo?: string) {
     ['4.4.9.1', 'Estado — Segurança Social INSS (3% + 4%)'],
     ['4.5.2.1', 'Pessoal — Remunerações Líquidas a Pagar'],
     ['5.1', 'Capital Social & Aportes de Sócios'],
-    ['6.1.1', 'Custo das Mercadorias e Insumos Consumidos (CMVMC)'],
-    ['6.2.2', 'Gastos com Pessoal — Remunerações Ilíquidas'],
-    ['6.2.3', 'Gastos com Pessoal — INSS Patronal (4%)'],
+    ['6.1.1', 'Custo dos Inventários Vendidos ou Consumidos (CMVMC)'],
+    ['6.2.2', 'Gastos com o Pessoal — Remunerações Ilíquidas'],
+    ['6.2.3', 'Gastos com o Pessoal — INSS Patronal (4%)'],
     ['6.3', 'Fornecimentos e Serviços de Terceiros (Renda, Transp., Serv.)'],
     ['6.5', 'Amortizações do Período (Dec. 28/2014)'],
     ['6.8', 'Outros Gastos e Perdas Operacionais'],
     ['6.9', 'Gastos e Perdas Financeiros'],
     ['7.1.1', 'Vendas de Mercadorias e Produtos'],
-    ['7.2', 'Prestação de Serviços (Proveitos Operacionais)'],
-    ['7.6', 'Outros Rendimentos e Recebimentos Diversos'],
+    ['7.2', 'Prestações de Serviços (Rendimentos Operacionais)'],
+    ['7.6', 'Outros Rendimentos e Ganhos Operacionais'],
     ['7.8', 'Rendimentos e Ganhos Financeiros']
   ];
   const baseSet = new Set(baseCodes.map(([c]) => c));
@@ -1401,10 +1401,10 @@ export function getBalanceteVerificacao(periodo?: string) {
     balanceteEquilibrado: equilibrado,
     equilibrado,
     principiosContabilisticos: [
-      { nome: 'Princípio da Continuidade', estado: 'Verificado', descricao: 'A entidade presume-se em atividade contínua com horizonte operacional regular.' },
-      { nome: 'Especialização do Exercício (Acréscimo)', estado: 'Verificado', descricao: 'Rendimentos e custos reconhecidos quando faturados ou incorridos, independentemente do recebimento.' },
-      { nome: 'Partidas Dobradas (Múltipla Entrada)', estado: 'Verificado', descricao: 'Para cada débito existe crédito idêntico em Classe 1–7, assegurando equilíbrio exacto.' },
-      { nome: 'Não Compensação de Saldos', estado: 'Verificado', descricao: 'Ativos e Passivos, Custos e Proveitos apresentados em separado sem netting indevido.' },
+      { nome: 'Princípio da Continuidade', estado: 'Verificado', descricao: 'A entidade presume-se em actividade contínua com horizonte operacional regular.' },
+      { nome: 'Especialização do Exercício (Acréscimo)', estado: 'Verificado', descricao: 'Rendimentos e gastos reconhecidos quando facturados ou incorridos, independentemente do recebimento.' },
+      { nome: 'Partidas Dobradas (Múltipla Entrada)', estado: 'Verificado', descricao: 'Para cada débito existe crédito idêntico nas Classes 1–7, assegurando equilíbrio exacto.' },
+      { nome: 'Não Compensação de Saldos', estado: 'Verificado', descricao: 'Activos e Passivos, Gastos e Rendimentos apresentados em separado sem compensação indevida.' },
       { nome: 'Prudência e Materialidade', estado: 'Verificado', descricao: 'Registo integral de obrigações fiscais (IVA, IRPS M/19, INSS 7%) com dedução real de faltas.' }
     ]
   };
@@ -1621,8 +1621,8 @@ export function getBalancoPatrimonial(periodo?: string) {
     balancoEquilibrado: Math.abs(totalActivo - totalPassivoEPatrimonio) < 0.05,
     principiosContabilisticos: [
       { nome: 'Equilíbrio do Balanço (Activo = Passivo + Capital Próprio)', estado: 'Verificado', descricao: 'Equação fundamental apurada directamente dos saldos reais sem valores sintéticos.' },
-      { nome: 'Mensuração ao Custo Histórico', estado: 'Verificado', descricao: 'Ativos e Passivos valorizados de acordo com os suportes documentais das transações.' },
-      { nome: 'Continuidade Operacional', estado: 'Verificado', descricao: 'Demonstrações elaboradas com o pressuposto de continuidade contínua das operações.' }
+      { nome: 'Mensuração ao Custo Histórico', estado: 'Verificado', descricao: 'Activos e Passivos valorizados de acordo com os suportes documentais das transacções.' },
+      { nome: 'Continuidade Operacional', estado: 'Verificado', descricao: 'Demonstrações elaboradas no pressuposto de continuidade das operações.' }
     ]
   };
 }
@@ -1725,8 +1725,8 @@ export function getDemonstracaoResultados(periodo?: string) {
     regimeImpostoLabel: isIspc ? 'ISPC (3% Volume de Negócios)' : 'IRPC Estimado (32%)',
     resultadoLiquido,
     principiosContabilisticos: [
-      { nome: 'Especialização do Exercício (Accrual Basis)', estado: 'Verificado', descricao: 'Proveitos, CMVMC, FST, Pessoal e Amortizações reconhecidos no exercício respectivo.' },
-      { nome: 'Concorrência de Custos e Proveitos', estado: 'Verificado', descricao: 'Equipamentos (Classe 3) excluídos da DR como ativo imobilizado; amortizações em 6.5; IVA excluído da receita/custo.' }
+      { nome: 'Especialização do Exercício (Base do Acréscimo)', estado: 'Verificado', descricao: 'Rendimentos, CMVMC, FST, Pessoal e Amortizações reconhecidos no exercício respectivo.' },
+      { nome: 'Balanceamento de Gastos e Rendimentos', estado: 'Verificado', descricao: 'Equipamentos (Classe 3) excluídos da DR como activo imobilizado; amortizações em 6.5; IVA excluído dos rendimentos e gastos.' }
     ]
   };
 }
@@ -1801,7 +1801,7 @@ export let empresaAtual: CompanyData = {
   nuel: "105086659",
   email: "admin@clickpay.co.mz",
   telefone: "+258 86 139 0061",
-  logo: "/assets/aistudio/clickpay-logo-transparente_050e4e60.png",
+  logo: "/assets/brand/clickpay-logo.png",
   subscription_status: "ativo",
   subscription_plan: "Platinum",
   next_billing_date: "2026-12-31",
@@ -2381,7 +2381,7 @@ export function seedDemoData() {
   empresaAtual.nuel = "105086659";
   empresaAtual.email = "admin@clickpay.co.mz";
   empresaAtual.telefone = "+258 86 139 0061";
-  empresaAtual.logo = "/assets/aistudio/clickpay-logo-transparente_050e4e60.png";
+  empresaAtual.logo = "/assets/brand/clickpay-logo.png";
   empresaAtual.subscription_status = "ativo";
   empresaAtual.subscription_plan = "Platinum";
   empresaAtual.next_billing_date = "2026-12-31";
@@ -2432,7 +2432,7 @@ export let baseDadosClientes: ClienteEmpresaRegisto[] = [
     nuel: "105086659",
     email: "admin@clickpay.co.mz",
     telefone: "+258 86 139 0061",
-    logo: "/assets/aistudio/clickpay-logo-transparente_050e4e60.png",
+    logo: "/assets/brand/clickpay-logo.png",
     fee_base: 0,
     fee_por_slip: 0,
     subscription_status: "ativo",

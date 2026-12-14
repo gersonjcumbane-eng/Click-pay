@@ -7,9 +7,9 @@
 [![Vercel App](https://img.shields.io/badge/Link_Vercel-click--pay--omega.vercel.app-blueviolet?style=for-the-badge&logo=vercel)](https://click-pay-omega.vercel.app)
 [![Status](https://img.shields.io/badge/Status-100%25%20Operacional-success?style=for-the-badge)](https://clickpay.co.mz)
 
-### 🚀 **Acesse o Sistema Online:**
+### 🚀 **Aceda ao Sistema Online:**
 ### 👉 [https://clickpay.co.mz](https://clickpay.co.mz)
-*(Espelho Vercel direto: [https://click-pay-omega.vercel.app](https://click-pay-omega.vercel.app))*
+*(Espelho Vercel directo: [https://click-pay-omega.vercel.app](https://click-pay-omega.vercel.app))*
 
 ---
 
@@ -31,8 +31,7 @@ O **ClickPay Moçambique** é o ERP na nuvem adaptado à legislação moçambica
 | Serviço | Endereço | Descrição |
 | :--- | :--- | :--- |
 | **Domínio Próprio** | [https://clickpay.co.mz](https://clickpay.co.mz) | Endereço principal do sistema em Moçambique |
-| **Vercel Deploy** | [https://click-pay-omega.vercel.app](https://click-pay-omega.vercel.app) | Link direto do deploy contínuo na Vercel |
-| **Google AI Studio** | [Painel AI Studio](https://ai.studio/apps/673532dd-d855-41df-b5e3-8559e94940a5) | Ambiente de desenvolvimento em nuvem |
+| **Vercel Deploy** | [https://click-pay-omega.vercel.app](https://click-pay-omega.vercel.app) | Ligação directa de deploy contínuo na Vercel |
 
 ---
 

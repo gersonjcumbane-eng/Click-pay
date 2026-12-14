@@ -33,12 +33,12 @@ export const ClickPayBrain: React.FC<ClickPayBrainProps> = ({ company, onNavigat
   const [activeAssistant, setActiveAssistant] = useState<'ap' | 'ar' | 'contracts' | 'policy'>('ap');
   const [copiedText, setCopiedText] = useState<string | null>(null);
 
-  // Assistente 1: Estado Leitor de Faturas (AP)
+  // Módulo 1: Estado Leitor de Facturas (AP)
   const [loadingInvoice, setLoadingInvoice] = useState<boolean>(false);
   const [invoiceResult, setInvoiceResult] = useState<any>(null);
   const [invoiceSuccessMsg, setInvoiceSuccessMsg] = useState<string | null>(null);
 
-  // Assistente 2: Estado Cobrança Ativa (AR)
+  // Módulo 2: Estado Cobrança Ativa (AR)
   const [selectedDebt, setSelectedDebt] = useState<any>({
     cliente: 'Construtora do Rovuma Lda',
     telefone: '+258843339988',
@@ -50,17 +50,17 @@ export const ClickPayBrain: React.FC<ClickPayBrainProps> = ({ company, onNavigat
   const [loadingDunning, setLoadingDunning] = useState<boolean>(false);
   const [dunningMessage, setDunningMessage] = useState<string>('');
 
-  // Assistente 3: Estado Sentinela de Contratos
+  // Módulo 3: Estado Sentinela de Contratos
   const [loadingContract, setLoadingContract] = useState<boolean>(false);
   const [contractAnalysis, setContractAnalysis] = useState<any>(null);
 
-  // Assistente 4: Estado Chat de Políticas
+  // Módulo 4: Consulta de Normas & Políticas de Despesas
   const [policyQuestion, setPolicyQuestion] = useState<string>('');
-  const [chatLoading, setChatLoading] = useState<boolean>(false);
-  const [chatHistory, setChatHistory] = useState<Array<{ sender: 'user' | 'brain'; text: string }>>([
+  const [queryLoading, setQueryLoading] = useState<boolean>(false);
+  const [policyResponses, setPolicyResponses] = useState<Array<{ sender: 'user' | 'engine'; text: string }>>([
     {
-      sender: 'brain',
-      text: 'Olá! Sou o seu Assistente de Políticas de Despesas da ClickPay. Pergunte-me sobre diárias para as províncias moçambicanas, limites de refeições, quilometragem ou prazos de reembolso!'
+      sender: 'engine',
+      text: 'Consultor de Políticas de Despesas da ClickPay activo. Seleccione ou escreva uma questão sobre diárias provinciais, limites de refeições, quilometragem ou prazos de reembolso.'
     }
   ]);
 
@@ -70,7 +70,7 @@ export const ClickPayBrain: React.FC<ClickPayBrainProps> = ({ company, onNavigat
     setTimeout(() => setCopiedText(null), 2500);
   };
 
-  // 1. Processar Fatura com Gemini 3.8 Flash
+  // 1. Processar Factura via Motor OCR
   const handleProcessInvoiceDemo = async () => {
     setLoadingInvoice(true);
     setInvoiceSuccessMsg(null);
@@ -97,7 +97,7 @@ export const ClickPayBrain: React.FC<ClickPayBrainProps> = ({ company, onNavigat
     }
   };
 
-  // 2. Gerar Mensagem de Cobrança com IA
+  // 2. Gerar Aviso de Cobrança Automático
   const handleGenerateDunning = async () => {
     setLoadingDunning(true);
     try {
@@ -127,7 +127,7 @@ export const ClickPayBrain: React.FC<ClickPayBrainProps> = ({ company, onNavigat
     }
   };
 
-  // 3. Analisar Contrato com IA
+  // 3. Auditar Cláusulas Contratuais
   const handleAnalyzeContractDemo = async () => {
     setLoadingContract(true);
     try {
@@ -156,37 +156,37 @@ Cláusula 3: Em caso de atraso superior a 15 dias no pagamento da mensalidade, a
     }
   };
 
-  // 4. Pergunta sobre Políticas
+  // 4. Consulta sobre Políticas e Normas Internas
   const handleSendPolicyQuestion = async (perguntaTexto?: string) => {
     const q = perguntaTexto || policyQuestion;
     if (!q.trim()) return;
 
-    const newHistory = [...chatHistory, { sender: 'user' as const, text: q }];
-    setChatHistory(newHistory);
+    const newHistory = [...policyResponses, { sender: 'user' as const, text: q }];
+    setPolicyResponses(newHistory);
     setPolicyQuestion('');
-    setChatLoading(true);
+    setQueryLoading(true);
 
     try {
-      const res = await fetch('/api/brain/policy-chat', {
+      const res = await fetch('/api/brain/policy-query', {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ pergunta: q })
       });
       if (!(res.headers.get('content-type') || '').includes('application/json')) {
-        setChatHistory([...newHistory, { sender: 'brain', text: 'As regras de despesas aplicadas seguem o decreto fiscal moçambicano (diárias até 4.500 MT/dia e comprovação com NUIT válido).' }]);
+        setPolicyResponses([...newHistory, { sender: 'engine', text: 'As regras de despesas aplicadas seguem o decreto fiscal moçambicano (diárias até 4.500 MT/dia e comprovação com NUIT válido).' }]);
         return;
       }
       const data = await res.json();
       if (data.sucesso) {
-        setChatHistory([...newHistory, { sender: 'brain', text: data.resposta }]);
+        setPolicyResponses([...newHistory, { sender: 'engine', text: data.resposta }]);
       }
     } catch (err) {
-      setChatHistory([
+      setPolicyResponses([
         ...newHistory,
-        { sender: 'brain', text: 'Desculpe, ocorreu uma instabilidade temporária ao consultar as regras. Tente novamente.' }
+        { sender: 'engine', text: 'Ocorreu uma instabilidade temporária ao consultar as normas. Tente novamente.' }
       ]);
     } finally {
-      setChatLoading(false);
+      setQueryLoading(false);
     }
   };
 
@@ -199,22 +199,22 @@ Cláusula 3: Em caso de atraso superior a 15 dias no pagamento da mensalidade, a
           <div className="space-y-2">
             <div className="inline-flex items-center gap-2 px-3 py-1 bg-blue-500/20 border border-blue-400/30 rounded-full text-blue-300 text-xs font-black uppercase tracking-wider">
               <Sparkles size={14} className="text-blue-400 animate-spin-slow" />
-              <span>ClickPay BRAIN · Inteligência Artificial Financeira</span>
+              <span>ClickPay Automação · Controlo &amp; Auditoria Financeira</span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-white flex items-center gap-3">
               <Brain className="text-blue-400 w-8 h-8" />
-              Os 4 Assistentes Financeiros com IA
+              4 Módulos de Automação Financeira
             </h1>
             <p className="text-xs sm:text-sm text-slate-300 max-w-2xl leading-relaxed">
-              Inspirado no modelo <span className="font-bold text-white">BRAIN da Bujeti (YC)</span> e 100% calibrado para a legislação tributária de Moçambique: 
-              Recolha e OCR de facturas com IVA (16%), gestão documental de facturação, vigilância de contratos, políticas de despesas e pagamentos integrados.
+              Motor financeiro 100% calibrado para a legislação tributária de Moçambique: 
+              Recolha e leitura OCR de facturas com IVA (16%), gestão documental de facturação, vigilância de contratos, políticas de despesas e pagamentos integrados.
             </p>
           </div>
 
           <div className="bg-white/10 backdrop-blur-md border border-white/15 rounded-2xl p-4 shrink-0 flex flex-col gap-2">
             <div className="flex items-center gap-2 text-xs font-bold text-emerald-400">
               <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
-              Motor Activo: Gemini 3.8 Flash
+              Motor Activo: Auditoria &amp; Regras Fiscais v2.6
             </div>
             <div className="text-[11px] text-slate-300">
               Empresa: <strong className="text-white">{company.nome || 'ClickPay ERP'}</strong>
@@ -243,13 +243,13 @@ Cláusula 3: Em caso de atraso superior a 15 dias no pagamento da mensalidade, a
             <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
               activeAssistant === 'ap' ? 'bg-white/20 text-white' : 'bg-blue-50 text-blue-900 border border-blue-200'
             }`}>
-              AGENTE 1
+              MÓDULO 1
             </span>
           </div>
           <div>
-            <h3 className="text-sm font-black leading-tight">Leitor & Auditor AP</h3>
+            <h3 className="text-sm font-black leading-tight">Leitor &amp; Auditor AP</h3>
             <p className={`text-[11px] mt-0.5 leading-tight ${activeAssistant === 'ap' ? 'text-blue-100' : 'text-slate-500'}`}>
-              Recolha de facturas, IVA 16% & Retenções
+              Recolha de facturas, IVA 16% &amp; Retenções
             </p>
           </div>
         </button>
@@ -269,13 +269,13 @@ Cláusula 3: Em caso de atraso superior a 15 dias no pagamento da mensalidade, a
             <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
               activeAssistant === 'ar' ? 'bg-white/20 text-white' : 'bg-emerald-50 text-emerald-900 border border-emerald-200'
             }`}>
-              AGENTE 2
+              MÓDULO 2
             </span>
           </div>
           <div>
             <h3 className="text-sm font-black leading-tight">Gestão de Facturas AR</h3>
             <p className={`text-[11px] mt-0.5 leading-tight ${activeAssistant === 'ar' ? 'text-emerald-100' : 'text-slate-500'}`}>
-              Lembrete WhatsApp & Facturação
+              Lembrete WhatsApp &amp; Facturação
             </p>
           </div>
         </button>
@@ -295,7 +295,7 @@ Cláusula 3: Em caso de atraso superior a 15 dias no pagamento da mensalidade, a
             <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
               activeAssistant === 'contracts' ? 'bg-white/20 text-white' : 'bg-purple-50 text-purple-900 border border-purple-200'
             }`}>
-              AGENTE 3
+              MÓDULO 3
             </span>
           </div>
           <div>
@@ -321,11 +321,11 @@ Cláusula 3: Em caso de atraso superior a 15 dias no pagamento da mensalidade, a
             <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
               activeAssistant === 'policy' ? 'bg-white/20 text-white' : 'bg-amber-50 text-amber-900 border border-amber-200'
             }`}>
-              AGENTE 4
+              MÓDULO 4
             </span>
           </div>
           <div>
-            <h3 className="text-sm font-black leading-tight">Políticas & Diárias</h3>
+            <h3 className="text-sm font-black leading-tight">Políticas &amp; Diárias</h3>
             <p className={`text-[11px] mt-0.5 leading-tight ${activeAssistant === 'policy' ? 'text-amber-100' : 'text-slate-500'}`}>
               Dúvidas de despesas dos funcionários
             </p>
@@ -336,7 +336,7 @@ Cláusula 3: Em caso de atraso superior a 15 dias no pagamento da mensalidade, a
       {/* Main Content Area based on Active Assistant */}
       <div className="bg-white rounded-3xl border border-slate-200 shadow-sm p-6 sm:p-8">
         {/* ========================================================= */}
-        {/* ASSISTENTE 1: LEITOR DE FACTURAS (AP) */}
+        {/* MÓDULO 1: LEITOR DE FACTURAS (AP) */}
         {/* ========================================================= */}
         {activeAssistant === 'ap' && (
           <div className="space-y-6">
@@ -344,10 +344,10 @@ Cláusula 3: Em caso de atraso superior a 15 dias no pagamento da mensalidade, a
               <div>
                 <h2 className="text-lg font-black text-slate-900 flex items-center gap-2">
                   <FileCheck2 className="text-blue-600" size={22} />
-                  Agente de Facturas de Fornecedores (Accounts Payable)
+                  Auditor de Facturas de Fornecedores (Accounts Payable)
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Extrai automaticamente faturas moçambicanas, valida NUIT perante a AT, destaca o IVA a 16% e lança diretamente em Compras.
+                  Extrai automaticamente facturas moçambicanas, valida NUIT perante a AT, destaca o IVA a 16% e lança directamente em Compras.
                 </p>
               </div>
               <button
@@ -358,7 +358,7 @@ Cláusula 3: Em caso de atraso superior a 15 dias no pagamento da mensalidade, a
                 {loadingInvoice ? (
                   <>
                     <RefreshCw size={14} className="animate-spin" />
-                    <span>Lendo Factura com Gemini 3.8...</span>
+                    <span>Analisando Factura (OCR)...</span>
                   </>
                 ) : (
                   <>
@@ -460,7 +460,7 @@ Cláusula 3: Em caso de atraso superior a 15 dias no pagamento da mensalidade, a
                 </div>
 
                 <div className="p-3 bg-blue-50/70 border border-blue-200/60 rounded-xl text-xs text-blue-900">
-                  <strong>Parecer do Assistente:</strong> {invoiceResult.observacoesFiscais}
+                  <strong>Parecer da Auditoria:</strong> {invoiceResult.observacoesFiscais}
                 </div>
               </motion.div>
             )}
@@ -468,7 +468,7 @@ Cláusula 3: Em caso de atraso superior a 15 dias no pagamento da mensalidade, a
         )}
 
         {/* ========================================================= */}
-        {/* ASSISTENTE 2: COBRANÇA ATIVA (AR) */}
+        {/* MÓDULO 2: COBRANÇA ATIVA (AR) */}
         {/* ========================================================= */}
         {activeAssistant === 'ar' && (
           <div className="space-y-6">
@@ -476,7 +476,7 @@ Cláusula 3: Em caso de atraso superior a 15 dias no pagamento da mensalidade, a
               <div>
                 <h2 className="text-lg font-black text-slate-900 flex items-center gap-2">
                   <Send className="text-emerald-600" size={22} />
-                  Agente de Cobrança Inteligente (Accounts Receivable)
+                  Gestor de Cobrança Automática (Accounts Receivable)
                 </h2>
                 <p className="text-xs text-slate-500">
                   Vigia facturas vencidas a clientes e redige lembretes de facturação calibrados (links de pagamento móvel desativados no modo actual).
@@ -555,7 +555,7 @@ Cláusula 3: Em caso de atraso superior a 15 dias no pagamento da mensalidade, a
                   ) : (
                     <>
                       <Sparkles size={14} />
-                      <span>Gerar Mensagem de Cobrança com IA</span>
+                      <span>Gerar Aviso de Cobrança</span>
                     </>
                   )}
                 </button>
@@ -607,7 +607,7 @@ Cláusula 3: Em caso de atraso superior a 15 dias no pagamento da mensalidade, a
         )}
 
         {/* ========================================================= */}
-        {/* ASSISTENTE 3: SENTINELA DE CONTRATOS */}
+        {/* MÓDULO 3: SENTINELA DE CONTRATOS */}
         {/* ========================================================= */}
         {activeAssistant === 'contracts' && (
           <div className="space-y-6">
@@ -615,7 +615,7 @@ Cláusula 3: Em caso de atraso superior a 15 dias no pagamento da mensalidade, a
               <div>
                 <h2 className="text-lg font-black text-slate-900 flex items-center gap-2">
                   <ShieldAlert className="text-purple-600" size={22} />
-                  Sentinela de Contratos, Prazos & SLAs
+                  Sentinela de Contratos, Prazos &amp; SLAs
                 </h2>
                 <p className="text-xs text-slate-500">
                   Audita contratos de prestadores e clientes, vigiando prazos de rescisão (Lei do Trabalho / Código Comercial) e indexações ao IPC/Câmbio.
@@ -629,7 +629,7 @@ Cláusula 3: Em caso de atraso superior a 15 dias no pagamento da mensalidade, a
                 {loadingContract ? (
                   <>
                     <RefreshCw size={14} className="animate-spin" />
-                    <span>Auditando Contrato com Gemini 3.8...</span>
+                    <span>Auditando Cláusulas Contratuais...</span>
                   </>
                 ) : (
                   <>
@@ -700,7 +700,7 @@ Cláusula 3: Em caso de atraso superior a 15 dias no pagamento da mensalidade, a
         )}
 
         {/* ========================================================= */}
-        {/* ASSISTENTE 4: POLÍTICAS DE DESPESAS (HELPDESK) */}
+        {/* MÓDULO 4: POLÍTICAS DE DESPESAS & DIÁRIAS */}
         {/* ========================================================= */}
         {activeAssistant === 'policy' && (
           <div className="space-y-6">
@@ -708,17 +708,17 @@ Cláusula 3: Em caso de atraso superior a 15 dias no pagamento da mensalidade, a
               <div>
                 <h2 className="text-lg font-black text-slate-900 flex items-center gap-2">
                   <HelpCircle className="text-amber-600" size={22} />
-                  Consultor de Políticas de Despesas & Diárias (Helpdesk Interno)
+                  Consulta de Normas, Políticas de Despesas &amp; Diárias
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Os colaboradores tiram dúvidas sobre limites de alimentação, viagens às províncias, quilometragem e requisitos fiscais.
+                  Verifique regras sobre limites de alimentação, viagens às províncias, quilometragem e requisitos fiscais.
                 </p>
               </div>
             </div>
 
             {/* Quick Questions Badges */}
             <div className="space-y-2">
-              <span className="text-[11px] font-bold text-slate-400 uppercase">Perguntas Frequentes:</span>
+              <span className="text-[11px] font-bold text-slate-400 uppercase">Consultas Frequentes:</span>
               <div className="flex flex-wrap gap-2">
                 {[
                   'Qual é a diária para viagem a Nampula ou Beira?',
@@ -737,9 +737,9 @@ Cláusula 3: Em caso de atraso superior a 15 dias no pagamento da mensalidade, a
               </div>
             </div>
 
-            {/* Chat Messages Box */}
+            {/* Policy Responses Box */}
             <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 sm:p-6 space-y-4 max-h-[380px] overflow-y-auto">
-              {chatHistory.map((msg, i) => (
+              {policyResponses.map((msg, i) => (
                 <div
                   key={i}
                   className={`flex ${msg.sender === 'user' ? 'justify-end' : 'justify-start'}`}
@@ -751,10 +751,10 @@ Cláusula 3: Em caso de atraso superior a 15 dias no pagamento da mensalidade, a
                         : 'bg-white text-slate-800 border border-slate-200 rounded-tl-none shadow-2xs'
                     }`}
                   >
-                    {msg.sender === 'brain' && (
+                    {msg.sender === 'engine' && (
                       <div className="flex items-center gap-1.5 text-[10px] font-black text-amber-700 uppercase mb-1.5">
                         <Brain size={12} />
-                        <span>ClickPay BRAIN · Consultor Interno</span>
+                        <span>ClickPay Compliance · Base Normativa</span>
                       </div>
                     )}
                     <div className="whitespace-pre-wrap">{msg.text}</div>
@@ -762,7 +762,7 @@ Cláusula 3: Em caso de atraso superior a 15 dias no pagamento da mensalidade, a
                 </div>
               ))}
 
-              {chatLoading && (
+              {queryLoading && (
                 <div className="flex justify-start">
                   <div className="bg-white border border-slate-200 rounded-2xl rounded-tl-none p-3 text-xs text-slate-500 flex items-center gap-2">
                     <RefreshCw size={14} className="animate-spin text-amber-600" />
@@ -772,23 +772,23 @@ Cláusula 3: Em caso de atraso superior a 15 dias no pagamento da mensalidade, a
               )}
             </div>
 
-            {/* Chat Input */}
+            {/* Policy Query Input */}
             <div className="flex items-center gap-2">
               <input
                 type="text"
                 value={policyQuestion}
                 onChange={e => setPolicyQuestion(e.target.value)}
                 onKeyDown={e => e.key === 'Enter' && handleSendPolicyQuestion()}
-                placeholder="Pergunte sobre uma despesa, subsídio ou diária..."
+                placeholder="Pesquise sobre uma despesa, subsídio ou diária..."
                 className="flex-1 px-4 py-3 bg-white border border-slate-300 rounded-2xl text-xs focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
               />
               <button
                 onClick={() => handleSendPolicyQuestion()}
-                disabled={chatLoading || !policyQuestion.trim()}
+                disabled={queryLoading || !policyQuestion.trim()}
                 className="px-5 py-3 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white font-bold text-xs rounded-2xl flex items-center gap-2 transition-all cursor-pointer shadow-sm"
               >
                 <Send size={14} />
-                <span>Enviar</span>
+                <span>Consultar</span>
               </button>
             </div>
           </div>

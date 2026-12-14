@@ -1,4 +1,4 @@
-import { initializeApp } from 'firebase/app';
+import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
   getAuth,
   createUserWithEmailAndPassword,
@@ -11,14 +11,30 @@ import {
   onIdTokenChanged,
   signOut
 } from 'firebase/auth';
-import { getFirestore, doc, getDocFromServer, setDoc, getDocs, collection, deleteDoc, onSnapshot, query, where, limit } from 'firebase/firestore';
+import { getFirestore, initializeFirestore, doc, getDocFromServer, setDoc, getDocs, collection, deleteDoc, onSnapshot, query, where, limit } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { hashPassword, isHashedPassword, verifyPassword } from './security';
 import { getPlanFeeMzn } from './pricing';
 import { setMemoryFirebaseToken } from './authSession';
 
-const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId); /* CRITICAL: The app will break without this line */
+const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
+export const db = (() => {
+  if (typeof window !== 'undefined') {
+    try {
+      return initializeFirestore(
+        app,
+        {
+          experimentalForceLongPolling: true,
+          experimentalLongPollingOptions: { timeoutSeconds: 20 },
+        },
+        firebaseConfig.firestoreDatabaseId
+      );
+    } catch {
+      return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    }
+  }
+  return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+})(); /* CRITICAL: The app will break without this line */
 export const auth = getAuth(app);
 if (typeof window !== 'undefined') {
   onIdTokenChanged(auth, async (user) => {
@@ -1780,14 +1796,21 @@ export async function purgeUnauthorizedAndNamedEntitiesFromFirestore(extraTerms:
 }
 
 // Test Connection to Firestore as per requirements
-async function testConnection() {
+async function testConnection(retryCount = 0) {
+  if (typeof window === 'undefined') return;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
     console.log("Conectado com sucesso ao Firestore!");
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
+      if (retryCount < 1) {
+        setTimeout(() => {
+          void testConnection(retryCount + 1);
+        }, 2000);
+        return;
+      }
       console.error("Por favor verifique a sua configuração do Firebase.");
     }
   }
 }
-testConnection();
+void testConnection();

@@ -288,7 +288,7 @@ export default function EmployeeDirectory({
       }
       
       setUploadProgress(40);
-      setUploadStep('A analisar documento com Inteligência Artificial (Gemini)...');
+      setUploadStep('A processar documento no motor de leitura documental (OCR)...');
 
       // Auto progression of simulated steps during processing
       let progressVal = 40;
@@ -846,9 +846,9 @@ export default function EmployeeDirectory({
                 <div>
                   <h3 className="font-bold text-base flex items-center gap-2">
                     <Sparkles size={18} className="text-amber-400 animate-pulse" />
-                    Importador Inteligente de Colaboradores
+                    Importador Automático de Colaboradores
                   </h3>
-                  <p className="text-[10px] text-slate-400">Extração inteligente com IA via PDF, Excel ou CSV</p>
+                  <p className="text-[10px] text-slate-400">Extracção estruturada via PDF, Excel ou CSV</p>
                 </div>
                 <button 
                   onClick={() => {
@@ -870,7 +870,7 @@ export default function EmployeeDirectory({
                 {!isUploading && !isSuccessState ? (
                   <>
                     <p className="text-xs text-slate-600 leading-relaxed">
-                      Carregue um ficheiro contendo a lista dos seus funcionários (folha de salários, relatório do INSS, planilha do Excel ou PDF do contrato). A nossa Inteligência Artificial irá mapear e preencher os dados dos funcionários automaticamente!
+                      Carregue um ficheiro contendo a lista dos seus colaboradores (folha de salários, relatório do INSS, folha de cálculo Excel ou PDF de contrato). O motor de importação irá mapear e preencher os dados automaticamente!
                     </p>
 
                     {/* Drag and Drop Zone */}
@@ -951,7 +951,7 @@ export default function EmployeeDirectory({
 
                     <div className="bg-slate-50/50 rounded-xl p-3 border border-slate-100 text-[10px] text-slate-400 leading-relaxed flex items-center gap-2">
                       <span className="text-amber-500 shrink-0">💡</span>
-                      <span>Nota: O processamento de PDFs/planilhas complexas envolve OCR e mapeamento semântico por Inteligência Artificial (Gemini 3.5), o que pode levar alguns segundos.</span>
+                      <span>Nota: O processamento de PDFs e folhas de cálculo complexas envolve leitura óptica (OCR) e validação estrutural de NUIT/INSS, o que pode levar alguns segundos.</span>
                     </div>
                   </div>
                 ) : (
@@ -971,11 +971,11 @@ export default function EmployeeDirectory({
                     </motion.div>
 
                     <div className="space-y-1.5">
-                      <h4 className="font-bold text-base text-slate-900 tracking-tight">Extração Concluída com Sucesso!</h4>
+                      <h4 className="font-bold text-base text-slate-900 tracking-tight">Extracção Concluída com Sucesso!</h4>
                       <p className="text-xs text-slate-500 max-w-sm">
                         {parsedCount && parsedCount > 0 
-                          ? `A Inteligência Artificial identificou e cadastrou automaticamente ${parsedCount} novos colaboradores no banco de dados.` 
-                          : "O arquivo foi verificado com sucesso, no entanto, nenhum novo trabalhador elegível foi inserido."
+                          ? `O importador identificou e registou automaticamente ${parsedCount} novos colaboradores na base de dados.` 
+                          : "O ficheiro foi verificado com sucesso; no entanto, nenhum novo trabalhador elegível foi inserido."
                         }
                       </p>
                     </div>
@@ -985,7 +985,7 @@ export default function EmployeeDirectory({
                       <div className="w-full bg-emerald-100 h-2 rounded-full overflow-hidden">
                         <div className="bg-emerald-500 h-full rounded-full w-full" />
                       </div>
-                      <span className="text-[10px] text-emerald-600 font-bold uppercase tracking-wider block">Fichas e contratos gerados com IA</span>
+                      <span className="text-[10px] text-emerald-600 font-bold uppercase tracking-wider block">Fichas e contratos gerados automaticamente</span>
                     </div>
 
                     {/* Integrated benefits notification */}
@@ -995,7 +995,7 @@ export default function EmployeeDirectory({
                         <span>INTERLIGAÇÃO AUTOMÁTICA</span>
                       </div>
                       <p className="text-[9px] text-emerald-600/90 leading-relaxed">
-                        Os novos colaboradores foram integrados na lista do <b>SISSMO / INSS</b> e no <b>Directório</b>. Também foram geradas as minutas de contrato em formato "Indeterminado" na aba de Contratos!
+                        Os novos colaboradores foram integrados na lista do <b>SISSMO / INSS</b> e no <b>Directório</b>. Também foram geradas as minutas de contrato em formato "Indeterminado" no separador de Contratos!
                       </p>
                     </div>
                   </div>
@@ -1301,7 +1301,7 @@ export default function EmployeeDirectory({
                   <label className="text-xs font-semibold text-slate-700 block">Observações do Gestor</label>
                   <textarea
                     rows={2}
-                    placeholder="Detalhes relevantes para o arquivo da folha..."
+                    placeholder="Detalhes relevantes para o ficheiro da folha..."
                     value={justificationObs}
                     onChange={(e) => setJustificationObs(e.target.value)}
                     className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-blue-950"

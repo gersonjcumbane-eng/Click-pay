@@ -568,7 +568,7 @@ export const SECTOR_KEYWORDS: SectorKeywordSuggestion[] = [
   },
   {
     id: 'kw_adm_6',
-    keyword: 'Mobiliário de escritório (Secretárias, cadeiras e arquivos)',
+    keyword: 'Mobiliário de escritório (Secretárias, cadeiras e arquivadores)',
     sector: 'Administracao',
     sectorLabel: 'Escritório & Energia',
     tipo: 'compra',
