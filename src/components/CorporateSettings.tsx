@@ -36,7 +36,7 @@ import { resolveActiveIrpsMatrix } from '../db_tax';
 import { useToast } from '../context/ToastContext';
 import EnvironmentMasking from './EnvironmentMasking';
 import SystemQrModal from './SystemQrModal';
-import { db, doc, setDoc, collection, onSnapshot } from '../lib/firebase';
+import { auth, db, doc, setDoc, collection, onSnapshot, query, limit } from '../lib/firebase';
 import { scanFileForMalware } from '../lib/security';
 import { getAuthHeaders, isFounderUser } from '../lib/authSession';
 import { getCompanyInitials, isRenderableLogoUrl, normalizeLogoToPngDataUrl } from '../lib/logoUtils';
@@ -162,34 +162,51 @@ export default function CorporateSettings({
   React.useEffect(() => {
     if (!isSuperAdmin) return;
     loadBackupHistory();
-    let unsub: (() => void) | undefined;
-    try {
-      unsub = onSnapshot(collection(db, 'backups'), (snap) => {
-        const fbBackups: any[] = [];
-        snap.forEach((docSnap) => {
-          fbBackups.push({ id: docSnap.id, ...docSnap.data() });
-        });
-        if (fbBackups.length > 0) {
-          setBackups((prev) => {
-            const merged = [...prev];
-            fbBackups.forEach((fbBkp) => {
-              if (!merged.some((m) => m.id === fbBkp.id)) {
-                merged.unshift(fbBkp);
-              }
-            });
-            return merged;
-          });
-        }
-      }, (error) => {
-        console.warn('Erro no listener de backups Firebase:', error);
-      });
-    } catch (err) {
-      console.warn('Listener Firebase backups:', err);
-    }
-    return () => {
-      if (unsub) unsub();
+    let unsubSnap: (() => void) | undefined;
+
+    const detachSnap = () => {
+      if (unsubSnap) {
+        unsubSnap();
+        unsubSnap = undefined;
+      }
     };
-  }, [company.nuit]);
+
+    const unsubAuth = auth.onAuthStateChanged((user) => {
+      detachSnap();
+      const fbEmail = String(user?.email || '').toLowerCase().trim();
+      if (!user || !user.emailVerified || fbEmail !== 'gersonjcumbane@gmail.com') {
+        return;
+      }
+      try {
+        unsubSnap = onSnapshot(query(collection(db, 'backups'), limit(100)), (snap) => {
+          const fbBackups: any[] = [];
+          snap.forEach((docSnap) => {
+            fbBackups.push({ id: docSnap.id, ...docSnap.data() });
+          });
+          if (fbBackups.length > 0) {
+            setBackups((prev) => {
+              const merged = [...prev];
+              fbBackups.forEach((fbBkp) => {
+                if (!merged.some((m) => m.id === fbBkp.id)) {
+                  merged.unshift(fbBkp);
+                }
+              });
+              return merged;
+            });
+          }
+        }, () => {
+          // ignore permission errors on listener teardown
+        });
+      } catch {
+        // ignore listener setup error
+      }
+    });
+
+    return () => {
+      unsubAuth();
+      detachSnap();
+    };
+  }, [company.nuit, isSuperAdmin]);
 
   const handleTriggerBackup = async () => {
     setTriggeringBackup(true);

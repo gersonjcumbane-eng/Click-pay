@@ -372,11 +372,15 @@ export async function createApp(options?: { skipStatic?: boolean }) {
           });
         }
       } else {
-        const apiLimit = consumeRateLimit(`api:${clientIp}`, 360, 60 * 1000);
+        const rawAuthHdr = String(req.headers.authorization || req.headers['x-firebase-id-token'] || '').trim();
+        const sessionKey = rawAuthHdr
+          ? crypto.createHash('sha256').update(rawAuthHdr).digest('hex').slice(0, 12)
+          : 'anon';
+        const apiLimit = consumeRateLimit(`api:${clientIp}:${sessionKey}`, 900, 60 * 1000);
         if (!apiLimit.allowed) {
           res.setHeader('Retry-After', String(apiLimit.retryAfterSec));
           return res.status(429).json({
-            erro: 'Taxa de pedidos excedida. A proteção anti-DDoS bloqueou temporariamente este IP.'
+            erro: 'Taxa de pedidos excedida. A proteção anti-DDoS bloqueou temporariamente este cliente.'
           });
         }
       }
@@ -1417,6 +1421,30 @@ export async function createApp(options?: { skipStatic?: boolean }) {
   let logsPagamentosGlobais: any[] = [];
 
   const RUNTIME_STATE_PATH = path.join(tmpDir, 'clickpay-runtime-state.json');
+  const RUNTIME_STATE_TMP_PATH = path.join(tmpDir, 'clickpay-runtime-state.tmp.json');
+  const DOCS_DIR = path.join(tmpDir, 'clickpay-docs');
+  try {
+    if (!fs.existsSync(DOCS_DIR)) {
+      fs.mkdirSync(DOCS_DIR, { recursive: true });
+    }
+  } catch {
+    // ignore docs dir creation errors
+  }
+
+  function resolveDocAttachmentPath(docId: string): string | null {
+    const safeId = String(docId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
+    if (!safeId) return null;
+    const baseResolved = path.resolve(DOCS_DIR);
+    const targetResolved = path.resolve(baseResolved, `${safeId}.dat`);
+    if (!targetResolved.startsWith(baseResolved + path.sep)) return null;
+    return targetResolved;
+  }
+
+  function deleteDocAttachmentFile(docId: string): void {
+    const p = resolveDocAttachmentPath(docId);
+    if (!p) return;
+    fs.promises.unlink(p).catch(() => {});
+  }
 
   function ensureTenantContainers(companyId: string) {
     if (walletsByCompany[companyId] === undefined) walletsByCompany[companyId] = 0;
@@ -1720,6 +1748,11 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         delete obrigacoesFiscaisByCompany[c.id];
         delete periodosFechadosByCompany[c.id];
         delete orcamentosByCompany[c.id];
+        if (Array.isArray(clientDocumentsByCompany[c.id])) {
+          clientDocumentsByCompany[c.id].forEach((d: any) => {
+            if (d?.id) deleteDocAttachmentFile(String(d.id));
+          });
+        }
         delete clientDocumentsByCompany[c.id];
         delete retainerBillingByCompany[c.id];
       } else if (isSeedPackageClient && cEmail && matchedEmails.has(cEmail) && targetUserId && !targetClientId) {
@@ -1914,54 +1947,127 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     return { removedUsers, removedClients, removedRequests, removedLogs };
   }
 
-  function saveRuntimeState() {
-    try {
-      syncCompanyGlobalsIfActive(founderActiveCompanyId);
-      const sanitizedSystemUsers = systemUsersList.map(({ rawPassword: _rp, apiToken: _at, ...rest }) => rest);
-      const sanitizedTokens = activeApiTokens.map(({ fullToken: _ft, ...rest }) => rest);
-      const state = {
-        salariesZeroedV1: true,
-        purgedDressCodeAndTestV1: true,
-        purgedPostcodeAndUnauthorizedV1: true,
-        pricingUpdated5000V1: true,
-        founderActiveCompanyId,
-        founderEmails: CREDENCIAIS_FOUNDERS.emails,
-        deletedSeedEmployeeIds: Array.from(deletedSeedEmployeeIds),
-        clients: baseDadosClientes,
-        registeredUsers: clientesRegistadosPelosFounders,
-        paymentProofRequests: paymentProofRequests.slice(0, 100),
-        credentialRequestsList: credentialRequestsList.slice(0, 100),
-        systemUsers: sanitizedSystemUsers,
-        apiTokens: sanitizedTokens,
-        otpSecurityConfig,
-        accessAuditLogs: accessAuditLogs.slice(0, 80),
-        walletsByCompany,
-        bankAccountsByCompany,
-        historicoByCompany,
-        auditLogsByCompany,
-        comprasByCompany,
-        vendasByCompany,
-        caixaByCompany,
-        terceirosByCompany,
-        artigosByCompany,
-        leadsByCompany,
-        propostasByCompany,
-        contratosComerciaisByCompany,
-        centrosCustoByCompany,
-        lancamentosByCompany,
-        ativosByCompany,
-        extratosBancariosByCompany,
-        obrigacoesFiscaisByCompany,
-        periodosFechadosByCompany,
-        orcamentosByCompany,
-        mpesaAccountByCompany,
-        clientDocumentsByCompany,
-        retainerBillingByCompany
-      };
-      fs.writeFileSync(RUNTIME_STATE_PATH, JSON.stringify(state), { encoding: 'utf8', mode: 0o600 });
-    } catch (err) {
-      console.warn('[RuntimeState Save Warning]:', err);
+  function buildRuntimeStateSnapshotJson(): string {
+    syncCompanyGlobalsIfActive(founderActiveCompanyId);
+    const sanitizedSystemUsers = systemUsersList.map(({ rawPassword: _rp, apiToken: _at, ...rest }) => rest);
+    const sanitizedTokens = activeApiTokens.map(({ fullToken: _ft, ...rest }) => rest);
+    const compactClientDocumentsByCompany: Record<string, any[]> = {};
+    for (const [cid, list] of Object.entries(clientDocumentsByCompany)) {
+      compactClientDocumentsByCompany[cid] = Array.isArray(list)
+        ? list.map((d: any) => {
+            if (!d || typeof d !== 'object') return d;
+            const { fileDataUrl, ...rest } = d;
+            return {
+              ...rest,
+              hasAttachment: Boolean(d.hasAttachment || fileDataUrl)
+            };
+          })
+        : [];
     }
+    const state = {
+      salariesZeroedV1: true,
+      purgedDressCodeAndTestV1: true,
+      purgedPostcodeAndUnauthorizedV1: true,
+      pricingUpdated5000V1: true,
+      founderActiveCompanyId,
+      founderEmails: CREDENCIAIS_FOUNDERS.emails,
+      deletedSeedEmployeeIds: Array.from(deletedSeedEmployeeIds),
+      clients: baseDadosClientes,
+      registeredUsers: clientesRegistadosPelosFounders,
+      paymentProofRequests: paymentProofRequests.slice(0, 100),
+      credentialRequestsList: credentialRequestsList.slice(0, 100),
+      systemUsers: sanitizedSystemUsers,
+      apiTokens: sanitizedTokens,
+      otpSecurityConfig,
+      accessAuditLogs: accessAuditLogs.slice(0, 80),
+      walletsByCompany,
+      bankAccountsByCompany,
+      historicoByCompany,
+      auditLogsByCompany,
+      comprasByCompany,
+      vendasByCompany,
+      caixaByCompany,
+      terceirosByCompany,
+      artigosByCompany,
+      leadsByCompany,
+      propostasByCompany,
+      contratosComerciaisByCompany,
+      centrosCustoByCompany,
+      lancamentosByCompany,
+      ativosByCompany,
+      extratosBancariosByCompany,
+      obrigacoesFiscaisByCompany,
+      periodosFechadosByCompany,
+      orcamentosByCompany,
+      mpesaAccountByCompany,
+      clientDocumentsByCompany: compactClientDocumentsByCompany,
+      retainerBillingByCompany
+    };
+    return JSON.stringify(state);
+  }
+
+  let runtimeSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  let runtimeWriteInFlight = false;
+  let runtimeWritePending = false;
+
+  async function flushRuntimeStateAsync(): Promise<void> {
+    if (runtimeWriteInFlight) {
+      runtimeWritePending = true;
+      return;
+    }
+    runtimeWriteInFlight = true;
+    try {
+      do {
+        runtimeWritePending = false;
+        const json = buildRuntimeStateSnapshotJson();
+        await fs.promises.writeFile(RUNTIME_STATE_TMP_PATH, json, { encoding: 'utf8', mode: 0o600 });
+        await fs.promises.rename(RUNTIME_STATE_TMP_PATH, RUNTIME_STATE_PATH);
+      } while (runtimeWritePending);
+    } catch (err) {
+      console.warn('[RuntimeState Async Save Warning]:', err);
+    } finally {
+      runtimeWriteInFlight = false;
+    }
+  }
+
+  function saveRuntimeStateSync() {
+    try {
+      if (runtimeSaveTimer) {
+        clearTimeout(runtimeSaveTimer);
+        runtimeSaveTimer = null;
+      }
+      const json = buildRuntimeStateSnapshotJson();
+      fs.writeFileSync(RUNTIME_STATE_TMP_PATH, json, { encoding: 'utf8', mode: 0o600 });
+      fs.renameSync(RUNTIME_STATE_TMP_PATH, RUNTIME_STATE_PATH);
+    } catch (err) {
+      console.warn('[RuntimeState Sync Save Warning]:', err);
+    }
+  }
+
+  function saveRuntimeState() {
+    if (isServerless) {
+      saveRuntimeStateSync();
+      return;
+    }
+    if (runtimeSaveTimer) {
+      runtimeWritePending = true;
+      return;
+    }
+    runtimeSaveTimer = setTimeout(() => {
+      runtimeSaveTimer = null;
+      flushRuntimeStateAsync().catch(() => {});
+    }, 60);
+  }
+
+  if (!isServerless) {
+    process.once('SIGINT', () => {
+      saveRuntimeStateSync();
+      process.exit(0);
+    });
+    process.once('SIGTERM', () => {
+      saveRuntimeStateSync();
+      process.exit(0);
+    });
   }
 
   function loadRuntimeState() {
@@ -2155,7 +2261,24 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         Object.assign(orcamentosByCompany, parsed.orcamentosByCompany);
       }
       if (parsed.clientDocumentsByCompany && typeof parsed.clientDocumentsByCompany === 'object') {
-        Object.assign(clientDocumentsByCompany, parsed.clientDocumentsByCompany);
+        for (const [cid, list] of Object.entries(parsed.clientDocumentsByCompany)) {
+          if (!Array.isArray(list)) continue;
+          clientDocumentsByCompany[cid] = list.map((d: any) => {
+            if (!d || typeof d !== 'object') return d;
+            const inlineUrl = typeof d.fileDataUrl === 'string' ? d.fileDataUrl.trim() : '';
+            if (inlineUrl && d.id) {
+              const targetPath = resolveDocAttachmentPath(String(d.id));
+              if (targetPath && !fs.existsSync(targetPath)) {
+                fs.promises.writeFile(targetPath, inlineUrl, { encoding: 'utf8', mode: 0o600 }).catch(() => {});
+              }
+            }
+            const { fileDataUrl: _stripped, ...rest } = d;
+            return {
+              ...rest,
+              hasAttachment: Boolean(d.hasAttachment || inlineUrl)
+            };
+          });
+        }
       }
       if (parsed.retainerBillingByCompany && typeof parsed.retainerBillingByCompany === 'object') {
         Object.assign(retainerBillingByCompany, parsed.retainerBillingByCompany);
@@ -2255,7 +2378,12 @@ export async function createApp(options?: { skipStatic?: boolean }) {
 
     if (session) {
       if (session.role === 'SUPER_ADMIN_PAYROLL' || session.role === 'GESTOR_RH' || session.role === 'CONTABILISTA') {
-        targetCompanyId = founderActiveCompanyId || 'cli_founders';
+        const requestedCompanyId = String(req.headers['x-company-id'] || '').trim();
+        if (requestedCompanyId && baseDadosClientes.some(c => c.id === requestedCompanyId)) {
+          targetCompanyId = requestedCompanyId;
+        } else {
+          targetCompanyId = founderActiveCompanyId || 'cli_founders';
+        }
       } else if (session.empresa_id) {
         targetCompanyId = session.empresa_id;
       }
@@ -5800,8 +5928,9 @@ export async function createApp(options?: { skipStatic?: boolean }) {
 
   app.get('/api/clients', requireFounder, (req: Request, res: Response) => {
     try {
+      const ctx = resolveTenantContext(req);
       const listagem = baseDadosClientes.map(c => {
-        const isActive = c.id === founderActiveCompanyId;
+        const isActive = c.id === ctx.companyId;
         const currentEmployees = Array.isArray(c.employees) ? c.employees : [];
         const count = currentEmployees.length;
         const payrollTotal = currentEmployees.reduce((sum, emp) => sum + Number(emp.salario_base || 0), 0);
@@ -12181,7 +12310,10 @@ Host: https://clickpay.co.mz
   app.get('/api/consultoria/cockpit', (req: Request, res: Response) => {
     try {
       const ctx = resolveTenantContext(req);
-      snapshotFinancialAndCrmForCompany(founderActiveCompanyId);
+      snapshotFinancialAndCrmForCompany(ctx.companyId);
+      if (ctx.companyId !== founderActiveCompanyId) {
+        snapshotFinancialAndCrmForCompany(founderActiveCompanyId);
+      }
       const periodo = String(req.query.periodo || getCurrentPeriod()).trim();
       const canSeeAllClients = isConsultantOrFounder(req, ctx);
 
@@ -12250,14 +12382,51 @@ Host: https://clickpay.co.mz
       ensureTenantContainers(ctx.companyId);
       const periodo = String(req.query.periodo || '').trim();
       const docs = clientDocumentsByCompany[ctx.companyId] || [];
-      const filtered = !periodo || periodo === 'todos' ? docs : docs.filter((d: any) => d.periodo === periodo);
+      const filtered = (!periodo || periodo === 'todos' ? docs : docs.filter((d: any) => d.periodo === periodo))
+        .map((d: any) => {
+          const { fileDataUrl, ...rest } = d;
+          return {
+            ...rest,
+            hasAttachment: Boolean(d.hasAttachment || fileDataUrl)
+          };
+        });
       return res.json(filtered);
     } catch {
       return res.status(500).json({ error: 'Erro ao listar documentos contabilísticos do cliente.' });
     }
   });
 
-  app.post('/api/consultoria/documentos', (req: Request, res: Response) => {
+  app.get('/api/consultoria/documentos/:id/anexo', async (req: Request, res: Response) => {
+    try {
+      const ctx = resolveTenantContext(req);
+      ensureTenantContainers(ctx.companyId);
+      const list = clientDocumentsByCompany[ctx.companyId] || [];
+      const docItem = list.find((d: any) => d.id === req.params.id);
+      if (!docItem) {
+        return res.status(404).json({ error: 'Documento não encontrado.' });
+      }
+      let fileDataUrl = typeof docItem.fileDataUrl === 'string' ? docItem.fileDataUrl : '';
+      if (!fileDataUrl) {
+        const attachmentPath = resolveDocAttachmentPath(String(docItem.id));
+        if (attachmentPath && fs.existsSync(attachmentPath)) {
+          fileDataUrl = await fs.promises.readFile(attachmentPath, 'utf8');
+        }
+      }
+      if (!fileDataUrl || !isSafeDocumentDataUrl(fileDataUrl)) {
+        return res.status(404).json({ error: 'Este documento não possui anexo guardado.' });
+      }
+      return res.json({
+        id: docItem.id,
+        fileName: docItem.fileName || 'documento.pdf',
+        mimeType: docItem.mimeType || 'application/pdf',
+        fileDataUrl
+      });
+    } catch {
+      return res.status(500).json({ error: 'Erro ao obter anexo do documento.' });
+    }
+  });
+
+  app.post('/api/consultoria/documentos', async (req: Request, res: Response) => {
     try {
       const ctx = resolveTenantContext(req);
       ensureTenantContainers(ctx.companyId);
@@ -12289,9 +12458,17 @@ Host: https://clickpay.co.mz
       const validCats = ['Fatura_Compra', 'Recibo_Despesa', 'Extrato_Bancario', 'Guia_AT_INSS', 'Contrato', 'Outro'];
       const cleanCat = validCats.includes(String(categoria)) ? String(categoria) : 'Fatura_Compra';
       const nowIso = new Date().toISOString();
+      const docId = `doc_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+
+      if (cleanDataUrl) {
+        const attachmentPath = resolveDocAttachmentPath(docId);
+        if (attachmentPath) {
+          await fs.promises.writeFile(attachmentPath, cleanDataUrl, { encoding: 'utf8', mode: 0o600 });
+        }
+      }
 
       const novo = {
-        id: `doc_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+        id: docId,
         companyId: ctx.companyId,
         periodo: String(periodo || getCurrentPeriod()).trim(),
         titulo: cleanTitle,
@@ -12301,7 +12478,7 @@ Host: https://clickpay.co.mz
         fileName: String(fileName || 'documento.pdf').trim().slice(0, 140),
         mimeType: String(mimeType || 'application/pdf').trim().slice(0, 100),
         fileSizeBytes: Math.max(0, Number(fileSizeBytes) || 0),
-        fileDataUrl: cleanDataUrl,
+        hasAttachment: Boolean(cleanDataUrl),
         status: 'PENDENTE',
         notasContabilista: String(notasContabilista || '').trim().slice(0, 400),
         enviadoPor: ctx.session?.email || ctx.company.email || 'Cliente',
@@ -12353,7 +12530,10 @@ Host: https://clickpay.co.mz
       if (idx === -1) {
         return res.status(404).json({ error: 'Documento não encontrado.' });
       }
-      list.splice(idx, 1);
+      const [removed] = list.splice(idx, 1);
+      if (removed?.id) {
+        deleteDocAttachmentFile(String(removed.id));
+      }
       saveRuntimeState();
       return res.json({ sucesso: true });
     } catch {

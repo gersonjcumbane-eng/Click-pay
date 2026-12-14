@@ -41,6 +41,8 @@ import {
   db,
   collection,
   onSnapshot,
+  query,
+  limit,
   syncManagedClientBundleToFirestore,
   syncPaymentApprovalToFirestore,
   syncUpdatedCredentialsToFirestore,
@@ -423,177 +425,198 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
       setLoading(false);
       return;
     }
-    purgeUnauthorizedAndNamedEntitiesFromFirestore().catch(() => {});
     fetch('/api/admin/purge-unauthorized', {
       method: 'POST',
       headers: getAuthHeaders()
     }).catch(() => {});
-    const unsubAuth = auth.onIdTokenChanged((user) => {
-      if (user) {
-        purgeUnauthorizedAndNamedEntitiesFromFirestore().catch(() => {});
-      }
-    });
     fetchClients();
     fetchFbUsers();
     fetchCredentialRequests();
     fetchPaymentProofs();
 
     let unsubReq: (() => void) | undefined;
-    try {
-      unsubReq = onSnapshot(collection(db, 'credential_requests'), (snap) => {
-        const list: any[] = [];
-        snap.forEach((d) => {
-          const data: any = d.data() || {};
-          const st = String(data.status || '').toUpperCase();
-          if (
-            st !== 'REJEITADO' &&
-            !isExcludedUnauthorizedOrNamed(d.id, data.empresa, data.responsavel, data.email)
-          ) {
-            list.push({ id: d.id, ...data });
-          }
-        });
-        if (list.length > 0) {
-          setCredentialRequests(prev => {
-            const combined = [...prev];
-            list.forEach(item => {
-              if (!combined.some(c => c.id === item.id)) {
-                combined.unshift(item);
-                showSuccess(`Nova solicitação de credenciais recebida: ${item.empresa || item.email}`);
-              }
-            });
-            return combined;
-          });
-        }
-      }, (error) => {
-        console.warn('Erro no listener de credential_requests Firebase:', error);
-      });
-    } catch (e) {
-      console.warn('Listener Firebase credential_requests:', e);
-    }
-
     let unsubProofs: (() => void) | undefined;
-    try {
-      unsubProofs = onSnapshot(collection(db, 'erp_credential_requests'), (snap) => {
-        const fsProofs: PaymentProofItem[] = [];
-        snap.forEach((d) => {
-          const item: any = d.data() || {};
-          if (isExcludedUnauthorizedOrNamed(d.id, item.id, item.nomeEmpresa, item.nomeResponsavel, item.email)) {
-            return;
-          }
-          if (item.metodoTransferencia || item.referenciaTransferencia || item.status === 'PENDENTE_PAGAMENTO') {
-            fsProofs.push({
-              id: String(item.id || d.id),
-              empresaId: `cli_pending_${item.id || d.id}`,
-              empresa: String(item.nomeEmpresa || 'Empresa ClickPay'),
-              responsavel: String(item.nomeResponsavel || item.nomeEmpresa || 'Responsável'),
-              email: String(item.email || ''),
-              telefone: String(item.telefone || ''),
-              nuit: String(item.nuit || ''),
-              planoEscolhido: String(item.planoEscolhido || 'Starter'),
-              planInternalCode: String(item.planoEscolhido || 'Bronze'),
-              billingCycle: item.cicloFaturacao === 'anual' ? 'anual' : 'mensal',
-              valorEsperado: Number(item.precoMensal) || 0,
-              feePorSlip: getPlanExtraSlipFeeMzn(item.planoEscolhido || 'Starter'),
-              metodoTransferencia: String(item.metodoTransferencia || 'Transferência'),
-              referenciaTransferencia: String(item.referenciaTransferencia || '—'),
-              valorTransferido: Number(item.valorTransferido) || Number(item.precoMensal) || 0,
-              dataTransferencia: String(item.dataTransferencia || item.dataSolicitacao || ''),
-              comprovativoNome: String(item.comprovativoNome || 'comprovativo'),
-              comprovativoMimeType: 'application/octet-stream',
-              comprovativoTamanhoBytes: 0,
-              hasProofFile: false,
-              status: (item.status as any) || 'PENDENTE_PAGAMENTO',
-              activationCodePrefix: item.activationCodePrefix || '',
-              motivoRejeicao: item.motivoRejeicao || '',
-              criadoEm: String(item.dataSolicitacao || ''),
-              aprovadoEm: item.aprovadoEm || ''
-            });
-          }
-        });
-        if (fsProofs.length > 0) {
-          setPaymentProofs((prev) => {
-            const combined = [...prev];
-            fsProofs.forEach((fp) => {
-              const idx = combined.findIndex((p) => p.id === fp.id);
-              if (idx === -1) combined.unshift(fp);
-            });
-            return combined;
-          });
-        }
-      }, (error) => {
-        console.warn('Listener Firebase erp_credential_requests:', error);
-      });
-    } catch (e) {
-      console.warn('Listener Firebase erp_credential_requests:', e);
-    }
-
     let unsubClients: (() => void) | undefined;
-    try {
-      unsubClients = onSnapshot(collection(db, 'saas_clients'), (snap) => {
-        const fbClients: ClientCompany[] = [];
-        snap.forEach((d) => {
-          const data = d.data() || {};
-          if (isExcludedUnauthorizedOrNamed(d.id, data.id, data.companyName, data.tradeName, data.nome, data.email)) {
-            return;
-          }
-          const rawSt = String(data.status || 'pendente').toLowerCase();
-          if (rawSt !== 'ativo') {
-            return;
-          }
-          const rawPlan = String(data.plan || 'Starter').toLowerCase();
-          const normalizedPlan: 'Bronze' | 'Silver' | 'Gold' | 'Platinum' =
-            rawPlan.includes('platinum') ? 'Platinum' :
-            rawPlan.includes('gold') || rawPlan.includes('business') || rawPlan.includes('empresarial') ? 'Gold' :
-            rawPlan.includes('silver') || rawPlan.includes('growth') || rawPlan.includes('profissional') ? 'Silver' :
-            'Bronze';
-          const fallbackFee = getPlanFeeMzn(normalizedPlan);
-          fbClients.push({
-            id: d.id,
-            nome: String(data.companyName || data.tradeName || data.nome || 'Empresa ClickPay'),
-            nuit: String(data.nuit || ''),
-            endereco: String(data.address || data.endereco || 'Maputo'),
-            provincia: String(data.provincia || 'Maputo Cidade'),
-            distrito: String(data.distrito || 'KaMpfumo'),
-            regime_iva: 'IVA Normal (16%)',
-            nuel: String(data.nuel || ''),
-            email: String(data.email || ''),
-            telefone: String(data.phone || data.telefone || '+258 84 000 0000'),
-            logo: String(data.logo || ''),
-            subscription_status: 'ativo',
-            subscription_plan: normalizedPlan,
-            fee_base: Number(data.monthlyFee) || fallbackFee,
-            fee_por_slip: getPlanExtraSlipFeeMzn(normalizedPlan),
-            billingFeeMzn: Number(data.monthlyFee) || fallbackFee,
-            next_billing_date: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
-            countEmployees: 0,
-            payrollGrossTotal: 0,
-            isActive: false
+
+    const detachListeners = () => {
+      if (unsubReq) {
+        unsubReq();
+        unsubReq = undefined;
+      }
+      if (unsubProofs) {
+        unsubProofs();
+        unsubProofs = undefined;
+      }
+      if (unsubClients) {
+        unsubClients();
+        unsubClients = undefined;
+      }
+    };
+
+    const attachVerifiedFounderListeners = () => {
+      if (unsubReq || unsubProofs || unsubClients) return;
+      try {
+        unsubReq = onSnapshot(query(collection(db, 'credential_requests'), limit(100)), (snap) => {
+          const list: any[] = [];
+          snap.forEach((d) => {
+            const data: any = d.data() || {};
+            const st = String(data.status || '').toUpperCase();
+            if (
+              st !== 'REJEITADO' &&
+              !isExcludedUnauthorizedOrNamed(d.id, data.empresa, data.responsavel, data.email)
+            ) {
+              list.push({ id: d.id, ...data });
+            }
           });
-        });
-        if (fbClients.length > 0) {
-          setClients(prev => {
-            const combined = [...prev];
-            fbClients.forEach(fc => {
-              const existingIdx = combined.findIndex(c => c.id === fc.id || (fc.email && c.email?.toLowerCase() === fc.email.toLowerCase()));
-              if (existingIdx === -1) {
-                combined.unshift(fc);
-              }
+          if (list.length > 0) {
+            setCredentialRequests(prev => {
+              const combined = [...prev];
+              list.forEach(item => {
+                if (!combined.some(c => c.id === item.id)) {
+                  combined.unshift(item);
+                  showSuccess(`Nova solicitação de credenciais recebida: ${item.empresa || item.email}`);
+                }
+              });
+              return combined;
             });
-            return combined;
+          }
+        }, () => {
+          // ignore permission teardown warnings
+        });
+      } catch {
+        // ignore listener setup error
+      }
+
+      try {
+        unsubProofs = onSnapshot(query(collection(db, 'erp_credential_requests'), limit(100)), (snap) => {
+          const fsProofs: PaymentProofItem[] = [];
+          snap.forEach((d) => {
+            const item: any = d.data() || {};
+            if (isExcludedUnauthorizedOrNamed(d.id, item.id, item.nomeEmpresa, item.nomeResponsavel, item.email)) {
+              return;
+            }
+            if (item.metodoTransferencia || item.referenciaTransferencia || item.status === 'PENDENTE_PAGAMENTO') {
+              fsProofs.push({
+                id: String(item.id || d.id),
+                empresaId: `cli_pending_${item.id || d.id}`,
+                empresa: String(item.nomeEmpresa || 'Empresa ClickPay'),
+                responsavel: String(item.nomeResponsavel || item.nomeEmpresa || 'Responsável'),
+                email: String(item.email || ''),
+                telefone: String(item.telefone || ''),
+                nuit: String(item.nuit || ''),
+                planoEscolhido: String(item.planoEscolhido || 'Starter'),
+                planInternalCode: String(item.planoEscolhido || 'Bronze'),
+                billingCycle: item.cicloFaturacao === 'anual' ? 'anual' : 'mensal',
+                valorEsperado: Number(item.precoMensal) || 0,
+                feePorSlip: getPlanExtraSlipFeeMzn(item.planoEscolhido || 'Starter'),
+                metodoTransferencia: String(item.metodoTransferencia || 'Transferência'),
+                referenciaTransferencia: String(item.referenciaTransferencia || '—'),
+                valorTransferido: Number(item.valorTransferido) || Number(item.precoMensal) || 0,
+                dataTransferencia: String(item.dataTransferencia || item.dataSolicitacao || ''),
+                comprovativoNome: String(item.comprovativoNome || 'comprovativo'),
+                comprovativoMimeType: 'application/octet-stream',
+                comprovativoTamanhoBytes: 0,
+                hasProofFile: false,
+                status: (item.status as any) || 'PENDENTE_PAGAMENTO',
+                activationCodePrefix: item.activationCodePrefix || '',
+                motivoRejeicao: item.motivoRejeicao || '',
+                criadoEm: String(item.dataSolicitacao || ''),
+                aprovadoEm: item.aprovadoEm || ''
+              });
+            }
           });
-        }
-      }, (error) => {
-        console.warn('Erro no listener de saas_clients Firebase:', error);
-      });
-    } catch (e) {
-      console.warn('Listener Firebase saas_clients:', e);
-    }
+          if (fsProofs.length > 0) {
+            setPaymentProofs((prev) => {
+              const combined = [...prev];
+              fsProofs.forEach((fp) => {
+                const idx = combined.findIndex((p) => p.id === fp.id);
+                if (idx === -1) combined.unshift(fp);
+              });
+              return combined;
+            });
+          }
+        }, () => {
+          // ignore permission teardown warnings
+        });
+      } catch {
+        // ignore listener setup error
+      }
+
+      try {
+        unsubClients = onSnapshot(query(collection(db, 'saas_clients'), limit(100)), (snap) => {
+          const fbClients: ClientCompany[] = [];
+          snap.forEach((d) => {
+            const data = d.data() || {};
+            if (isExcludedUnauthorizedOrNamed(d.id, data.id, data.companyName, data.tradeName, data.nome, data.email)) {
+              return;
+            }
+            const rawSt = String(data.status || 'pendente').toLowerCase();
+            if (rawSt !== 'ativo') {
+              return;
+            }
+            const rawPlan = String(data.plan || 'Starter').toLowerCase();
+            const normalizedPlan: 'Bronze' | 'Silver' | 'Gold' | 'Platinum' =
+              rawPlan.includes('platinum') ? 'Platinum' :
+              rawPlan.includes('gold') || rawPlan.includes('business') || rawPlan.includes('empresarial') ? 'Gold' :
+              rawPlan.includes('silver') || rawPlan.includes('growth') || rawPlan.includes('profissional') ? 'Silver' :
+              'Bronze';
+            const fallbackFee = getPlanFeeMzn(normalizedPlan);
+            fbClients.push({
+              id: d.id,
+              nome: String(data.companyName || data.tradeName || data.nome || 'Empresa ClickPay'),
+              nuit: String(data.nuit || ''),
+              endereco: String(data.address || data.endereco || 'Maputo'),
+              provincia: String(data.provincia || 'Maputo Cidade'),
+              distrito: String(data.distrito || 'KaMpfumo'),
+              regime_iva: 'IVA Normal (16%)',
+              nuel: String(data.nuel || ''),
+              email: String(data.email || ''),
+              telefone: String(data.phone || data.telefone || '+258 84 000 0000'),
+              logo: String(data.logo || ''),
+              subscription_status: 'ativo',
+              subscription_plan: normalizedPlan,
+              fee_base: Number(data.monthlyFee) || fallbackFee,
+              fee_por_slip: getPlanExtraSlipFeeMzn(normalizedPlan),
+              billingFeeMzn: Number(data.monthlyFee) || fallbackFee,
+              next_billing_date: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
+              countEmployees: 0,
+              payrollGrossTotal: 0,
+              isActive: false
+            });
+          });
+          if (fbClients.length > 0) {
+            setClients(prev => {
+              const combined = [...prev];
+              fbClients.forEach(fc => {
+                const existingIdx = combined.findIndex(c => c.id === fc.id || (fc.email && c.email?.toLowerCase() === fc.email.toLowerCase()));
+                if (existingIdx === -1) {
+                  combined.unshift(fc);
+                }
+              });
+              return combined;
+            });
+          }
+        }, () => {
+          // ignore permission teardown warnings
+        });
+      } catch {
+        // ignore listener setup error
+      }
+    };
+
+    const unsubAuth = auth.onIdTokenChanged((user) => {
+      const fbEmail = String(user?.email || '').toLowerCase().trim();
+      if (user && user.emailVerified && fbEmail === 'gersonjcumbane@gmail.com') {
+        purgeUnauthorizedAndNamedEntitiesFromFirestore().catch(() => {});
+        attachVerifiedFounderListeners();
+      } else {
+        detachListeners();
+      }
+    });
 
     return () => {
-      if (unsubAuth) unsubAuth();
-      if (unsubReq) unsubReq();
-      if (unsubProofs) unsubProofs();
-      if (unsubClients) unsubClients();
+      unsubAuth();
+      detachListeners();
     };
   }, [isSuperAdmin]);
 
@@ -719,13 +742,16 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
 
   const handleSelectClient = async (id: string) => {
     try {
+      if (typeof window !== 'undefined' && id) {
+        localStorage.setItem('paytek_company_id', id);
+      }
       const res = await fetch('/api/clients/select', {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ id })
       });
       if (!res.ok) throw new Error('Erro ao alternar para esta empresa cliente.');
-      const data = await res.json();
+      await res.json();
       
       // Notify parent to reload main metrics (employees, contracts, settings)
       onCompanySwitched();

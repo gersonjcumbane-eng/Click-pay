@@ -126,7 +126,8 @@ interface ClientDocumentItem {
   fileName: string;
   mimeType: string;
   fileSizeBytes: number;
-  fileDataUrl: string;
+  hasAttachment?: boolean;
+  fileDataUrl?: string;
   status: 'PENDENTE' | 'EM_REVISAO' | 'CONTABILIZADO' | 'REJEITADO';
   notasContabilista: string;
   lancamentoId?: string;
@@ -1254,6 +1255,52 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
     }
   };
 
+  const handleDownloadDocAttachment = async (docItem: ClientDocumentItem) => {
+    try {
+      let dataUrl = docItem.fileDataUrl && isSafeClientDocDataUrl(docItem.fileDataUrl) ? docItem.fileDataUrl : '';
+      let fileName = docItem.fileName || 'documento.pdf';
+      if (!dataUrl) {
+        const res = await fetch(`/api/consultoria/documentos/${encodeURIComponent(docItem.id)}/anexo`, {
+          headers: getAuthHeaders()
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.error || 'Anexo indisponível.');
+        }
+        if (typeof data.fileDataUrl === 'string' && isSafeClientDocDataUrl(data.fileDataUrl)) {
+          dataUrl = data.fileDataUrl;
+        }
+        if (typeof data.fileName === 'string' && data.fileName.trim()) {
+          fileName = data.fileName.trim();
+        }
+      }
+      if (!dataUrl) {
+        showError('Este documento não possui ficheiro anexo.');
+        return;
+      }
+      const commaIdx = dataUrl.indexOf(',');
+      const meta = commaIdx >= 0 ? dataUrl.slice(5, commaIdx) : '';
+      const b64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : '';
+      const mime = meta.split(';')[0] || docItem.mimeType || 'application/octet-stream';
+      const binStr = atob(b64);
+      const bytes = new Uint8Array(binStr.length);
+      for (let i = 0; i < binStr.length; i += 1) {
+        bytes[i] = binStr.charCodeAt(i);
+      }
+      const blob = new Blob([bytes], { type: mime });
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 2500);
+    } catch (err: any) {
+      showError(err?.message || 'Erro ao descarregar anexo do documento.');
+    }
+  };
+
   const handleUpdateDocumentoStatus = async (
     docId: string,
     status: ClientDocumentItem['status'],
@@ -1850,16 +1897,16 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
                         </td>
                         <td className="p-3 text-right">
                           <div className="flex items-center justify-end gap-1.5">
-                            {isSafeClientDocDataUrl(doc.fileDataUrl) && (
-                              <a
-                                href={doc.fileDataUrl}
-                                download={doc.fileName}
-                                className="px-2 py-1 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 rounded text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap"
+                            {(doc.hasAttachment || isSafeClientDocDataUrl(doc.fileDataUrl || '')) && (
+                              <button
+                                type="button"
+                                onClick={() => handleDownloadDocAttachment(doc)}
+                                className="px-2 py-1 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 rounded text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
                                 title="Descarregar anexo"
                               >
                                 <Eye size={12} />
                                 <span>Anexo</span>
-                              </a>
+                              </button>
                             )}
                             <button
                               type="button"

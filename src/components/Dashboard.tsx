@@ -951,7 +951,7 @@ export default function Dashboard({
               </div>
             </div>
           ) : (
-            <div className="h-72 w-full pt-2">
+            <div className="h-72 w-full min-w-0 pt-2">
               <ResponsiveContainer width="100%" height="100%">
                 {activeChartTab === 'dre' ? (
                   <ComposedChart data={dadosGraficoDRE}>

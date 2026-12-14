@@ -32,9 +32,16 @@ export function getAuthUserEmail(): string {
   return String(localStorage.getItem('paytek_user') || '').toLowerCase().trim();
 }
 
+export function getActiveCompanyId(): string {
+  if (typeof window === 'undefined') return '';
+  return String(localStorage.getItem('paytek_company_id') || '').trim();
+}
+
 export function getAuthHeaders(extraHeaders?: Record<string, string>): Record<string, string> {
   const token = getAuthToken();
+  const activeCompanyId = getActiveCompanyId();
   return {
+    ...(activeCompanyId ? { 'X-Company-Id': activeCompanyId } : {}),
     ...(extraHeaders || {}),
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...(memoryFirebaseIdToken ? { 'X-Firebase-Id-Token': memoryFirebaseIdToken } : {})

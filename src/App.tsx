@@ -325,6 +325,9 @@ export default function App() {
   const handleSwitchCompany = async (companyId: string) => {
     if (!isFounderUser()) return;
     try {
+      if (typeof window !== 'undefined' && companyId) {
+        localStorage.setItem('paytek_company_id', companyId);
+      }
       const res = await fetch('/api/clients/select', {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),

@@ -11,7 +11,7 @@ import {
   onIdTokenChanged,
   signOut
 } from 'firebase/auth';
-import { getFirestore, doc, getDocFromServer, setDoc, getDocs, collection, deleteDoc, onSnapshot, query, where } from 'firebase/firestore';
+import { getFirestore, doc, getDocFromServer, setDoc, getDocs, collection, deleteDoc, onSnapshot, query, where, limit } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { hashPassword, isHashedPassword, verifyPassword } from './security';
 import { getPlanFeeMzn } from './pricing';
@@ -34,7 +34,7 @@ if (typeof window !== 'undefined') {
     }
   });
 }
-export { doc, getDocFromServer, setDoc, getDocs, collection, deleteDoc, onSnapshot, query, where };
+export { doc, getDocFromServer, setDoc, getDocs, collection, deleteDoc, onSnapshot, query, where, limit };
 
 export enum OperationType {
   CREATE = 'create',
@@ -1448,7 +1448,8 @@ export async function purgeEntityFromFirestore(params: {
 
   removeAccountFromLocalVault(emailNorm || undefined, clientId || undefined);
 
-  if (!auth.currentUser) {
+  const fbEmail1 = String(auth.currentUser?.email || '').toLowerCase().trim();
+  if (!auth.currentUser || !auth.currentUser.emailVerified || fbEmail1 !== 'gersonjcumbane@gmail.com') {
     return { deletedDocs: 0 };
   }
 
@@ -1536,7 +1537,8 @@ export async function purgeMatchingEntitiesFromFirestore(terms: string[]): Promi
     }
   }
 
-  if (!auth.currentUser) {
+  const fbEmail2 = String(auth.currentUser?.email || '').toLowerCase().trim();
+  if (!auth.currentUser || !auth.currentUser.emailVerified || fbEmail2 !== 'gersonjcumbane@gmail.com') {
     return { deletedDocs: 0 };
   }
 
@@ -1669,7 +1671,8 @@ export async function purgeUnauthorizedAndNamedEntitiesFromFirestore(extraTerms:
     }
   }
 
-  if (!auth.currentUser) {
+  const currentFbEmail = String(auth.currentUser?.email || '').toLowerCase().trim();
+  if (!auth.currentUser || !auth.currentUser.emailVerified || currentFbEmail !== 'gersonjcumbane@gmail.com') {
     return { deletedDocs: 0, purgedEmails: [] };
   }
 
