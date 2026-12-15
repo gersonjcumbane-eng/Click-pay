@@ -420,6 +420,34 @@ export default function CorporateSettings({
     }
   };
 
+  const handleDownloadCleanSourceZip = async () => {
+    setExporting('clean-source-zip');
+    try {
+      const res = await fetch('/api/admin/export-clean-source', {
+        headers: getAuthHeaders()
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || 'Não foi possível descarregar o pacote ZIP.');
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'clickpay-vodacom-mpesa-limpo.zip';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      showSuccess('Pacote clickpay-vodacom-mpesa-limpo.zip descarregado com sucesso!');
+    } catch (err: any) {
+      console.error(err);
+      showError(err?.message || 'Erro ao descarregar o pacote de código limpo.');
+    } finally {
+      setExporting(null);
+    }
+  };
+
   const handleDownloadBackup = async (bkp: any) => {
     try {
       const res = await fetch(`/api/backup/download/${bkp.id}`, {
@@ -1454,6 +1482,28 @@ export default function CorporateSettings({
                   </span>
                   <span className="text-[10px] bg-slate-200 text-slate-800 font-extrabold px-2 py-0.5 rounded-md uppercase tracking-wider font-mono">TRANSP.</span>
                 </a>
+
+                {isSuperAdmin && (
+                  <button
+                    type="button"
+                    disabled={exporting !== null}
+                    onClick={handleDownloadCleanSourceZip}
+                    className="w-full py-3 px-3 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 border border-slate-800 rounded-xl text-xs font-bold text-white flex items-center justify-between transition-colors cursor-pointer shadow-sm"
+                    title="Descarregar pacote de código-fonte limpo para envio à Vodacom M-Pesa e parceiros"
+                  >
+                    <span className="flex items-center gap-2 text-left">
+                      <Download className="text-emerald-400 shrink-0" size={15} />
+                      <span>
+                        {exporting === 'clean-source-zip'
+                          ? 'A descarregar pacote (.ZIP)...'
+                          : 'Código Limpo — Vodacom & Parceiros (.ZIP)'}
+                      </span>
+                    </span>
+                    <span className="text-[10px] bg-emerald-500 text-slate-950 font-extrabold px-2 py-0.5 rounded-md uppercase tracking-wider font-mono shrink-0">
+                      ZIP
+                    </span>
+                  </button>
+                )}
               </div>
             </div>
           </div>

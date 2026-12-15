@@ -11894,6 +11894,22 @@ Host: https://clickpay.co.mz
     }
   });
 
+  // 3b. Descarregar Pacote de Código Limpo para Parceiros (Exclusivo Super Admin / Fundador)
+  app.get('/api/admin/export-clean-source', requireSuperAdmin, (_req: Request, res: Response) => {
+    try {
+      const zipPath = path.join(process.cwd(), 'clickpay-vodacom-mpesa-limpo.zip');
+      if (!fs.existsSync(zipPath)) {
+        return res.status(404).json({ error: 'Pacote de código limpo não encontrado no servidor.' });
+      }
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', 'attachment; filename="clickpay-vodacom-mpesa-limpo.zip"');
+      return res.sendFile(zipPath);
+    } catch (err: any) {
+      console.error('Erro ao enviar pacote de código limpo:', err);
+      return res.status(500).json({ error: 'Erro ao descarregar pacote de código limpo.' });
+    }
+  });
+
   // 4. Restore backup snapshot
   app.post('/api/backup/restore/:id', requireSuperAdmin, (req: Request, res: Response) => {
     try {
