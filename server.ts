@@ -8,6 +8,7 @@ import path from 'path';
 import fs from 'fs';
 import os from 'os';
 import crypto from 'crypto';
+import zlib from 'zlib';
 import { GoogleGenAI, Type } from "@google/genai";
 import {
   getMobileGatewayStatuses,
@@ -11897,16 +11898,139 @@ Host: https://clickpay.co.mz
   // 3b. Descarregar Pacote de Código Limpo para Parceiros (Exclusivo Super Admin / Fundador)
   app.get('/api/admin/export-clean-source', requireSuperAdmin, (_req: Request, res: Response) => {
     try {
-      const zipPath = path.join(process.cwd(), 'clickpay-vodacom-mpesa-limpo.zip');
-      if (!fs.existsSync(zipPath)) {
-        return res.status(404).json({ error: 'Pacote de código limpo não encontrado no servidor.' });
+      const rootDir = process.cwd();
+      const zipPath = path.join(rootDir, 'clickpay-vodacom-mpesa-limpo.zip');
+      if (fs.existsSync(zipPath)) {
+        res.setHeader('Content-Type', 'application/zip');
+        res.setHeader('Content-Disposition', 'attachment; filename="clickpay-vodacom-mpesa-limpo.zip"');
+        res.setHeader('Cache-Control', 'no-store');
+        return res.sendFile(zipPath);
       }
+
+      const excludedTopDirs = new Set(['.aistudio', 'assets', 'node_modules', 'dist', 'build', 'coverage', 'tmp', '.git']);
+      const excludedFiles = new Set(['metadata.json', 'PRD.md', 'PRD_PayrollTech_MZ.md', 'DRAFT_firestore.rules', 'clickpay-vodacom-mpesa-limpo.zip']);
+
+      const crcTable = new Uint32Array(256);
+      for (let i = 0; i < 256; i++) {
+        let c = i;
+        for (let k = 0; k < 8; k++) {
+          c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+        }
+        crcTable[i] = c >>> 0;
+      }
+      const computeCrc32 = (buf: Buffer): number => {
+        let crc = 0xffffffff;
+        for (let i = 0; i < buf.length; i++) {
+          crc = crcTable[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
+        }
+        return (crc ^ 0xffffffff) >>> 0;
+      };
+
+      const entries: Array<{ name: string; data: Buffer; mtime: Date }> = [];
+      const walkCleanSource = (dir: string, relBase: string) => {
+        const items = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+        for (const item of items) {
+          const nameLower = item.name.toLowerCase();
+          if (item.isDirectory()) {
+            if (!relBase && excludedTopDirs.has(item.name)) continue;
+            if (item.name === '.aistudio' || item.name === 'node_modules' || item.name === '.git' || nameLower.includes('aistudio')) continue;
+            walkCleanSource(path.join(dir, item.name), relBase ? `${relBase}/${item.name}` : item.name);
+          } else if (item.isFile()) {
+            if (excludedFiles.has(item.name)) continue;
+            if (nameLower.endsWith('.zip') || nameLower.endsWith('.log')) continue;
+            if (relBase === 'api' && item.name === '_server.cjs') continue;
+            if (item.name.startsWith('.env') && item.name !== '.env.example') continue;
+            if (nameLower.includes('aistudio') || nameLower.includes('walkthrough')) continue;
+            const fullPath = path.join(dir, item.name);
+            const stat = fs.statSync(fullPath);
+            const arcName = relBase ? `clickpay-erp/${relBase}/${item.name}` : `clickpay-erp/${item.name}`;
+            entries.push({
+              name: arcName,
+              data: fs.readFileSync(fullPath),
+              mtime: stat.mtime
+            });
+          }
+        }
+      };
+
+      walkCleanSource(rootDir, '');
+      if (entries.length === 0) {
+        return res.status(404).json({ error: 'Nenhum ficheiro elegível encontrado para empacotar.' });
+      }
+
+      const localParts: Buffer[] = [];
+      const centralParts: Buffer[] = [];
+      let offset = 0;
+
+      for (const entry of entries) {
+        const nameBuf = Buffer.from(entry.name, 'utf8');
+        const uncompressed = entry.data;
+        const compressed = zlib.deflateRawSync(uncompressed, { level: 6 });
+        const crc = computeCrc32(uncompressed);
+
+        const d = entry.mtime;
+        const dosTime = ((d.getHours() & 0x1f) << 11) | ((d.getMinutes() & 0x3f) << 5) | ((d.getSeconds() >> 1) & 0x1f);
+        const dosDate = (((Math.max(1980, d.getFullYear()) - 1980) & 0x7f) << 9) | (((d.getMonth() + 1) & 0x0f) << 5) | (d.getDate() & 0x1f);
+
+        const localHeader = Buffer.alloc(30);
+        localHeader.writeUInt32LE(0x04034b50, 0);
+        localHeader.writeUInt16LE(20, 4);
+        localHeader.writeUInt16LE(0x0800, 6);
+        localHeader.writeUInt16LE(8, 8);
+        localHeader.writeUInt16LE(dosTime, 10);
+        localHeader.writeUInt16LE(dosDate, 12);
+        localHeader.writeUInt32LE(crc, 14);
+        localHeader.writeUInt32LE(compressed.length, 18);
+        localHeader.writeUInt32LE(uncompressed.length, 22);
+        localHeader.writeUInt16LE(nameBuf.length, 26);
+        localHeader.writeUInt16LE(0, 28);
+
+        localParts.push(localHeader, nameBuf, compressed);
+
+        const centralHeader = Buffer.alloc(46);
+        centralHeader.writeUInt32LE(0x02014b50, 0);
+        centralHeader.writeUInt16LE(20, 4);
+        centralHeader.writeUInt16LE(20, 6);
+        centralHeader.writeUInt16LE(0x0800, 8);
+        centralHeader.writeUInt16LE(8, 10);
+        centralHeader.writeUInt16LE(dosTime, 12);
+        centralHeader.writeUInt16LE(dosDate, 14);
+        centralHeader.writeUInt32LE(crc, 16);
+        centralHeader.writeUInt32LE(compressed.length, 20);
+        centralHeader.writeUInt32LE(uncompressed.length, 24);
+        centralHeader.writeUInt16LE(nameBuf.length, 28);
+        centralHeader.writeUInt16LE(0, 30);
+        centralHeader.writeUInt16LE(0, 32);
+        centralHeader.writeUInt16LE(0, 34);
+        centralHeader.writeUInt16LE(0, 36);
+        centralHeader.writeUInt32LE(0, 38);
+        centralHeader.writeUInt32LE(offset, 42);
+
+        centralParts.push(centralHeader, nameBuf);
+        offset += localHeader.length + nameBuf.length + compressed.length;
+      }
+
+      const centralDirSize = centralParts.reduce((sum, b) => sum + b.length, 0);
+      const eocd = Buffer.alloc(22);
+      eocd.writeUInt32LE(0x06054b50, 0);
+      eocd.writeUInt16LE(0, 4);
+      eocd.writeUInt16LE(0, 6);
+      eocd.writeUInt16LE(entries.length, 8);
+      eocd.writeUInt16LE(entries.length, 10);
+      eocd.writeUInt32LE(centralDirSize, 12);
+      eocd.writeUInt32LE(offset, 16);
+      eocd.writeUInt16LE(0, 20);
+
+      const zipBuffer = Buffer.concat([...localParts, ...centralParts, eocd]);
+
       res.setHeader('Content-Type', 'application/zip');
       res.setHeader('Content-Disposition', 'attachment; filename="clickpay-vodacom-mpesa-limpo.zip"');
-      return res.sendFile(zipPath);
+      res.setHeader('Content-Length', String(zipBuffer.length));
+      res.setHeader('Cache-Control', 'no-store');
+      return res.send(zipBuffer);
     } catch (err: any) {
-      console.error('Erro ao enviar pacote de código limpo:', err);
-      return res.status(500).json({ error: 'Erro ao descarregar pacote de código limpo.' });
+      console.error('Erro ao gerar pacote de código limpo:', err);
+      return res.status(500).json({ error: 'Erro ao gerar pacote de código limpo.' });
     }
   });
 
