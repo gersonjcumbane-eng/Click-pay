@@ -206,7 +206,9 @@ export default function App() {
   const confirmAction = useConfirm();
   const [activeTab, setActiveTab] = useState<'dashboard' | 'crm' | 'employees' | 'simulator' | 'sissmo' | 'settings' | 'fintech' | 'contracts' | 'alerts' | 'clients' | 'financial' | 'accounting' | 'brain' | 'credentials'>('dashboard');
   const [financialSubTab, setFinancialSubTab] = useState<'caixa' | 'compras' | 'vendas' | 'iva' | 'cadastros' | 'relatorios' | 'conformidade' | 'plano_contas'>('conformidade');
-  const [accountingSubTab, setAccountingSubTab] = useState<AccountingSubTab>('cockpit');
+  const [accountingSubTab, setAccountingSubTab] = useState<AccountingSubTab>(() =>
+    isFounderUser() ? 'cockpit' : 'documentos'
+  );
   const [fintechSubTab, setFintechSubTab] = useState<FintechSubTab>('batch');
   const [financialRevision, setFinancialRevision] = useState<number>(0);
   const [mobileNavOpen, setMobileNavOpen] = useState<boolean>(false);
@@ -728,10 +730,12 @@ export default function App() {
         localStorage.setItem('paytek_token', token || `token_clickpay_${Date.now()}`);
         localStorage.setItem('paytek_user', resolvedEmail);
         localStorage.setItem('paytek_role', resolvedRole);
-        if (usuario?.empresa_id) {
+        if (usuario?.empresa_id && (usuario.empresa_id !== 'cli_founders' || isFounderUser(resolvedRole, resolvedEmail))) {
           localStorage.setItem('paytek_company_id', usuario.empresa_id);
-        } else if (resolvedRole === 'SUPER_ADMIN_PAYROLL') {
+        } else if (isFounderUser(resolvedRole, resolvedEmail)) {
           localStorage.setItem('paytek_company_id', 'cli_founders');
+        } else {
+          localStorage.removeItem('paytek_company_id');
         }
         localStorage.setItem('paytek_sub_status', usuario?.subscription_status || 'ativo');
         localStorage.setItem('paytek_sub_plan', usuario?.subscription_plan || 'Bronze');
@@ -1062,10 +1066,15 @@ export default function App() {
   };
 
   useEffect(() => {
-    if (!isFounderUser(userRole) && (activeTab === 'clients' || activeTab === 'credentials')) {
-      setActiveTab('dashboard');
+    if (!isFounderUser(userRole)) {
+      if (activeTab === 'clients' || activeTab === 'credentials') {
+        setActiveTab('dashboard');
+      }
+      if (accountingSubTab === 'cockpit' || accountingSubTab === 'avencas') {
+        setAccountingSubTab('documentos');
+      }
     }
-  }, [userRole, activeTab, authenticated]);
+  }, [userRole, activeTab, accountingSubTab, authenticated]);
 
   const handleEnterPlanDemo = (plan: 'Bronze' | 'Silver' | 'Gold') => {
     setSelectedPlan(plan);
@@ -1321,8 +1330,8 @@ export default function App() {
           isOpenMobile={mobileNavOpen}
           onCloseMobile={() => setMobileNavOpen(false)}
           onLogout={handleLogout}
-          onResetDb={handleResetDb}
-          onResetCosts={handleResetCosts}
+          onResetDb={isFounderUser(userRole) ? handleResetDb : undefined}
+          onResetCosts={isFounderUser(userRole) ? handleResetCosts : undefined}
           onOpenSupport={() => setSupportModalOpen(true)}
           onOpenQr={() => setQrModalOpen(true)}
         />
@@ -1461,7 +1470,7 @@ export default function App() {
                       onDeleteLog={handleDeleteLog}
                       selectedPeriod={selectedPeriod}
                       financialRevision={financialRevision}
-                      onResetCosts={handleResetCosts}
+                      onResetCosts={isFounderUser(userRole) ? handleResetCosts : undefined}
                       userRole={userRole}
                       onNavigateTab={(tab, subTab) => {
                         setActiveTab(tab as any);
@@ -1496,8 +1505,8 @@ export default function App() {
                       onDelete={handleDeleteEmployee}
                       selectedPeriod={selectedPeriod}
                       onReload={loadData}
-                      onReset={handleResetDb}
-                      onSeed={handleSeedDemo}
+                      onReset={isFounderUser(userRole) ? handleResetDb : undefined}
+                      onSeed={isFounderUser(userRole) ? handleSeedDemo : undefined}
                     />
                   )}
                   {activeTab === 'simulator' && <TaxSimulator />}
@@ -1521,8 +1530,8 @@ export default function App() {
                       company={company}
                       config={configFiscal}
                       onSave={handleSaveSettings}
-                      onReset={handleResetDb}
-                      onResetCosts={handleResetCosts}
+                      onReset={isFounderUser(userRole) ? handleResetDb : undefined}
+                      onResetCosts={isFounderUser(userRole) ? handleResetCosts : undefined}
                       userRole={userRole}
                       availableCompanies={availableCompanies}
                       onSwitchCompany={handleSwitchCompany}

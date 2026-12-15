@@ -28,9 +28,18 @@ service cloud.firestore {
       return resource.data;
     }
 
+    function isFounderTargetEmail(email) {
+      return email is string && email.lower() in [
+        "gersonjcumbane@gmail.com",
+        "admin@clickpay.co.mz",
+        "admin@payrolltech.co.mz",
+        "click@payrolltech.co.mz"
+      ];
+    }
+
     function isVerifiedFounder() {
       return isSignedIn()
-        && request.auth.token.email == "gersonjcumbane@gmail.com"
+        && isFounderTargetEmail(request.auth.token.email)
         && request.auth.token.email_verified == true;
     }
 
@@ -243,6 +252,8 @@ service cloud.firestore {
         && userId == request.auth.uid
         && isValidUser(incoming())
         && incoming().uid == request.auth.uid
+        && !isFounderTargetEmail(incoming().email)
+        && (!('companyId' in incoming()) || incoming().companyId != 'cli_founders')
         && incoming().role == 'CLIENTE_EMPRESA'
         && incoming().status == 'pendente';
 
@@ -254,7 +265,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && (
           isSuperAdmin() ||
-          (incoming().role == existing().role && incoming().diff(existing()).affectedKeys().hasOnly(['companyId']))
+          (incoming().role == existing().role && (!('companyId' in incoming()) || incoming().companyId != 'cli_founders') && incoming().diff(existing()).affectedKeys().hasOnly(['companyId']))
         );
 
       allow delete: if isSuperAdmin();
@@ -265,10 +276,10 @@ service cloud.firestore {
       allow get: if isValidId(clientId) && (isSuperAdmin() || (isSignedIn() && resource.data.email == request.auth.token.email));
       allow list: if isVerifiedFounder() || (isSignedIn() && resource.data.email == request.auth.token.email);
       allow create: if isValidId(clientId) && isValidClientCompany(incoming()) && incoming().id == clientId
-        && (isSuperAdmin() || incoming().subscription_status == 'pendente');
+        && (isSuperAdmin() || (clientId != 'cli_founders' && !isFounderTargetEmail(incoming().email) && incoming().subscription_status == 'pendente'));
       allow update: if isValidId(clientId) && isValidClientCompany(incoming()) && incoming().id == existing().id && (
         isSuperAdmin() ||
-        (isSignedIn() && existing().email == request.auth.token.email && incoming().subscription_status == existing().subscription_status && incoming().diff(existing()).affectedKeys().hasOnly(['nome', 'nuit', 'telefone', 'passwordHash', 'logo', 'updatedAt']))
+        (clientId != 'cli_founders' && isSignedIn() && existing().email == request.auth.token.email && incoming().subscription_status == existing().subscription_status && incoming().diff(existing()).affectedKeys().hasOnly(['nome', 'nuit', 'telefone', 'passwordHash', 'logo', 'updatedAt']))
       );
       allow delete: if isSuperAdmin();
     }
@@ -278,10 +289,10 @@ service cloud.firestore {
       allow get: if isValidId(clientId) && (isSuperAdmin() || (isSignedIn() && resource.data.email == request.auth.token.email));
       allow list: if isVerifiedFounder() || (isSignedIn() && resource.data.email == request.auth.token.email);
       allow create: if isValidId(clientId) && isValidSaasClient(incoming())
-        && (isSuperAdmin() || !('status' in incoming()) || incoming().status in ['Pendente', 'pendente']);
+        && (isSuperAdmin() || (clientId != 'cli_founders' && (!('id' in incoming()) || incoming().id != 'cli_founders') && !isFounderTargetEmail(incoming().email) && !('role' in incoming()) && (!('status' in incoming()) || incoming().status in ['Pendente', 'pendente'])));
       allow update: if isValidId(clientId) && isValidSaasClient(incoming()) && (
         isSuperAdmin() ||
-        (isSignedIn() && existing().email == request.auth.token.email && incoming().status == existing().status && incoming().diff(existing()).affectedKeys().hasOnly(['companyName', 'tradeName', 'nuit', 'phone', 'address', 'adminName', 'adminPassword', 'logo', 'updatedAt']))
+        (clientId != 'cli_founders' && isSignedIn() && existing().email == request.auth.token.email && incoming().status == existing().status && incoming().diff(existing()).affectedKeys().hasOnly(['companyName', 'tradeName', 'nuit', 'phone', 'address', 'adminName', 'adminPassword', 'logo', 'updatedAt']))
       );
       allow delete: if isSuperAdmin();
     }
@@ -306,7 +317,12 @@ service cloud.firestore {
     match /erp_credential_requests/{requestId} {
       allow get: if isValidId(requestId) && (isSuperAdmin() || (isSignedIn() && resource.data.email == request.auth.token.email));
       allow list: if isVerifiedFounder() || (isSignedIn() && resource.data.email == request.auth.token.email);
-      allow create: if isValidId(requestId) && isValidCredentialRequest(incoming()) && incoming().status in ['PENDENTE', 'PENDENTE_PAGAMENTO'];
+      allow create: if isValidId(requestId)
+        && isValidCredentialRequest(incoming())
+        && !isFounderTargetEmail(incoming().email)
+        && !('activationCodePrefix' in incoming())
+        && !('aprovadoEm' in incoming())
+        && incoming().status in ['PENDENTE', 'PENDENTE_PAGAMENTO'];
       allow update: if isValidId(requestId) && isValidCredentialRequest(incoming()) && isSuperAdmin();
       allow delete: if isSuperAdmin();
     }
@@ -315,7 +331,11 @@ service cloud.firestore {
     match /credential_requests/{requestId} {
       allow get: if isValidId(requestId) && (isSuperAdmin() || (isSignedIn() && resource.data.email == request.auth.token.email));
       allow list: if isVerifiedFounder() || (isSignedIn() && resource.data.email == request.auth.token.email);
-      allow create: if isValidId(requestId) && isValidLandingCredentialRequest(incoming()) && incoming().status in ['PENDENTE', 'PENDENTE_PAGAMENTO'];
+      allow create: if isValidId(requestId)
+        && isValidLandingCredentialRequest(incoming())
+        && !isFounderTargetEmail(incoming().email)
+        && !('activationCodePrefix' in incoming())
+        && incoming().status in ['PENDENTE', 'PENDENTE_PAGAMENTO'];
       allow update: if isValidId(requestId) && isValidLandingCredentialRequest(incoming()) && isSuperAdmin();
       allow delete: if isSuperAdmin();
     }
@@ -325,10 +345,10 @@ service cloud.firestore {
       allow get: if isValidId(companyId) && (isSuperAdmin() || (isSignedIn() && resource.data.email == request.auth.token.email));
       allow list: if isVerifiedFounder() || (isSignedIn() && resource.data.email == request.auth.token.email);
       allow create: if isValidId(companyId) && isValidCompanyProfile(incoming())
-        && (isSuperAdmin() || !('status' in incoming()) || incoming().status == 'pendente');
+        && (isSuperAdmin() || (companyId != 'cli_founders' && (!('id' in incoming()) || incoming().id != 'cli_founders') && (!('email' in incoming()) || !isFounderTargetEmail(incoming().email)) && (!('status' in incoming()) || incoming().status == 'pendente')));
       allow update: if isValidId(companyId) && isValidCompanyProfile(incoming()) && (
         isSuperAdmin() ||
-        (isSignedIn() && existing().email == request.auth.token.email && incoming().status == existing().status && incoming().diff(existing()).affectedKeys().hasOnly(['nome', 'nuit', 'endereco', 'pais', 'provincia', 'distrito', 'regime_iva', 'nuel', 'telefone', 'logo', 'updatedAt']))
+        (companyId != 'cli_founders' && isSignedIn() && existing().email == request.auth.token.email && incoming().status == existing().status && incoming().diff(existing()).affectedKeys().hasOnly(['nome', 'nuit', 'endereco', 'pais', 'provincia', 'distrito', 'regime_iva', 'nuel', 'telefone', 'logo', 'updatedAt']))
       );
       allow delete: if isSuperAdmin();
     }

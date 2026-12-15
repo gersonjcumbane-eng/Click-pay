@@ -24,7 +24,7 @@ import SupportTicketModal, {
   CLICKPAY_SUPPORT
 } from './SupportTicketModal';
 import SystemQrModal from './SystemQrModal';
-import { isFounderEmail } from '../lib/authSession';
+import { isFounderEmail, isFounderUser } from '../lib/authSession';
 
 interface LoginProps {
   selectedPlan?: 'Bronze' | 'Silver' | 'Gold' | null;
@@ -134,9 +134,9 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
     localStorage.setItem('paytek_token', token || `token_clickpay_${Date.now()}`);
     localStorage.setItem('paytek_user', resolvedEmail);
     localStorage.setItem('paytek_role', resolvedRole);
-    if (usuario?.empresa_id) {
+    if (usuario?.empresa_id && (usuario.empresa_id !== 'cli_founders' || isFounderUser(resolvedRole, resolvedEmail))) {
       localStorage.setItem('paytek_company_id', usuario.empresa_id);
-    } else if (resolvedRole === 'SUPER_ADMIN_PAYROLL') {
+    } else if (isFounderUser(resolvedRole, resolvedEmail)) {
       localStorage.setItem('paytek_company_id', 'cli_founders');
     } else {
       localStorage.removeItem('paytek_company_id');
@@ -168,13 +168,16 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
     }
     if (fbAuth.ok && fbAuth.client) {
       const founderMatch = isFounderEmail(cleanEmail);
-      const resolvedRole = founderMatch ? 'SUPER_ADMIN_PAYROLL' : (fbAuth.client.role || 'CLIENTE_EMPRESA');
+      const rawRole = fbAuth.client.role || 'CLIENTE_EMPRESA';
+      const resolvedRole = founderMatch
+        ? 'SUPER_ADMIN_PAYROLL'
+        : (rawRole === 'SUPER_ADMIN_PAYROLL' ? 'CLIENTE_EMPRESA' : rawRole);
       return {
         token: `token_cloud_${fbAuth.client.id}`,
         usuario: {
           email: fbAuth.client.email,
           funcao: resolvedRole,
-          empresa_id: founderMatch || resolvedRole === 'GESTOR_RH' || resolvedRole === 'CONTABILISTA' ? 'cli_founders' : fbAuth.client.id,
+          empresa_id: founderMatch ? 'cli_founders' : fbAuth.client.id,
           nome_empresa: founderMatch ? 'ClickPay Moçambique Lda' : fbAuth.client.companyName,
           subscription_status: founderMatch ? 'ativo' : fbAuth.client.status === 'suspenso' ? 'suspenso' : 'ativo',
           subscription_plan: founderMatch ? 'Platinum' : fbAuth.client.plan,

@@ -41,7 +41,7 @@ import { Employee, CompanyData, PaymentLog } from '../types';
 import { sendBrowserNotification } from '../utils/notifications';
 import { configuracaoFiscal, resolveActiveIrpsMatrix } from '../db_tax';
 import { useToast, useConfirm } from '../context/ToastContext';
-import { getAuthHeaders, PAYMENTS_MODULE_LOCKED, PAYMENTS_LOCKED_MESSAGE } from '../lib/authSession';
+import { getAuthHeaders, isFounderUser, PAYMENTS_MODULE_LOCKED, PAYMENTS_LOCKED_MESSAGE } from '../lib/authSession';
 import { GATEWAY_TRANSFER_FEE_MZN, formatMzn } from '../lib/pricing';
 import {
   downloadOrFallbackPdf,
@@ -2164,6 +2164,7 @@ export default function FintechPayments({
       ) : activeSubTab === 'gateways' ? (
         /* GATEWAYS MÓVEIS MOÇAMBIQUE (M-PESA, E-MOLA, MKESH) */
         <div className="space-y-6">
+          {isFounderUser() && (
           <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100 space-y-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
               <div className="flex items-center gap-3">
@@ -2283,6 +2284,7 @@ export default function FintechPayments({
               })}
             </div>
           </div>
+          )}
 
           {/* Meu Número M-Pesa (Pagar via C2B e Receber via B2C diretamente) */}
           <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100 space-y-4">

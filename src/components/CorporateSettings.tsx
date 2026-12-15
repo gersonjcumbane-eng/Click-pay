@@ -347,8 +347,8 @@ export default function CorporateSettings({
   };
 
   const readLocalTenantArrays = () => {
-    const cid = localStorage.getItem('paytek_company_id') || 'cli_founders';
     const founderMode = isFounderUser(localStorage.getItem('paytek_role'));
+    const cid = localStorage.getItem('paytek_company_id') || (founderMode ? 'cli_founders' : 'isolated_client');
     const tenantRaw = localStorage.getItem(`clickpay_tenant_${cid}`);
     if (tenantRaw) {
       try {
@@ -415,6 +415,32 @@ export default function CorporateSettings({
     } catch (err) {
       console.error(err);
       showError('Erro ao processar exportação de dados.');
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  const handleDownloadMctdLetter = async () => {
+    setExporting('mctd-docx');
+    try {
+      const res = await fetch('/api/documentos/carta-pedido-apoio-docx', {
+        headers: getAuthHeaders()
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.erro || errData.error || 'Acesso restrito ao Fundador.');
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'Carta_Pedido_Apoio_Stand_MCTD_ClickPay.docx';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } catch (err: any) {
+      showError(err?.message || 'Erro ao descarregar carta MCTD.');
     } finally {
       setExporting(null);
     }
@@ -1444,10 +1470,11 @@ export default function CorporateSettings({
                   <span className="text-[10px] text-slate-400">Download</span>
                 </button>
 
-                <a
-                  href="/api/documentos/carta-pedido-apoio-docx"
-                  download="Carta_Pedido_Apoio_Stand_MCTD_ClickPay.docx"
-                  className="w-full py-2.5 px-3 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-xl text-xs font-bold text-blue-900 flex items-center justify-between transition-colors cursor-pointer shadow-xs"
+                <button
+                  type="button"
+                  disabled={exporting !== null}
+                  onClick={handleDownloadMctdLetter}
+                  className="w-full py-2.5 px-3 bg-blue-50 hover:bg-blue-100 disabled:opacity-60 border border-blue-200 rounded-xl text-xs font-bold text-blue-900 flex items-center justify-between transition-colors cursor-pointer shadow-xs"
                   title="Descarregar carta formal em formato Microsoft Word (.docx)"
                 >
                   <span className="flex items-center gap-2">
@@ -1455,7 +1482,7 @@ export default function CorporateSettings({
                     Carta de Pedido de Apoio MCTD (.DOCX / Word)
                   </span>
                   <span className="text-[10px] bg-blue-200 text-blue-900 font-extrabold px-2 py-0.5 rounded-md uppercase tracking-wider font-mono">Word</span>
-                </a>
+                </button>
 
                 <a
                   href="/api/download/logo-clickpay-png"

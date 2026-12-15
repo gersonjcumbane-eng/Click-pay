@@ -18,6 +18,7 @@ export const DIRECT_DEBIT_FREQUENCY_LABELS: Record<DirectDebitFrequency, string>
 
 export interface DirectDebitMandate {
   id: string;
+  companyId?: string;
   operator: 'MPESA';
   msisdn: string;
   serviceProviderCode: string;
@@ -45,6 +46,7 @@ export interface DirectDebitMandate {
 
 export interface MobileMoneyTransaction {
   id: string;
+  companyId?: string;
   direction: PaymentDirection;
   operator: MobileOperator;
   msisdn: string;
@@ -424,8 +426,11 @@ function recordTransaction(tx: MobileMoneyTransaction): MobileMoneyTransaction {
   return tx;
 }
 
-export function listMobileTransactions(limit = 50): MobileMoneyTransaction[] {
-  return mobileMoneyTransactions.slice(0, Math.max(1, Math.min(limit, 200)));
+export function listMobileTransactions(limit = 50, companyId?: string): MobileMoneyTransaction[] {
+  const source = companyId
+    ? mobileMoneyTransactions.filter((t) => t.companyId === companyId)
+    : mobileMoneyTransactions;
+  return source.slice(0, Math.max(1, Math.min(limit, 200)));
 }
 
 export function getMobileTransactionByRef(ref: string): MobileMoneyTransaction | undefined {
@@ -1709,8 +1714,11 @@ function recordDirectDebitMandate(mandate: DirectDebitMandate): DirectDebitManda
   return mandate;
 }
 
-export function listDirectDebitMandates(limit = 50): DirectDebitMandate[] {
-  return directDebitMandates.slice(0, Math.max(1, Math.min(limit, 200)));
+export function listDirectDebitMandates(limit = 50, companyId?: string): DirectDebitMandate[] {
+  const source = companyId
+    ? directDebitMandates.filter((m) => m.companyId === companyId)
+    : directDebitMandates;
+  return source.slice(0, Math.max(1, Math.min(limit, 200)));
 }
 
 export function getDirectDebitMandateByRef(ref: string): DirectDebitMandate | undefined {

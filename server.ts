@@ -16,6 +16,7 @@ import {
   dispatchB2BPayment,
   collectC2BPayment,
   listMobileTransactions,
+  getMobileTransactionByRef,
   queryMobileTransactionStatus,
   reverseMobileTransaction,
   processOperatorWebhook,
@@ -632,8 +633,10 @@ export async function createApp(options?: { skipStatic?: boolean }) {
             if (!matchedComp && !sysUser && !regUser) {
               return null;
             }
-            const resolvedCompId = matchedComp?.id || regUser?.empresa_id || 'cli_founders';
+            const resolvedCompId = matchedComp?.id || regUser?.empresa_id || '';
             if (
+              !resolvedCompId ||
+              resolvedCompId === 'cli_founders' ||
               resolvedCompId.startsWith('cli_google_') ||
               resolvedCompId.startsWith('cli_fb_') ||
               resolvedCompId.startsWith('cli_pending_')
@@ -2373,48 +2376,88 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     return 'Bronze';
   }
 
+  function isVerifiedFounderSession(session?: AuthSessionPayload | null): boolean {
+    return Boolean(session && session.role === 'SUPER_ADMIN_PAYROLL' && isFounderEmail(session.email));
+  }
+
   function resolveTenantContext(req: Request) {
     const session = ((req as any).authSession as AuthSessionPayload | undefined) || extractSessionFromRequest(req);
-    let targetCompanyId = founderActiveCompanyId || 'cli_founders';
+    const verifiedFounder = isVerifiedFounderSession(session);
+    let targetCompanyId = '';
 
-    if (session) {
-      if (session.role === 'SUPER_ADMIN_PAYROLL' || session.role === 'GESTOR_RH' || session.role === 'CONTABILISTA') {
-        const requestedCompanyId = String(req.headers['x-company-id'] || '').trim();
-        if (requestedCompanyId && baseDadosClientes.some(c => c.id === requestedCompanyId)) {
-          targetCompanyId = requestedCompanyId;
-        } else {
-          targetCompanyId = founderActiveCompanyId || 'cli_founders';
-        }
-      } else if (session.empresa_id) {
-        targetCompanyId = session.empresa_id;
+    if (verifiedFounder) {
+      const requestedCompanyId = String(req.headers['x-company-id'] || '').trim();
+      if (requestedCompanyId && baseDadosClientes.some(c => c.id === requestedCompanyId)) {
+        targetCompanyId = requestedCompanyId;
+      } else {
+        targetCompanyId = founderActiveCompanyId || 'cli_founders';
       }
+    } else if (session) {
+      const sessionCompId = String(session.empresa_id || '').trim();
+      if (sessionCompId && sessionCompId !== 'cli_founders') {
+        targetCompanyId = sessionCompId;
+      } else {
+        const emailSlug = String(session.email || 'client')
+          .toLowerCase()
+          .replace(/[^a-z0-9]/g, '_')
+          .slice(0, 24);
+        targetCompanyId = `cli_isolated_${emailSlug || 'guest'}`;
+      }
+    } else {
+      targetCompanyId = 'cli_unauthenticated_isolated';
     }
 
     let company = baseDadosClientes.find(c => c.id === targetCompanyId);
     if (!company) {
-      // Stateless token on cold start or unregistered ID: isolate cleanly with empty arrays
-      company = adicionarClienteEmpresa({
-        id: targetCompanyId,
-        nome: session?.email ? `Empresa (${session.email.split('@')[0]})` : 'Empresa ClickPay',
-        nuit: '400000000',
-        endereco: 'Maputo, Moçambique',
-        provincia: 'Maputo Cidade',
-        distrito: 'KaMpfumo',
-        regime_iva: 'Geral (16%)',
-        nuel: '',
-        email: session?.email || '',
-        telefone: '',
-        logo: targetCompanyId === 'cli_founders' ? '/assets/brand/clickpay-logo.png' : '',
-        fee_base: 0,
-        fee_por_slip: 0,
-        subscription_status: 'ativo',
-        subscription_plan: 'Bronze',
-        next_billing_date: getDefaultNextBillingDate()
-      });
+      if (!verifiedFounder && targetCompanyId === 'cli_unauthenticated_isolated') {
+        company = {
+          id: targetCompanyId,
+          nome: 'Visitante ClickPay',
+          nuit: '',
+          endereco: 'Maputo, Moçambique',
+          provincia: 'Maputo Cidade',
+          distrito: 'KaMpfumo',
+          regime_iva: 'Geral (16%)',
+          nuel: '',
+          email: '',
+          telefone: '',
+          logo: '',
+          password: '',
+          subscription_status: 'ativo',
+          subscription_plan: 'Bronze',
+          next_billing_date: getDefaultNextBillingDate(),
+          fee_base: 0,
+          fee_por_slip: 0,
+          employees: [],
+          contratos: [],
+          paymentLogs: [],
+          vales: []
+        } as any;
+      } else {
+        // Stateless token on cold start or unregistered ID: isolate cleanly with empty arrays
+        company = adicionarClienteEmpresa({
+          id: targetCompanyId,
+          nome: session?.email ? `Empresa (${session.email.split('@')[0]})` : 'Empresa ClickPay',
+          nuit: '400000000',
+          endereco: 'Maputo, Moçambique',
+          provincia: 'Maputo Cidade',
+          distrito: 'KaMpfumo',
+          regime_iva: 'Geral (16%)',
+          nuel: '',
+          email: session?.email || '',
+          telefone: '',
+          logo: verifiedFounder && targetCompanyId === 'cli_founders' ? '/assets/brand/clickpay-logo.png' : '',
+          fee_base: 0,
+          fee_por_slip: 0,
+          subscription_status: 'ativo',
+          subscription_plan: 'Bronze',
+          next_billing_date: getDefaultNextBillingDate()
+        });
+      }
     }
 
     ensureTenantContainers(company.id);
-    if (company.id === founderActiveCompanyId) {
+    if (verifiedFounder && company.id === founderActiveCompanyId) {
       syncCompanyGlobalsIfActive(company.id);
     }
 
@@ -2462,7 +2505,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         req.authSession = session;
         const ctx = resolveTenantContext(req);
         const allowed =
-          session.role === 'SUPER_ADMIN_PAYROLL' ||
+          isVerifiedFounderSession(session) ||
           papeisPermitidos.includes(session.role);
         if (!allowed) {
           return res.status(403).json({ erro: 'Acesso Proibido: Função não autorizada.' });
@@ -2630,28 +2673,29 @@ export async function createApp(options?: { skipStatic?: boolean }) {
             syncUserToFirebase(emailNorm, passwordClean).catch(() => {});
           }
 
-          let targetCompanyId = "cli_founders";
-          if (systemUser.role === 'CLIENTE_EMPRESA') {
-            const matchedClient = baseDadosClientes.find(
-              c => String(c?.email || '').toLowerCase().trim() === emailNorm
-            );
-            if (matchedClient) {
-              targetCompanyId = matchedClient.id;
+          const matchedClient = baseDadosClientes.find(
+            c => String(c?.email || '').toLowerCase().trim() === emailNorm && c.id !== 'cli_founders'
+          );
+          const regUser = clientesRegistadosPelosFounders.find(
+            u => String(u?.email || '').toLowerCase().trim() === emailNorm && u.empresa_id && u.empresa_id !== 'cli_founders'
+          );
+          let targetCompanyId = matchedClient?.id || regUser?.empresa_id || '';
+          if (!targetCompanyId) {
+            if (isFounderEmail(emailNorm)) {
+              targetCompanyId = 'cli_founders';
+            } else if (systemUser.role === 'CLIENTE_EMPRESA') {
+              if (systemUser.plan === 'Bronze') targetCompanyId = 'cli_bronze';
+              else if (systemUser.plan === 'Silver') targetCompanyId = 'cli_silver';
+              else if (systemUser.plan === 'Gold') targetCompanyId = 'cli_gold';
+              else targetCompanyId = `cli_sys_${systemUser.id}`;
             } else {
-              const regUser = clientesRegistadosPelosFounders.find(
-                u => String(u?.email || '').toLowerCase().trim() === emailNorm
-              );
-              if (regUser?.empresa_id) {
-                targetCompanyId = regUser.empresa_id;
-              } else if (systemUser.plan === 'Bronze') {
-                targetCompanyId = 'cli_bronze';
-              } else if (systemUser.plan === 'Silver') {
-                targetCompanyId = 'cli_silver';
-              } else if (systemUser.plan === 'Gold') {
-                targetCompanyId = 'cli_gold';
-              }
+              targetCompanyId = `cli_staff_${systemUser.id}`;
             }
           }
+          const resolvedSysRole =
+            systemUser.role === 'SUPER_ADMIN_PAYROLL' && !isFounderEmail(emailNorm)
+              ? 'CLIENTE_EMPRESA'
+              : systemUser.role;
           const matchedTarget = baseDadosClientes.find(c => c.id === targetCompanyId);
           systemUser.lastLogin = 'Agora (Ativo)';
 
@@ -2659,12 +2703,12 @@ export async function createApp(options?: { skipStatic?: boolean }) {
             sucesso: true,
             pagamentos_bloqueados: PAYMENTS_MODULE_LOCKED,
             modo_sistema: PAYMENTS_MODULE_LOCKED ? 'apenas_facturacao' : 'completo',
-            mensagem: `Sessão iniciada como ${systemUser.roleLabel || systemUser.role}`,
-            token: signSessionToken({ email: systemUser.email, role: systemUser.role, empresa_id: targetCompanyId }),
+            mensagem: `Sessão iniciada como ${systemUser.roleLabel || resolvedSysRole}`,
+            token: signSessionToken({ email: systemUser.email, role: resolvedSysRole, empresa_id: targetCompanyId }),
             usuario: {
               nome: systemUser.name,
               email: systemUser.email,
-              funcao: systemUser.role,
+              funcao: resolvedSysRole,
               empresa_id: targetCompanyId,
               nome_empresa: matchedTarget?.nome || systemUser.companyName || empresaAtual.nome,
               subscription_status: matchedTarget?.subscription_status || 'ativo',
@@ -2748,7 +2792,9 @@ export async function createApp(options?: { skipStatic?: boolean }) {
           if (!isFirebaseAuthed && !isEmailPasswordProviderDisabled && firebaseConfig && firebaseConfig.apiKey) {
             syncUserToFirebase(emailNorm, passwordClean).catch(() => {});
           }
-          const resolvedRole = clienteErp.id === 'cli_founders' ? "SUPER_ADMIN_PAYROLL" : "CLIENTE_EMPRESA";
+          const resolvedRole = (clienteErp.id === 'cli_founders' && isFounderEmail(emailNorm))
+            ? "SUPER_ADMIN_PAYROLL"
+            : "CLIENTE_EMPRESA";
           const sessionPayload = {
             sucesso: true,
             pagamentos_bloqueados: PAYMENTS_MODULE_LOCKED,
@@ -3313,19 +3359,29 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         if (sysUser.status === 'inativo' || matchedClient?.subscription_status === 'suspenso') {
           return res.status(403).json({ erro: 'Esta conta encontra-se desativada ou suspensa.' });
         }
-        const targetCompanyId = matchedClient?.id || (sysUser.role === 'CLIENTE_EMPRESA' ? 'cli_bronze' : 'cli_founders');
+        const targetCompanyId =
+          matchedClient?.id ||
+          (isFounderEmail(emailNorm)
+            ? 'cli_founders'
+            : sysUser.role === 'CLIENTE_EMPRESA'
+            ? 'cli_bronze'
+            : `cli_staff_${sysUser.id}`);
+        const resolvedGoogleSysRole =
+          sysUser.role === 'SUPER_ADMIN_PAYROLL' && !isFounderEmail(emailNorm)
+            ? 'CLIENTE_EMPRESA'
+            : sysUser.role;
         sysUser.lastLogin = 'Agora (Google)';
         saveRuntimeState();
         const sessionPayload = {
           sucesso: true,
           pagamentos_bloqueados: PAYMENTS_MODULE_LOCKED,
           modo_sistema: PAYMENTS_MODULE_LOCKED ? 'apenas_facturacao' : 'completo',
-          mensagem: `Sessão iniciada via Google como ${sysUser.roleLabel || sysUser.role}`,
-          token: signSessionToken({ email: emailNorm, role: sysUser.role, empresa_id: targetCompanyId }),
+          mensagem: `Sessão iniciada via Google como ${sysUser.roleLabel || resolvedGoogleSysRole}`,
+          token: signSessionToken({ email: emailNorm, role: resolvedGoogleSysRole, empresa_id: targetCompanyId }),
           usuario: {
             nome: sysUser.name,
             email: emailNorm,
-            funcao: sysUser.role,
+            funcao: resolvedGoogleSysRole,
             empresa_id: targetCompanyId,
             nome_empresa: matchedClient?.nome || sysUser.companyName || empresaAtual.nome,
             subscription_status: matchedClient?.subscription_status || 'ativo',
@@ -3840,8 +3896,11 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       apiTokenPrefix: tokenPrefix
     };
 
-    let assignedCompanyId = 'cli_founders';
-    if (selectedRole === 'CLIENTE_EMPRESA') {
+    let assignedCompanyId =
+      selectedRole === 'SUPER_ADMIN_PAYROLL' && isFounderEmail(emailNorm)
+        ? 'cli_founders'
+        : `cli_staff_${Date.now()}`;
+    if (selectedRole === 'CLIENTE_EMPRESA' || assignedCompanyId !== 'cli_founders') {
       let existingComp = baseDadosClientes.find(
         c => String(c.email || '').toLowerCase().trim() === emailNorm
       );
@@ -6566,8 +6625,8 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     }
   });
 
-  // Endpoint to reset the database and clear all clients/employees
-  app.post('/api/mvp/reset-total', (req: Request, res: Response) => {
+  // Endpoint to reset the database and clear all clients/employees (Exclusively Founder)
+  app.post('/api/mvp/reset-total', requireSuperAdmin, (req: Request, res: Response) => {
     try {
       const ctx = resolveTenantContext(req);
       if (ctx.companyId === 'cli_founders' && ctx.session?.role === 'SUPER_ADMIN_PAYROLL') {
@@ -6642,8 +6701,8 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     }
   });
 
-  // Endpoint to reset costs and zero financial values while preserving registry of clients and employees
-  app.post('/api/mvp/reset-costs', (req: Request, res: Response) => {
+  // Endpoint to reset costs and zero financial values while preserving registry of clients and employees (Exclusively Founder)
+  app.post('/api/mvp/reset-costs', requireSuperAdmin, (req: Request, res: Response) => {
     try {
       const ctx = resolveTenantContext(req);
       historicoByCompany[ctx.companyId] = makeDefaultHistorico();
@@ -7141,7 +7200,10 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       return res.status(403).send('Acesso não autorizado.');
     }
 
-    if (ctx.session?.role !== 'SUPER_ADMIN_PAYROLL' && nomeFicheiroSolicitado.startsWith('recibo_')) {
+    if (!isVerifiedFounderSession(ctx.session)) {
+      if (!nomeFicheiroSolicitado.startsWith('recibo_')) {
+        return res.status(403).send('Acesso proibido ao documento solicitado.');
+      }
       const belongsToCompany =
         nomeFicheiroSolicitado.startsWith(`recibo_${ctx.companyId}_`) ||
         ctx.company.employees.some((e) => nomeFicheiroSolicitado.startsWith(`recibo_${e.id}_`));
@@ -8726,8 +8788,8 @@ Questão: "${pergunta}"`;
     }
   });
 
-  // 5.5 Exportação da Carta Oficial de Pedido de Apoio ao MCTD em formato Microsoft Word (.docx)
-  app.get(['/api/exportar/carta-pedido-apoio-docx', '/api/documentos/carta-pedido-apoio-docx'], async (req: Request, res: Response) => {
+  // 5.5 Exportação da Carta Oficial de Pedido de Apoio ao MCTD em formato Microsoft Word (.docx) (Exclusivo Fundador)
+  app.get(['/api/exportar/carta-pedido-apoio-docx', '/api/documentos/carta-pedido-apoio-docx'], requireSuperAdmin, async (req: Request, res: Response) => {
     try {
       const ctx = resolveTenantContext(req);
       const isFounderComp = ctx.companyId === 'cli_founders';
@@ -8814,13 +8876,18 @@ Questão: "${pergunta}"`;
   // =========================================================================
 
   // Endpoint com dados do domínio ativo e compatibilidade com *.co.mz
-  app.get('/api/domain-info', (req: Request, res: Response) => {
+  app.get('/api/domain-info', async (req: Request, res: Response) => {
     try {
       const rawHost = req.headers.host || 'clickpay.co.mz';
       const isCoMz = rawHost.toLowerCase().includes('.co.mz');
       const isClickPayDomain = rawHost.toLowerCase().includes('clickpay.co.mz');
       const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
-      
+      const authSess = await resolveAuthenticatedSession(req).catch(() => null);
+      if (authSess) {
+        (req as any).authSession = authSess;
+      }
+      const tenantInfo = authSess ? resolveTenantContext(req).company : null;
+
       res.json({
         success: true,
         primaryDomain: 'clickpay.co.mz',
@@ -8837,8 +8904,8 @@ Questão: "${pergunta}"`;
           spf: 'v=spf1 include:_spf.clickpay.co.mz ~all'
         },
         supportedZones: ['.co.mz', '.mz', '.org.mz', '.edu.mz', '.net.mz'],
-        empresaVinculada: empresaAtual.nome,
-        nuitVinculado: empresaAtual.nuit
+        empresaVinculada: tenantInfo ? tenantInfo.nome : 'ClickPay Moçambique Lda',
+        nuitVinculado: tenantInfo ? tenantInfo.nuit : ''
       });
     } catch (err: any) {
       res.status(500).json({ error: 'Erro ao analisar informações de domínio.' });
@@ -9179,6 +9246,7 @@ Host: https://clickpay.co.mz
             beneficiaryName: t.nome,
             reference: `SAL-${Date.now().toString().slice(-6)}`
           });
+          b2cTx.companyId = ctx.companyId;
           return {
             funcionario: t.nome,
             contacto_carteira: phone,
@@ -9414,6 +9482,7 @@ Host: https://clickpay.co.mz
           beneficiaryName: emp.nome,
           reference: `AUTO-${activePeriod.replace(/\s+/g, '')}`
         });
+        b2cTx.companyId = ctx.companyId;
 
         const txId = b2cTx.operatorTransactionId || b2cTx.id;
         ctx.auditLogs.push({
@@ -9541,6 +9610,7 @@ Host: https://clickpay.co.mz
           amount: valorLiquido,
           beneficiaryName: trabalhador.nome || emp?.nome || 'Trabalhador'
         });
+        b2cTx.companyId = ctx.companyId;
 
         const txRef = b2cTx.operatorTransactionId || b2cTx.id;
         ctx.company.paymentLogs.unshift({
@@ -9607,13 +9677,24 @@ Host: https://clickpay.co.mz
   // 1B. GATEWAYS MÓVEIS MOÇAMBIQUE (M-PESA, E-MOLA, MKESH) & WEBHOOKS
   // =========================================================================
   app.get('/api/payments/gateways/status', (req: Request, res: Response) => {
+    const ctx = resolveTenantContext(req);
+    const isFounderCaller = isVerifiedFounderSession(ctx.session);
     const forwardedProto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'https';
     const host = req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3000';
     const baseUrl = (process.env.APP_URL || `${forwardedProto}://${host}`).replace(/\/+$/, '');
-    const gateways = getMobileGatewayStatuses().map((gw) => ({
-      ...gw,
-      webhookUrl: `${baseUrl}${gw.webhookPath}`
-    }));
+    const gateways = isFounderCaller
+      ? getMobileGatewayStatuses().map((gw) => ({
+          ...gw,
+          webhookUrl: `${baseUrl}${gw.webhookPath}`
+        }))
+      : getMobileGatewayStatuses().map((gw) => ({
+          operator: gw.operator,
+          name: gw.name,
+          prefixes: gw.prefixes,
+          configured: gw.configured,
+          env: gw.env,
+          mode: gw.mode
+        }));
 
     const sanitizeMandate = (m: DirectDebitMandate) => ({
       ...m,
@@ -9621,15 +9702,15 @@ Host: https://clickpay.co.mz
       msisdnToken: m.msisdnToken ? `${m.msisdnToken.slice(0, 4)}***${m.msisdnToken.slice(-4)}` : undefined
     });
 
-    const ctx = resolveTenantContext(req);
+    const scopeCompanyId = isFounderCaller ? undefined : ctx.companyId;
     return res.json({
       sucesso: true,
-      baseUrl,
+      ...(isFounderCaller ? { baseUrl } : {}),
       transferFeeMzn: GATEWAY_TRANSFER_FEE_MZN,
       gateways,
       linkedMobileAccount: mpesaAccountByCompany[ctx.companyId] || null,
-      transactions: listMobileTransactions(50),
-      mandates: listDirectDebitMandates(50).map(sanitizeMandate)
+      transactions: listMobileTransactions(50, scopeCompanyId),
+      mandates: listDirectDebitMandates(50, scopeCompanyId).map(sanitizeMandate)
     });
   });
 
@@ -9681,6 +9762,7 @@ Host: https://clickpay.co.mz
           description: description ? String(description) : `Depósito C2B ${linked.holderName}`,
           operatorOverride: linked.operator
         });
+        tx.companyId = ctx.companyId;
         if (tx.status === 'LIQUIDADO' || tx.status === 'CONFIRMADO_OPERADORA' || tx.status === 'SIMULADO_SUCESSO') {
           walletsByCompany[ctx.companyId] = Number(((walletsByCompany[ctx.companyId] ?? 0) + valor).toFixed(2));
           syncCompanyGlobalsIfActive(ctx.companyId);
@@ -9701,6 +9783,7 @@ Host: https://clickpay.co.mz
           description: description ? String(description) : `Recebimento B2C ${linked.holderName}`,
           operatorOverride: linked.operator
         });
+        tx.companyId = ctx.companyId;
         if (tx.status === 'LIQUIDADO' || tx.status === 'CONFIRMADO_OPERADORA' || tx.status === 'SIMULADO_SUCESSO') {
           const currentWallet = walletsByCompany[ctx.companyId] ?? 0;
           if (currentWallet >= valor) {
@@ -9727,6 +9810,7 @@ Host: https://clickpay.co.mz
       return sendPaymentsBlocked(res, 'Cobranças e pagamentos via M-Pesa / e-Mola / mKesh estão bloqueados.');
     }
     try {
+      const ctx = resolveTenantContext(req);
       const { phone, amount, reference, description, operator } = req.body;
       if (!phone || !amount || Number(amount) <= 0) {
         return res.status(400).json({ erro: 'Informe um número de telemóvel moçambicano e um valor positivo em MT.' });
@@ -9738,6 +9822,7 @@ Host: https://clickpay.co.mz
         description: description ? String(description) : 'Pagamento ClickPay ERP',
         operatorOverride: operator
       });
+      tx.companyId = ctx.companyId;
       return res.status(tx.status === 'FALHOU' ? 402 : 200).json({
         sucesso: tx.status !== 'FALHOU',
         transaction: tx
@@ -9752,6 +9837,7 @@ Host: https://clickpay.co.mz
       return sendPaymentsBlocked(res, 'Desembolsos e transferências via carteira móvel estão bloqueados.');
     }
     try {
+      const ctx = resolveTenantContext(req);
       const { phone, amount, beneficiaryName, reference, description, operator } = req.body;
       if (!phone || !amount || Number(amount) <= 0) {
         return res.status(400).json({ erro: 'Informe o número da carteira móvel e o valor a transferir em MT.' });
@@ -9764,6 +9850,7 @@ Host: https://clickpay.co.mz
         description: description ? String(description) : undefined,
         operatorOverride: operator
       });
+      tx.companyId = ctx.companyId;
       return res.status(tx.status === 'FALHOU' ? 402 : 200).json({
         sucesso: tx.status !== 'FALHOU',
         transaction: tx
@@ -9778,6 +9865,7 @@ Host: https://clickpay.co.mz
       return sendPaymentsBlocked(res, 'Transferências empresariais B2B via carteira móvel estão bloqueadas.');
     }
     try {
+      const ctx = resolveTenantContext(req);
       const { receiverShortcode, amount, beneficiaryName, reference, description } = req.body;
       if (!receiverShortcode || !amount || Number(amount) <= 0) {
         return res.status(400).json({ erro: 'Informe o Shortcode da empresa destinatária e o valor em MT.' });
@@ -9789,6 +9877,7 @@ Host: https://clickpay.co.mz
         reference: reference ? String(reference) : undefined,
         description: description ? String(description) : undefined
       });
+      tx.companyId = ctx.companyId;
       return res.status(tx.status === 'FALHOU' ? 402 : 200).json({
         sucesso: tx.status !== 'FALHOU',
         transaction: tx
@@ -9799,15 +9888,23 @@ Host: https://clickpay.co.mz
   });
 
   app.get('/api/payments/transactions', (req: Request, res: Response) => {
+    const ctx = resolveTenantContext(req);
     const limit = Number(req.query.limit || 50);
+    const scopeId = isVerifiedFounderSession(ctx.session) ? undefined : ctx.companyId;
     return res.json({
       sucesso: true,
-      transactions: listMobileTransactions(limit)
+      transactions: listMobileTransactions(limit, scopeId)
     });
   });
 
   app.get('/api/payments/status/:ref', async (req: Request, res: Response) => {
-    const result = await queryMobileTransactionStatus(String(req.params.ref));
+    const ctx = resolveTenantContext(req);
+    const ref = String(req.params.ref || '').trim();
+    const existing = getMobileTransactionByRef(ref);
+    if (!isVerifiedFounderSession(ctx.session) && (!existing || existing.companyId !== ctx.companyId)) {
+      return res.status(403).json({ sucesso: false, erro: 'Acesso proibido a transação de outra entidade.' });
+    }
+    const result = await queryMobileTransactionStatus(ref);
     return res.json({
       sucesso: result.found,
       ...result
@@ -9819,14 +9916,23 @@ Host: https://clickpay.co.mz
       return sendPaymentsBlocked(res, 'Estornos e operações de carteira móvel estão bloqueados.');
     }
     try {
+      const ctx = resolveTenantContext(req);
       const { ref, amount } = req.body;
       if (!ref || !String(ref).trim()) {
         return res.status(400).json({ erro: 'Informe a referência ou ID da transação a estornar.' });
       }
+      const cleanRef = String(ref).trim();
+      const existing = getMobileTransactionByRef(cleanRef);
+      if (!isVerifiedFounderSession(ctx.session) && (!existing || existing.companyId !== ctx.companyId)) {
+        return res.status(403).json({ erro: 'Acesso proibido ao estorno de transação de outra entidade.' });
+      }
       const result = await reverseMobileTransaction({
-        ref: String(ref).trim(),
+        ref: cleanRef,
         amount: amount !== undefined && amount !== '' ? Number(amount) : undefined
       });
+      if (result.reversalTransaction) {
+        result.reversalTransaction.companyId = existing?.companyId || ctx.companyId;
+      }
       return res.status(result.success ? 200 : 402).json({
         sucesso: result.success,
         ...result
@@ -9837,8 +9943,10 @@ Host: https://clickpay.co.mz
   });
 
   app.get('/api/payments/direct-debit/mandates', (req: Request, res: Response) => {
+    const ctx = resolveTenantContext(req);
     const limit = Number(req.query.limit || 50);
-    const mandates = listDirectDebitMandates(limit).map((m) => ({
+    const scopeId = isVerifiedFounderSession(ctx.session) ? undefined : ctx.companyId;
+    const mandates = listDirectDebitMandates(limit, scopeId).map((m) => ({
       ...m,
       hasMsisdnToken: Boolean(m.msisdnToken),
       msisdnToken: m.msisdnToken ? `${m.msisdnToken.slice(0, 4)}***${m.msisdnToken.slice(-4)}` : undefined
@@ -9851,6 +9959,7 @@ Host: https://clickpay.co.mz
       return sendPaymentsBlocked(res, 'Criação de mandatos de Débito Direto está bloqueada.');
     }
     try {
+      const ctx = resolveTenantContext(req);
       const {
         phone,
         agreedTC,
@@ -9876,6 +9985,7 @@ Host: https://clickpay.co.mz
         expiryDate: expiryDate ? String(expiryDate) : undefined,
         customerName: customerName ? String(customerName) : undefined
       });
+      mandate.companyId = ctx.companyId;
       return res.status(mandate.status === 'REJEITADO' ? 402 : 200).json({
         sucesso: mandate.status !== 'REJEITADO',
         mandate: {
@@ -11430,14 +11540,49 @@ Host: https://clickpay.co.mz
     res.json(supportTicketsList);
   });
 
+  const alertConfigByCompany: Record<string, typeof alertConfig> = {};
+  const alertHistoryByCompany: Record<string, any[]> = {};
+
+  function getTenantAlertConfig(ctx: ReturnType<typeof resolveTenantContext>) {
+    if (ctx.companyId === 'cli_founders' && isVerifiedFounderSession(ctx.session)) {
+      return alertConfig;
+    }
+    if (!alertConfigByCompany[ctx.companyId]) {
+      alertConfigByCompany[ctx.companyId] = {
+        email_destino: ctx.company.email || '',
+        enviar_expiracao_contrato: true,
+        enviar_fim_experiencia: true,
+        enviar_obrigacao_inss: true,
+        enviar_obrigacao_irps: true,
+        enviar_obrigacao_iva: true,
+        frequencia: 'diario',
+        dias_antecedencia_aviso: 30
+      };
+    }
+    return alertConfigByCompany[ctx.companyId];
+  }
+
+  function getTenantAlertHistory(ctx: ReturnType<typeof resolveTenantContext>): any[] {
+    if (ctx.companyId === 'cli_founders' && isVerifiedFounderSession(ctx.session)) {
+      return alertHistory;
+    }
+    if (!alertHistoryByCompany[ctx.companyId]) {
+      alertHistoryByCompany[ctx.companyId] = [];
+    }
+    return alertHistoryByCompany[ctx.companyId];
+  }
+
   app.get('/api/alerts/config', (req: Request, res: Response) => {
-    res.json(alertConfig);
+    const ctx = resolveTenantContext(req);
+    res.json(getTenantAlertConfig(ctx));
   });
 
   app.post('/api/alerts/config', verificarAcesso(['CLIENTE_EMPRESA', 'GESTOR_RH']), (req: Request, res: Response) => {
     try {
+      const ctx = resolveTenantContext(req);
+      const currentCfg = getTenantAlertConfig(ctx);
       const body = req.body || {};
-      const nextConfig = { ...alertConfig };
+      const nextConfig = { ...currentCfg };
       if (typeof body.email_destino === 'string') {
         const emailClean = body.email_destino.trim().toLowerCase();
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailClean)) {
@@ -11459,25 +11604,34 @@ Host: https://clickpay.co.mz
           nextConfig.dias_antecedencia_aviso = Math.round(diasNum);
         }
       }
-      alertConfig = nextConfig;
-      res.json({ sucesso: true, config: alertConfig });
+      if (ctx.companyId === 'cli_founders' && isVerifiedFounderSession(ctx.session)) {
+        alertConfig = nextConfig;
+      } else {
+        alertConfigByCompany[ctx.companyId] = nextConfig;
+      }
+      res.json({ sucesso: true, config: nextConfig });
     } catch (e: any) {
       res.status(500).json({ erro: 'Erro ao atualizar configurações de alertas.' });
     }
   });
 
   app.get('/api/alerts/history', (req: Request, res: Response) => {
-    res.json(alertHistory);
+    const ctx = resolveTenantContext(req);
+    res.json(getTenantAlertHistory(ctx));
   });
 
   app.post('/api/alerts/clear-history', verificarAcesso(['CLIENTE_EMPRESA', 'GESTOR_RH']), (req: Request, res: Response) => {
-    alertHistory.length = 0;
+    const ctx = resolveTenantContext(req);
+    const history = getTenantAlertHistory(ctx);
+    history.length = 0;
     res.json({ sucesso: true });
   });
 
   app.post('/api/alerts/trigger-manual', (req: Request, res: Response) => {
     try {
       const ctx = resolveTenantContext(req);
+      const tenantAlertConfig = getTenantAlertConfig(ctx);
+      const tenantAlertHistory = getTenantAlertHistory(ctx);
       const { dataSimulada } = req.body;
       const parseAlertLocalDate = (raw?: string): Date => {
         if (!raw) return new Date();
@@ -11519,15 +11673,15 @@ Host: https://clickpay.co.mz
         const emExperiencia = diasDecorridos >= 0 && diasDecorridos <= limiteExperiencia;
 
         // Fim da experiência iminente (dentro de 7 dias)
-        if (alertConfig.enviar_fim_experiencia && emExperiencia && diasRestantesExperiencia <= 7 && diasRestantesExperiencia >= 0) {
+        if (tenantAlertConfig.enviar_fim_experiencia && emExperiencia && diasRestantesExperiencia <= 7 && diasRestantesExperiencia >= 0) {
           const id = `al_exp_${contrato.id}_${dataRef.getTime()}`;
-          const jaExiste = alertHistory.some(al => al.id === id);
+          const jaExiste = tenantAlertHistory.some(al => al.id === id);
           if (!jaExiste) {
             const novoAl = {
               id,
               data_envio: new Date().toISOString(),
               tipo_alerta: "EXPERIENCIA_FIM",
-              destinatario: alertConfig.email_destino,
+              destinatario: tenantAlertConfig.email_destino,
               assunto: `⏳ Fim de Período de Experiência Iminente: ${contrato.nome_funcionario}`,
               status: "ENVIADO",
               conteudo_html: `<div style="font-family: sans-serif; color: #1e293b; max-width: 600px; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05); margin: 0 auto; background: #ffffff;">
@@ -11565,12 +11719,12 @@ Host: https://clickpay.co.mz
               detalhes_sucesso: "Disparado com sucesso para a fila de envio de SMTP simulado."
             };
             novasNotificacoes.push(novoAl);
-            alertHistory.unshift(novoAl);
+            tenantAlertHistory.unshift(novoAl);
           }
         }
 
         // Expiração de prazo curto e verificação de limite legal de 730 dias (2 anos) no Prazo Certo
-        if (alertConfig.enviar_expiracao_contrato && contrato.tipo_contrato === 'Prazo Certo' && contrato.data_fim) {
+        if (tenantAlertConfig.enviar_expiracao_contrato && contrato.tipo_contrato === 'Prazo Certo' && contrato.data_fim) {
           const fim = parseAlertLocalDate(contrato.data_fim);
           const duracaoContratoDias = Math.floor((fim.getTime() - inicio.getTime()) / (1000 * 60 * 60 * 24));
           const diffFim = fim.getTime() - dataRef.getTime();
@@ -11578,14 +11732,14 @@ Host: https://clickpay.co.mz
 
           if (duracaoContratoDias > 730 || (diasParaFim > 0 && diasParaFim <= 30)) {
             const id = `al_expir_${contrato.id}_${dataRef.getTime()}`;
-            const jaExiste = alertHistory.some(al => al.id === id);
+            const jaExiste = tenantAlertHistory.some(al => al.id === id);
             if (!jaExiste) {
               const excedeLimiteLegal = duracaoContratoDias > 730;
               const novoAl = {
                 id,
                 data_envio: new Date().toISOString(),
                 tipo_alerta: excedeLimiteLegal ? "PRAZO_CERTO_EXCEDIDO" : "CONTRATO_EXPIRANDO",
-                destinatario: alertConfig.email_destino,
+                destinatario: tenantAlertConfig.email_destino,
                 assunto: excedeLimiteLegal
                   ? `⚠️ LIMITE LEGAL 2 ANOS EXCEDIDO (Lei 13/2023): ${contrato.nome_funcionario}`
                   : `⚠️ AVISO PRÉVIO OBRIGATÓRIO (Lei 13/2023): ${contrato.nome_funcionario}`,
@@ -11625,7 +11779,7 @@ Host: https://clickpay.co.mz
                 detalhes_sucesso: "Disparado com sucesso para a fila de envio de SMTP simulado."
               };
               novasNotificacoes.push(novoAl);
-              alertHistory.unshift(novoAl);
+              tenantAlertHistory.unshift(novoAl);
             }
           }
         }
@@ -11635,15 +11789,15 @@ Host: https://clickpay.co.mz
       const diaDoMes = dataRef.getDate();
 
       // Obrigação INSS: Entre dia 1 e 10
-      if (alertConfig.enviar_obrigacao_inss && diaDoMes >= 1 && diaDoMes <= 10) {
+      if (tenantAlertConfig.enviar_obrigacao_inss && diaDoMes >= 1 && diaDoMes <= 10) {
         const id = `al_fiscal_inss_${dataRef.getMonth()}_${dataRef.getFullYear()}`;
-        const jaExiste = alertHistory.some(al => al.id === id);
+        const jaExiste = tenantAlertHistory.some(al => al.id === id);
         if (!jaExiste) {
           const novoAl = {
             id,
             data_envio: new Date().toISOString(),
             tipo_alerta: "FISCAL_INSS",
-            destinatario: alertConfig.email_destino,
+            destinatario: tenantAlertConfig.email_destino,
             assunto: `🚨 OBRIGAÇÃO FISCAL: Prazo de Pagamento do INSS (Até dia 10)`,
             status: "ENVIADO",
             conteudo_html: `<div style="font-family: sans-serif; color: #1e293b; max-width: 600px; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05); margin: 0 auto; background: #ffffff;">
@@ -11679,20 +11833,20 @@ Host: https://clickpay.co.mz
             detalhes_sucesso: "Disparado com sucesso para a fila de envio de SMTP simulado."
           };
           novasNotificacoes.push(novoAl);
-          alertHistory.unshift(novoAl);
+          tenantAlertHistory.unshift(novoAl);
         }
       }
 
       // Obrigação IRPS: Entre dia 10 e 20
-      if (alertConfig.enviar_obrigacao_irps && diaDoMes >= 10 && diaDoMes <= 20) {
+      if (tenantAlertConfig.enviar_obrigacao_irps && diaDoMes >= 10 && diaDoMes <= 20) {
         const id = `al_fiscal_irps_${dataRef.getMonth()}_${dataRef.getFullYear()}`;
-        const jaExiste = alertHistory.some(al => al.id === id);
+        const jaExiste = tenantAlertHistory.some(al => al.id === id);
         if (!jaExiste) {
           const novoAl = {
             id,
             data_envio: new Date().toISOString(),
             tipo_alerta: "FISCAL_IRPS",
-            destinatario: alertConfig.email_destino,
+            destinatario: tenantAlertConfig.email_destino,
             assunto: `🚨 CALENDÁRIO FISCAL: Entrega da Guia de IRPS e Retenções (Até dia 20)`,
             status: "ENVIADO",
             conteudo_html: `<div style="font-family: sans-serif; color: #1e293b; max-width: 600px; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05); margin: 0 auto; background: #ffffff;">
@@ -11727,21 +11881,21 @@ Host: https://clickpay.co.mz
             detalhes_sucesso: "Disparado com sucesso para a fila de envio de SMTP simulado."
           };
           novasNotificacoes.push(novoAl);
-          alertHistory.unshift(novoAl);
+          tenantAlertHistory.unshift(novoAl);
         }
       }
 
       // Obrigação IVA: Últimos 5 dias do mês
       const ultimoDiaMes = new Date(dataRef.getFullYear(), dataRef.getMonth() + 1, 0).getDate();
-      if (alertConfig.enviar_obrigacao_iva && diaDoMes >= (ultimoDiaMes - 5)) {
+      if (tenantAlertConfig.enviar_obrigacao_iva && diaDoMes >= (ultimoDiaMes - 5)) {
         const id = `al_fiscal_iva_${dataRef.getMonth()}_${dataRef.getFullYear()}`;
-        const jaExiste = alertHistory.some(al => al.id === id);
+        const jaExiste = tenantAlertHistory.some(al => al.id === id);
         if (!jaExiste) {
           const novoAl = {
             id,
             data_envio: new Date().toISOString(),
             tipo_alerta: "FISCAL_IVA",
-            destinatario: alertConfig.email_destino,
+            destinatario: tenantAlertConfig.email_destino,
             assunto: `🚨 DECLARAÇÃO DE IVA: Fim do Prazo de Declaração Mensal`,
             status: "ENVIADO",
             conteudo_html: `<div style="font-family: sans-serif; color: #1e293b; max-width: 600px; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05); margin: 0 auto; background: #ffffff;">
@@ -11776,7 +11930,7 @@ Host: https://clickpay.co.mz
             detalhes_sucesso: "Disparado com sucesso para a fila de envio de SMTP simulado."
           };
           novasNotificacoes.push(novoAl);
-          alertHistory.unshift(novoAl);
+          tenantAlertHistory.unshift(novoAl);
         }
       }
 
@@ -12428,7 +12582,7 @@ Host: https://clickpay.co.mz
   function isConsultantOrFounder(req: Request, ctx: ReturnType<typeof resolveTenantContext>): boolean {
     const sess = ctx.session || ((req as any).authSession as AuthSessionPayload | undefined);
     if (!sess) return false;
-    return sess.role === 'SUPER_ADMIN_PAYROLL' || isFounderEmail(sess.email);
+    return sess.role === 'SUPER_ADMIN_PAYROLL' && isFounderEmail(sess.email);
   }
 
   function isSafeDocumentDataUrl(url: string): boolean {
@@ -12447,7 +12601,7 @@ Host: https://clickpay.co.mz
     );
   }
 
-  app.get('/api/consultoria/cockpit', (req: Request, res: Response) => {
+  app.get('/api/consultoria/cockpit', requireSuperAdmin, (req: Request, res: Response) => {
     try {
       const ctx = resolveTenantContext(req);
       snapshotFinancialAndCrmForCompany(ctx.companyId);
@@ -12634,7 +12788,7 @@ Host: https://clickpay.co.mz
     }
   });
 
-  app.patch('/api/consultoria/documentos/:id', (req: Request, res: Response) => {
+  app.patch('/api/consultoria/documentos/:id', requireSuperAdmin, (req: Request, res: Response) => {
     try {
       const ctx = resolveTenantContext(req);
       ensureTenantContainers(ctx.companyId);
@@ -12670,6 +12824,9 @@ Host: https://clickpay.co.mz
       if (idx === -1) {
         return res.status(404).json({ error: 'Documento não encontrado.' });
       }
+      if (!isVerifiedFounderSession(ctx.session) && list[idx]?.status === 'CONTABILIZADO') {
+        return res.status(403).json({ error: 'Documentos já contabilizados não podem ser removidos pelo cliente.' });
+      }
       const [removed] = list.splice(idx, 1);
       if (removed?.id) {
         deleteDocAttachmentFile(String(removed.id));
@@ -12681,7 +12838,7 @@ Host: https://clickpay.co.mz
     }
   });
 
-  app.get('/api/consultoria/avenca', (req: Request, res: Response) => {
+  app.get('/api/consultoria/avenca', requireSuperAdmin, (req: Request, res: Response) => {
     try {
       const ctx = resolveTenantContext(req);
       const canSeeAll = isConsultantOrFounder(req, ctx);
@@ -12697,7 +12854,7 @@ Host: https://clickpay.co.mz
     }
   });
 
-  app.post('/api/consultoria/avenca', (req: Request, res: Response) => {
+  app.post('/api/consultoria/avenca', requireSuperAdmin, (req: Request, res: Response) => {
     try {
       const ctx = resolveTenantContext(req);
       const canSeeAll = isConsultantOrFounder(req, ctx);
@@ -12745,7 +12902,7 @@ Host: https://clickpay.co.mz
     }
   });
 
-  app.post('/api/consultoria/avenca/cobrar', async (req: Request, res: Response) => {
+  app.post('/api/consultoria/avenca/cobrar', requireSuperAdmin, async (req: Request, res: Response) => {
     try {
       if (PAYMENTS_MODULE_LOCKED) {
         return sendPaymentsBlocked(res, 'Cobrança automática de avenças M-Pesa está bloqueada.');
@@ -12780,6 +12937,7 @@ Host: https://clickpay.co.mz
         description: `Avença Contabilística ${periodo} - ${comp?.nome || 'Cliente'}`,
         operatorOverride: operator
       });
+      tx.companyId = targetId;
 
       const paidOk = tx.status === 'LIQUIDADO' || tx.status === 'CONFIRMADO_OPERADORA' || tx.status === 'SIMULADO_SUCESSO';
       const entryStatus = paidOk ? 'PAGO' : tx.status === 'FALHOU' ? 'FALHOU' : 'PENDENTE';

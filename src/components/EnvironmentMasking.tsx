@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Shield, Eye, EyeOff, Key, Lock, CheckCircle2, AlertTriangle, Copy, Check } from 'lucide-react';
+import { isFounderUser } from '../lib/authSession';
 
 export interface MaskedEnvItem {
   id: string;
@@ -23,7 +24,7 @@ export default function EnvironmentMasking({
 }: EnvironmentMaskingProps) {
   const localRole = typeof window !== 'undefined' ? localStorage.getItem('paytek_role') : null;
   const effectiveRole = propUserRole || localRole;
-  const isAdmin = effectiveRole === 'SUPER_ADMIN_PAYROLL';
+  const isAdmin = isFounderUser(effectiveRole);
 
   const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
   const [globalReveal, setGlobalReveal] = useState(false);

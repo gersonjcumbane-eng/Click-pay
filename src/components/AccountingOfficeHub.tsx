@@ -41,7 +41,7 @@ import {
   ExtratoMovimentoGeralItem,
   IndicadoresGestao
 } from '../types';
-import { getAuthHeaders } from '../lib/authSession';
+import { getAuthHeaders, isFounderUser } from '../lib/authSession';
 import { useToast, useConfirm } from '../context/ToastContext';
 import { getContasMovimentoPGC, PLANO_CONTAS_PGC_MOZAMBIQUE } from '../pgc_mozambique';
 import {
@@ -372,12 +372,17 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
   const { showSuccess, showError, showInfo } = useToast();
   const confirmAction = useConfirm();
 
-  const [activeSubTab, setActiveSubTab] = useState<AccountingSubTab>(initialSubTab);
+  const isFounder = isFounderUser(userRole);
+  const sanitizeSubTab = (sub: AccountingSubTab): AccountingSubTab =>
+    !isFounder && (sub === 'cockpit' || sub === 'avencas') ? 'documentos' : sub;
+
+  const [activeSubTab, setActiveSubTab] = useState<AccountingSubTab>(() => sanitizeSubTab(initialSubTab));
   const [loading, setLoading] = useState(false);
 
   const switchSubTab = (sub: AccountingSubTab) => {
-    setActiveSubTab(sub);
-    onSubTabChange?.(sub);
+    const safeSub = sanitizeSubTab(sub);
+    setActiveSubTab(safeSub);
+    onSubTabChange?.(safeSub);
   };
 
   const effectivePeriod = !selectedPeriod || selectedPeriod === 'todos' ? getCurrentPeriod() : selectedPeriod;
@@ -516,8 +521,8 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
   );
 
   useEffect(() => {
-    setActiveSubTab(initialSubTab);
-  }, [initialSubTab]);
+    setActiveSubTab(sanitizeSubTab(initialSubTab));
+  }, [initialSubTab, isFounder]);
 
   const periodLocked = useMemo(() => {
     const srvLocked = periodosFecho.some(p => p.periodo === effectivePeriod && p.fechado);
@@ -543,9 +548,9 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
           fetch(`/api/contabilidade/orcamento?periodo=${qEff}`, { headers }).catch(() => null),
           fetch(`/api/contabilidade/indicadores?periodo=${qPer}`, { headers }).catch(() => null),
           fetch('/api/contabilidade/centros-custo', { headers }).catch(() => null),
-          fetch(`/api/consultoria/cockpit?periodo=${qEff}`, { headers }).catch(() => null),
+          isFounder ? fetch(`/api/consultoria/cockpit?periodo=${qEff}`, { headers }).catch(() => null) : Promise.resolve(null),
           fetch(`/api/consultoria/documentos?periodo=${qPer}`, { headers }).catch(() => null),
-          fetch('/api/consultoria/avenca', { headers }).catch(() => null)
+          isFounder ? fetch('/api/consultoria/avenca', { headers }).catch(() => null) : Promise.resolve(null)
         ]);
 
       const isJson = (r: Response | null) =>
@@ -1447,7 +1452,7 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
     });
   }, [cockpitClientes, cockpitSearch, cockpitFilter]);
 
-  const TABS: Array<{ id: AccountingSubTab; label: string; icon: any }> = [
+  const ALL_TABS: Array<{ id: AccountingSubTab; label: string; icon: any }> = [
     { id: 'cockpit', label: 'Cockpit Clientes', icon: LayoutGrid },
     { id: 'documentos', label: 'Documentos Cliente', icon: FolderUp },
     { id: 'avencas', label: 'Avenças M-Pesa', icon: Smartphone },
@@ -1458,6 +1463,7 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
     { id: 'dossier_fiscal', label: 'Dossier Fiscal & Fecho', icon: CalendarCheck },
     { id: 'orcamento', label: 'Orçamento & Rácios', icon: TrendingUp }
   ];
+  const TABS = ALL_TABS.filter(t => isFounder || (t.id !== 'cockpit' && t.id !== 'avencas'));
 
   return (
     <div className="space-y-5">
@@ -1480,7 +1486,9 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
             </span>
           </div>
           <h2 className="text-lg font-semibold text-slate-950 tracking-tight">
-            Carteira Multi-Cliente, Portal de Documentos, Avenças M-Pesa e Contabilidade PGC-NIRF
+            {isFounder
+              ? 'Carteira Multi-Cliente, Portal de Documentos, Avenças M-Pesa e Contabilidade PGC-NIRF'
+              : 'Portal de Documentos & Contabilidade PGC-NIRF'}
           </h2>
         </div>
 
@@ -1532,8 +1540,8 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
         })}
       </div>
 
-      {/* 0A. COCKPIT MULTI-CLIENTE DO CONTABILISTA */}
-      {activeSubTab === 'cockpit' && (
+      {/* 0A. COCKPIT MULTI-CLIENTE DO CONTABILISTA (EXCLUSIVO FUNDADOR) */}
+      {isFounder && activeSubTab === 'cockpit' && (
         <div className="space-y-5">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-1">
@@ -1908,48 +1916,54 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
                                 <span>Anexo</span>
                               </button>
                             )}
-                            <button
-                              type="button"
-                              onClick={() => handleLancarDocumentoNoDiario(doc)}
-                              className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded text-[11px] font-medium cursor-pointer whitespace-nowrap"
-                            >
-                              Lançar no Diário
-                            </button>
-                            {doc.status !== 'CONTABILIZADO' && (
+                            {isFounder && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleLancarDocumentoNoDiario(doc)}
+                                  className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded text-[11px] font-medium cursor-pointer whitespace-nowrap"
+                                >
+                                  Lançar no Diário
+                                </button>
+                                {doc.status !== 'CONTABILIZADO' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleUpdateDocumentoStatus(doc.id, 'CONTABILIZADO')}
+                                    className="px-2 py-1 bg-emerald-700 hover:bg-emerald-800 text-white rounded text-[11px] font-medium cursor-pointer whitespace-nowrap"
+                                  >
+                                    Contabilizar
+                                  </button>
+                                )}
+                                {doc.status === 'PENDENTE' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleUpdateDocumentoStatus(doc.id, 'EM_REVISAO')}
+                                    className="px-2 py-1 bg-blue-900 hover:bg-blue-950 text-white rounded text-[11px] font-medium cursor-pointer whitespace-nowrap"
+                                  >
+                                    Em Revisão
+                                  </button>
+                                )}
+                                {doc.status !== 'REJEITADO' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleUpdateDocumentoStatus(doc.id, 'REJEITADO', 'Documento ilegível ou duplicado.')}
+                                    className="px-2 py-1 bg-white hover:bg-rose-50 border border-rose-200 text-rose-700 rounded text-[11px] font-medium cursor-pointer whitespace-nowrap"
+                                  >
+                                    Rejeitar
+                                  </button>
+                                )}
+                              </>
+                            )}
+                            {(isFounder || doc.status !== 'CONTABILIZADO') && (
                               <button
                                 type="button"
-                                onClick={() => handleUpdateDocumentoStatus(doc.id, 'CONTABILIZADO')}
-                                className="px-2 py-1 bg-emerald-700 hover:bg-emerald-800 text-white rounded text-[11px] font-medium cursor-pointer whitespace-nowrap"
+                                onClick={() => handleDeleteDocumento(doc.id)}
+                                className="p-1 text-slate-400 hover:text-rose-700 cursor-pointer"
+                                title="Remover documento"
                               >
-                                Contabilizar
+                                <Trash2 size={14} />
                               </button>
                             )}
-                            {doc.status === 'PENDENTE' && (
-                              <button
-                                type="button"
-                                onClick={() => handleUpdateDocumentoStatus(doc.id, 'EM_REVISAO')}
-                                className="px-2 py-1 bg-blue-900 hover:bg-blue-950 text-white rounded text-[11px] font-medium cursor-pointer whitespace-nowrap"
-                              >
-                                Em Revisão
-                              </button>
-                            )}
-                            {doc.status !== 'REJEITADO' && (
-                              <button
-                                type="button"
-                                onClick={() => handleUpdateDocumentoStatus(doc.id, 'REJEITADO', 'Documento ilegível ou duplicado.')}
-                                className="px-2 py-1 bg-white hover:bg-rose-50 border border-rose-200 text-rose-700 rounded text-[11px] font-medium cursor-pointer whitespace-nowrap"
-                              >
-                                Rejeitar
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteDocumento(doc.id)}
-                              className="p-1 text-slate-400 hover:text-rose-700 cursor-pointer"
-                              title="Remover documento"
-                            >
-                              <Trash2 size={14} />
-                            </button>
                           </div>
                         </td>
                       </tr>
@@ -1968,8 +1982,8 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
         </div>
       )}
 
-      {/* 0C. COBRANÇA AUTOMÁTICA DE AVENÇAS M-PESA */}
-      {activeSubTab === 'avencas' && (
+      {/* 0C. COBRANÇA AUTOMÁTICA DE AVENÇAS M-PESA (EXCLUSIVO FUNDADOR) */}
+      {isFounder && activeSubTab === 'avencas' && (
         <div className="space-y-5">
           <form onSubmit={handleSalvarAvenca} className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-200">

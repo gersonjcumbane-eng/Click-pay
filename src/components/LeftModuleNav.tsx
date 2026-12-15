@@ -573,7 +573,7 @@ export const LeftModuleNav: React.FC<LeftModuleNavProps> = ({
           <button
             type="button"
             onClick={() => {
-              onSelectTab('accounting', 'cockpit');
+              onSelectTab('accounting', isFounder ? 'cockpit' : 'documentos');
               onCloseMobile();
             }}
             className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer ${
@@ -612,7 +612,9 @@ export const LeftModuleNav: React.FC<LeftModuleNavProps> = ({
                 { id: 'reconciliacao', label: 'Reconciliação Bancária' },
                 { id: 'dossier_fiscal', label: 'Dossier Fiscal & Fecho' },
                 { id: 'orcamento', label: 'Orçamento & Rácios' }
-              ].map(item => (
+              ]
+                .filter(item => isFounder || (item.id !== 'cockpit' && item.id !== 'avencas'))
+                .map(item => (
                 <button
                   key={item.id}
                   type="button"
@@ -723,8 +725,8 @@ export const LeftModuleNav: React.FC<LeftModuleNavProps> = ({
         )}
       </nav>
 
-      {/* Data Maintenance */}
-      {(onResetCosts || onResetDb) && (
+      {/* Data Maintenance (Founder Only) */}
+      {isFounder && (onResetCosts || onResetDb) && (
         <div className="pt-3 border-t border-slate-200 space-y-1">
           <span className="text-[11px] font-medium text-slate-400 block px-2 pb-0.5">
             Manutenção
