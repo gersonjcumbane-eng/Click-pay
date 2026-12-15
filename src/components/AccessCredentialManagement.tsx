@@ -37,12 +37,13 @@ import {
 } from 'lucide-react';
 import { CompanyData } from '../types';
 import { useToast, useConfirm } from '../context/ToastContext';
-import { getAuthHeaders, isFounderUser } from '../lib/authSession';
+import { getAuthHeaders, isFounderUser, hasGmailAuthorization } from '../lib/authSession';
 import {
   updateLocalVaultPassword,
   syncUpdatedCredentialsToFirestore,
   purgeEntityFromFirestore,
-  purgeUnauthorizedAndNamedEntitiesFromFirestore
+  purgeUnauthorizedAndNamedEntitiesFromFirestore,
+  authorizeGmailSender
 } from '../lib/firebase';
 import { GATEWAY_TRANSFER_FEE_MZN, formatMzn, getPlanFeeMzn } from '../lib/pricing';
 
@@ -185,6 +186,7 @@ export default function AccessCredentialManagement({
     emailDelivery?: any;
     mailtoFounderUrl?: string;
   } | null>(null);
+  const [sendingGmailKey, setSendingGmailKey] = useState<string | null>(null);
 
   // 7. Clipboard Feedback
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -354,12 +356,83 @@ export default function AccessCredentialManagement({
     }
   };
 
+  const handleSendCredentialsViaGmail = async (
+    key: 'generated' | 'rotated' | 'packages',
+    payload: { actionTitle: string; accounts: any[]; targetDesc: string }
+  ) => {
+    try {
+      setSendingGmailKey(key);
+      if (!hasGmailAuthorization()) {
+        const authRes = await authorizeGmailSender();
+        if (!authRes.ok) {
+          showError(authRes.error || 'Não foi possível ligar a conta Gmail.');
+          return;
+        }
+      }
+      const confirmed = await confirmAction({
+        title: 'Confirmar Envio de E-mail via Gmail',
+        message: `Confirma o envio real das credenciais via Gmail para ${payload.targetDesc}?`,
+        confirmText: 'Enviar via Gmail Agora',
+        variant: 'info'
+      });
+      if (!confirmed) return;
+
+      const res = await fetch('/api/mail/send-credentials', {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          actionTitle: payload.actionTitle,
+          accounts: payload.accounts
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.sucesso) {
+        if (key === 'generated' && data?.emailDelivery) {
+          setGeneratedResult((prev: any) => (prev ? { ...prev, emailDelivery: data.emailDelivery } : prev));
+        } else if (key === 'rotated' && data?.emailDelivery) {
+          setRotatedUserModal((prev: any) => (prev ? { ...prev, emailDelivery: data.emailDelivery } : prev));
+        } else if (key === 'packages' && data?.emailDelivery) {
+          setPackageCredsMeta((prev) => (prev ? { ...prev, emailDelivery: data.emailDelivery } : prev));
+        }
+        throw new Error(data?.erro || 'Falha ao enviar e-mail via Gmail.');
+      }
+
+      if (key === 'generated') {
+        setGeneratedResult((prev: any) =>
+          prev ? { ...prev, emailDelivery: data.emailDelivery, founderEmails: data.founderEmails || prev.founderEmails } : prev
+        );
+      } else if (key === 'rotated') {
+        setRotatedUserModal((prev: any) =>
+          prev ? { ...prev, emailDelivery: data.emailDelivery, founderEmails: data.founderEmails || prev.founderEmails } : prev
+        );
+      } else if (key === 'packages') {
+        setPackageCredsMeta((prev) =>
+          prev ? { ...prev, emailDelivery: data.emailDelivery, founderEmails: data.founderEmails || prev.founderEmails } : prev
+        );
+      }
+      showSuccess(`E-mail enviado via ${data.emailDelivery?.gateway || 'Gmail'} para ${payload.targetDesc}!`);
+    } catch (err: any) {
+      showError(err?.message || 'Erro ao enviar e-mail via Gmail.');
+    } finally {
+      setSendingGmailKey(null);
+    }
+  };
+
   // Submeter formulário de geração automática de credenciais
   const handleGenerateCredentials = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!genNome.trim() || !genEmail.trim()) {
       showError('Nome e E-mail são obrigatórios.');
       return;
+    }
+    if (hasGmailAuthorization()) {
+      const confirmed = await confirmAction({
+        title: 'Confirmar Criação e Envio de E-mail',
+        message: `Confirma a geração de credenciais para "${genNome.trim()}" (${genEmail.trim()}) e o envio via Gmail para o utilizador e e-mails do Fundador?`,
+        confirmText: 'Gerar e Enviar E-mail',
+        variant: 'info'
+      });
+      if (!confirmed) return;
     }
     setGenerating(true);
     try {
@@ -402,7 +475,9 @@ export default function AccessCredentialManagement({
           mailtoFounderUrl: data.mailtoFounderUrl
         });
         showSuccess(
-          `Credenciais geradas e enviadas para os e-mails do Fundador (${(data.founderEmails || founderEmails).join(', ')})!`
+          data.emailDelivery?.sucesso
+            ? `Credenciais geradas e enviadas por e-mail para ${genEmail.trim()} e e-mails do Fundador!`
+            : `Credenciais geradas e sincronizadas no Firebase. Autorize o Gmail abaixo para enviar o e-mail.`
         );
         setGenNome('');
         setGenEmail('');
@@ -656,7 +731,11 @@ export default function AccessCredentialManagement({
           mailtoFounderUrl: data.mailtoFounderUrl
         });
         setPackageCredsModal(provisionedList);
-        showSuccess(data.mensagem || 'Novas credenciais geradas, sincronizadas e enviadas ao Fundador!');
+        showSuccess(
+          data.emailDelivery?.sucesso
+            ? data.mensagem || 'Novas credenciais geradas, sincronizadas e enviadas ao Fundador!'
+            : 'Novas credenciais geradas e sincronizadas. Autorize o Gmail na janela para enviar o resumo por e-mail.'
+        );
         loadData();
       } else {
         showError(data.erro || 'Não foi possível gerar as credenciais dos pacotes.');
@@ -755,9 +834,12 @@ export default function AccessCredentialManagement({
         }).catch(() => {});
       }
 
+      if (cleanPwd && hasGmailAuthorization()) {
+        // Confirmação silenciosa já tratada quando o utilizador enviou o formulário ou via modal
+      }
       showSuccess(
         cleanPwd
-          ? `Credenciais de ${cleanEmail} actualizadas, sincronizadas no Firebase e enviadas aos e-mails do Fundador!`
+          ? `Credenciais de ${cleanEmail} actualizadas e sincronizadas no Firebase!`
           : `Permissões e dados de ${cleanEmail} actualizados com sucesso!`
       );
       setShowUpdateCredModal(false);
@@ -1549,9 +1631,50 @@ O Fundador (gersonjcumbane@gmail.com) é notificado em cada tentativa.
                       <CheckCircle2 size={18} />
                       <span>Credenciais Geradas & Ativadas com Sucesso!</span>
                     </div>
-                    <p className="text-xs text-emerald-700">
-                      O utilizador já se encontra ativo no sistema e no Firebase. As credenciais foram encaminhadas para todos os e-mails do Fundador ({(generatedResult.founderEmails || founderEmails).join(', ')}).
-                    </p>
+                    <div className={`p-2.5 rounded-lg border text-xs space-y-2 ${
+                      generatedResult.emailDelivery?.sucesso
+                        ? 'bg-white border-emerald-300 text-emerald-900'
+                        : 'bg-amber-50 border-amber-300 text-amber-950'
+                    }`}>
+                      <p>
+                        {generatedResult.emailDelivery?.sucesso
+                          ? `✅ E-mail enviado realmente via ${generatedResult.emailDelivery.gateway} para ${generatedResult.email} e para os e-mails do Fundador (${(generatedResult.founderEmails || founderEmails).join(', ')}).`
+                          : `⚠️ O utilizador já está activo no Firebase, mas o e-mail automático NÃO foi entregue (${generatedResult.emailDelivery?.error || 'nenhum canal Gmail/SMTP activo nesta sessão'}). Ligue o Gmail abaixo para enviar agora.`}
+                      </p>
+                      {!generatedResult.emailDelivery?.sucesso && (
+                        <button
+                          type="button"
+                          disabled={sendingGmailKey === 'generated'}
+                          onClick={() =>
+                            handleSendCredentialsViaGmail('generated', {
+                              actionTitle: 'Novas Credenciais ClickPay ERP',
+                              targetDesc: `${generatedResult.email} e Fundador`,
+                              accounts: [
+                                {
+                                  name: generatedResult.name,
+                                  companyName: generatedResult.companyName,
+                                  email: generatedResult.email,
+                                  rawPassword: generatedResult.rawPassword,
+                                  role: generatedResult.roleLabel || generatedResult.role,
+                                  plan: generatedResult.plan,
+                                  apiToken: generatedResult.apiToken
+                                }
+                              ]
+                            })
+                          }
+                          className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 bg-blue-900 hover:bg-blue-950 disabled:opacity-60 text-white rounded-lg text-[11px] font-bold cursor-pointer"
+                        >
+                          <Mail size={13} />
+                          <span>
+                            {sendingGmailKey === 'generated'
+                              ? 'A enviar via Gmail...'
+                              : hasGmailAuthorization()
+                              ? 'Enviar Agora via Gmail (Utilizador + Fundador)'
+                              : 'Autorizar Gmail e Enviar Agora (Utilizador + Fundador)'}
+                          </span>
+                        </button>
+                      )}
+                    </div>
 
                     <div className="bg-white p-3 rounded-lg border border-emerald-200 space-y-2 text-xs">
                       <div className="flex justify-between items-center py-1 border-b border-slate-100">
@@ -1608,7 +1731,7 @@ O Fundador (gersonjcumbane@gmail.com) é notificado em cada tentativa.
                         className="py-2 px-3.5 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 transition-colors"
                       >
                         <Send size={13} />
-                        <span>Enviar aos E-mails do Fundador</span>
+                        <span>Abrir App de E-mail</span>
                         <ExternalLink size={11} />
                       </a>
                     )}
@@ -2080,8 +2203,42 @@ O Fundador (gersonjcumbane@gmail.com) é notificado em cada tentativa.
                 </div>
               </div>
 
-              <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-[11px] text-emerald-900">
-                Sincronizado com Firebase &amp; encaminhado para os e-mails do Fundador ({(rotatedUserModal.founderEmails || founderEmails).join(', ')}).
+              <div className={`p-2.5 border rounded-xl text-[11px] space-y-2 ${
+                rotatedUserModal.emailDelivery?.sucesso
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  : 'bg-amber-50 border-amber-300 text-amber-950'
+              }`}>
+                <p>
+                  {rotatedUserModal.emailDelivery?.sucesso
+                    ? `✅ Nova senha enviada via ${rotatedUserModal.emailDelivery.gateway} para ${rotatedUserModal.email} e e-mails do Fundador (${(rotatedUserModal.founderEmails || founderEmails).join(', ')}).`
+                    : `⚠️ Nova senha sincronizada com o Firebase, mas o e-mail automático NÃO foi entregue (${rotatedUserModal.emailDelivery?.error || 'sem gateway Gmail/SMTP activo nesta sessão'}).`}
+                </p>
+                {!rotatedUserModal.emailDelivery?.sucesso && (
+                  <button
+                    type="button"
+                    disabled={sendingGmailKey === 'rotated'}
+                    onClick={() =>
+                      handleSendCredentialsViaGmail('rotated', {
+                        actionTitle: 'Palavra-Passe Actualizada ClickPay ERP',
+                        targetDesc: `${rotatedUserModal.email} e Fundador`,
+                        accounts: [
+                          {
+                            name: rotatedUserModal.name,
+                            companyName: rotatedUserModal.companyName,
+                            email: rotatedUserModal.email,
+                            rawPassword: rotatedUserModal.rawPassword,
+                            role: rotatedUserModal.roleLabel || rotatedUserModal.role,
+                            plan: rotatedUserModal.plan
+                          }
+                        ]
+                      })
+                    }
+                    className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 bg-blue-900 hover:bg-blue-950 disabled:opacity-60 text-white rounded-lg text-[11px] font-bold cursor-pointer"
+                  >
+                    <Mail size={13} />
+                    <span>{sendingGmailKey === 'rotated' ? 'A enviar via Gmail...' : 'Autorizar Gmail e Enviar Agora'}</span>
+                  </button>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
@@ -2091,7 +2248,7 @@ O Fundador (gersonjcumbane@gmail.com) é notificado em cada tentativa.
                     className="py-2 px-3 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold rounded-xl flex items-center gap-1.5"
                   >
                     <Send size={13} />
-                    <span>Enviar ao Fundador</span>
+                    <span>Abrir App de E-mail</span>
                     <ExternalLink size={11} />
                   </a>
                 )}
@@ -2176,8 +2333,33 @@ O Fundador (gersonjcumbane@gmail.com) é notificado em cada tentativa.
                 ))}
               </div>
 
-              <div className="p-3 bg-blue-50 border border-blue-200 rounded-xl text-[11px] text-blue-950">
-                Todas as senhas foram sincronizadas no Firebase e enviadas para os e-mails do Fundador ({(packageCredsMeta?.founderEmails || founderEmails).join(', ')}).
+              <div className={`p-3 border rounded-xl text-[11px] space-y-2 ${
+                packageCredsMeta?.emailDelivery?.sucesso
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                  : 'bg-amber-50 border-amber-300 text-amber-950'
+              }`}>
+                <p>
+                  {packageCredsMeta?.emailDelivery?.sucesso
+                    ? `✅ Resumo enviado via ${packageCredsMeta.emailDelivery.gateway} para os e-mails do Fundador (${(packageCredsMeta?.founderEmails || founderEmails).join(', ')}).`
+                    : `⚠️ Todas as senhas foram sincronizadas no Firebase, mas o resumo automático por e-mail NÃO foi enviado (${packageCredsMeta?.emailDelivery?.error || 'sem gateway Gmail/SMTP activo nesta sessão'}).`}
+                </p>
+                {!packageCredsMeta?.emailDelivery?.sucesso && (
+                  <button
+                    type="button"
+                    disabled={sendingGmailKey === 'packages'}
+                    onClick={() =>
+                      handleSendCredentialsViaGmail('packages', {
+                        actionTitle: 'Credenciais dos Pacotes & Equipa ClickPay',
+                        targetDesc: (packageCredsMeta?.founderEmails || founderEmails).join(', '),
+                        accounts: packageCredsModal || []
+                      })
+                    }
+                    className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 bg-blue-900 hover:bg-blue-950 disabled:opacity-60 text-white rounded-lg text-[11px] font-bold cursor-pointer"
+                  >
+                    <Mail size={13} />
+                    <span>{sendingGmailKey === 'packages' ? 'A enviar via Gmail...' : 'Autorizar Gmail e Enviar Resumo Agora'}</span>
+                  </button>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
@@ -2187,7 +2369,7 @@ O Fundador (gersonjcumbane@gmail.com) é notificado em cada tentativa.
                     className="py-2 px-3.5 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold rounded-xl flex items-center gap-1.5"
                   >
                     <Send size={13} />
-                    <span>Enviar Resumo aos E-mails do Fundador</span>
+                    <span>Abrir App de E-mail</span>
                     <ExternalLink size={11} />
                   </a>
                 )}

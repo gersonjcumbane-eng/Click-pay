@@ -15,9 +15,17 @@ import { getFirestore, initializeFirestore, doc, getDocFromServer, setDoc, getDo
 import firebaseConfig from '../../firebase-applet-config.json';
 import { hashPassword, isHashedPassword, verifyPassword } from './security';
 import { getPlanFeeMzn } from './pricing';
-import { setMemoryFirebaseToken } from './authSession';
+import { setMemoryFirebaseToken, setMemoryGoogleAccessToken } from './authSession';
+
+export const WORKSPACE_SCOPES = [
+  'https://www.googleapis.com/auth/gmail.send'
+] as const;
 
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
+const FIRESTORE_DATABASE_ID = String(
+  (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
+    'ai-studio-payrolltechmz-673532dd-d855-41df-b5e3-8559e94940a5'
+);
 export const db = (() => {
   if (typeof window !== 'undefined') {
     try {
@@ -27,19 +35,20 @@ export const db = (() => {
           experimentalForceLongPolling: true,
           experimentalLongPollingOptions: { timeoutSeconds: 20 },
         },
-        firebaseConfig.firestoreDatabaseId
+        FIRESTORE_DATABASE_ID
       );
     } catch {
-      return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+      return getFirestore(app, FIRESTORE_DATABASE_ID);
     }
   }
-  return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  return getFirestore(app, FIRESTORE_DATABASE_ID);
 })(); /* CRITICAL: The app will break without this line */
 export const auth = getAuth(app);
 if (typeof window !== 'undefined') {
   onIdTokenChanged(auth, async (user) => {
     if (!user) {
       setMemoryFirebaseToken('');
+      setMemoryGoogleAccessToken('');
       return;
     }
     try {
@@ -1051,7 +1060,7 @@ async function tryGoogleIdentityServicesSignIn(): Promise<GoogleAuthResult | nul
     try {
       const tokenClient = oauth2.initTokenClient({
         client_id: clientId,
-        scope: 'openid email profile',
+        scope: ['openid', 'email', 'profile', ...WORKSPACE_SCOPES].join(' '),
         prompt: 'select_account',
         callback: async (resp: any) => {
           clearTimeout(timer);
@@ -1092,6 +1101,7 @@ async function tryGoogleIdentityServicesSignIn(): Promise<GoogleAuthResult | nul
               // Domínio pode não estar autorizado no Firebase; token Google OAuth2 continua válido no servidor ClickPay
             }
 
+            setMemoryGoogleAccessToken(accessToken);
             finish({
               ok: true,
               googleAccessToken: accessToken,
@@ -1131,6 +1141,9 @@ function buildGoogleProvider(): GoogleAuthProvider {
   const provider = new GoogleAuthProvider();
   provider.addScope('email');
   provider.addScope('profile');
+  for (const scope of WORKSPACE_SCOPES) {
+    provider.addScope(scope);
+  }
   provider.setCustomParameters({ prompt: 'select_account' });
   return provider;
 }
@@ -1146,6 +1159,9 @@ export async function signInWithGoogleAccount(): Promise<GoogleAuthResult> {
     const idToken = await user.getIdToken();
     setMemoryFirebaseToken(idToken);
     const credential = GoogleAuthProvider.credentialFromResult(result);
+    if (credential?.accessToken) {
+      setMemoryGoogleAccessToken(credential.accessToken);
+    }
     return {
       ok: true,
       idToken,
@@ -1279,6 +1295,9 @@ export async function consumeGoogleRedirectResult(): Promise<GoogleAuthResult | 
         const idToken = await result.user.getIdToken();
         setMemoryFirebaseToken(idToken);
         const credential = GoogleAuthProvider.credentialFromResult(result);
+        if (credential?.accessToken) {
+          setMemoryGoogleAccessToken(credential.accessToken);
+        }
         return {
           ok: true,
           idToken,
@@ -1295,8 +1314,21 @@ export async function consumeGoogleRedirectResult(): Promise<GoogleAuthResult | 
   return cachedRedirectResultPromise;
 }
 
+export async function authorizeGmailSender(): Promise<{ ok: boolean; email?: string; error?: string }> {
+  const res = await signInWithGoogleAccount();
+  if (res.ok && res.googleAccessToken) {
+    setMemoryGoogleAccessToken(res.googleAccessToken);
+    return { ok: true, email: res.email };
+  }
+  return {
+    ok: false,
+    error: res.error || 'Não foi possível autorizar o envio via Gmail nesta janela.'
+  };
+}
+
 export async function signOutGoogleSession(): Promise<void> {
   setMemoryFirebaseToken('');
+  setMemoryGoogleAccessToken('');
   try {
     await signOut(auth);
   } catch {

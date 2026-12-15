@@ -47,11 +47,12 @@ import {
   syncPaymentApprovalToFirestore,
   syncUpdatedCredentialsToFirestore,
   purgeEntityFromFirestore,
-  purgeUnauthorizedAndNamedEntitiesFromFirestore
+  purgeUnauthorizedAndNamedEntitiesFromFirestore,
+  authorizeGmailSender
 } from '../lib/firebase';
 import { getDefaultNextBillingDate, baseDadosClientes } from '../db_tax';
 import { scanFileForMalware } from '../lib/security';
-import { getAuthHeaders, isFounderUser } from '../lib/authSession';
+import { getAuthHeaders, isFounderUser, hasGmailAuthorization } from '../lib/authSession';
 import { GATEWAY_TRANSFER_FEE_MZN, formatMzn, getPlanExtraSlipFeeMzn, getPlanFeeMzn } from '../lib/pricing';
 import {
   computeDocumentHashCode,
@@ -104,7 +105,7 @@ interface IssuedCredModalState {
   nextBillingDate: string;
   mailtoUrl: string;
   whatsappUrl: string;
-  emailDelivery?: { sucesso?: boolean; gateway?: string; erro?: string };
+  emailDelivery?: { sucesso?: boolean; gateway?: string; erro?: string; error?: string; to?: string[]; cc?: string[] };
   founderEmails?: string[];
 }
 
@@ -869,11 +870,86 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
     }
   };
 
+  const [sendingGmailCreds, setSendingGmailCreds] = useState(false);
+
+  const handleSendIssuedCredsViaGmail = async () => {
+    if (!issuedCredModal) return;
+    try {
+      setSendingGmailCreds(true);
+      if (!hasGmailAuthorization()) {
+        const authRes = await authorizeGmailSender();
+        if (!authRes.ok) {
+          showError(authRes.error || 'Não foi possível ligar a conta Gmail.');
+          return;
+        }
+      }
+      const founderList = issuedCredModal.founderEmails?.length
+        ? issuedCredModal.founderEmails.join(', ')
+        : 'e-mails do Fundador';
+      const confirmed = await confirmAction({
+        title: 'Confirmar Envio de E-mail via Gmail',
+        message: `Confirma o envio real das credenciais de "${issuedCredModal.empresa}" para ${issuedCredModal.email} com cópia para ${founderList}?`,
+        confirmText: 'Enviar via Gmail Agora',
+        variant: 'info'
+      });
+      if (!confirmed) return;
+
+      const res = await fetch('/api/mail/send-credentials', {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          actionTitle: `Credenciais ClickPay ERP (${issuedCredModal.empresa})`,
+          clientEmail: issuedCredModal.email,
+          companyName: issuedCredModal.empresa,
+          name: issuedCredModal.empresa,
+          password: issuedCredModal.password,
+          role: 'CLIENTE_EMPRESA',
+          plan: issuedCredModal.plano,
+          feeBase: issuedCredModal.feeBase,
+          activationCode: issuedCredModal.activationCode,
+          nextBillingDate: issuedCredModal.nextBillingDate
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.sucesso) {
+        if (data?.emailDelivery) {
+          setIssuedCredModal((prev) => (prev ? { ...prev, emailDelivery: data.emailDelivery } : prev));
+        }
+        throw new Error(data?.erro || 'Falha ao enviar e-mail via Gmail.');
+      }
+      setIssuedCredModal((prev) =>
+        prev
+          ? {
+              ...prev,
+              emailDelivery: data.emailDelivery,
+              founderEmails: data.founderEmails || prev.founderEmails
+            }
+          : prev
+      );
+      showSuccess(`E-mail enviado via ${data.emailDelivery?.gateway || 'Gmail'} para ${issuedCredModal.email} e Fundador!`);
+    } catch (err: any) {
+      showError(err?.message || 'Erro ao enviar e-mail via Gmail.');
+    } finally {
+      setSendingGmailCreds(false);
+    }
+  };
+
   const handleAddClient = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!nome || !nuit) {
       showError('Nome da Empresa e NUIT são obrigatórios.');
       return;
+    }
+
+    const cleanEmailInput = email.toLowerCase().trim();
+    if (cleanEmailInput && hasGmailAuthorization()) {
+      const confirmed = await confirmAction({
+        title: 'Confirmar Criação e Envio de E-mail',
+        message: `Confirma o registo de "${nome}" e o envio das credenciais via Gmail para ${cleanEmailInput} e equipa do Fundador?`,
+        confirmText: 'Registar e Enviar E-mail',
+        variant: 'info'
+      });
+      if (!confirmed) return;
     }
 
     try {
@@ -943,8 +1019,10 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
       }
 
       showSuccess(
-        resData.founderEmails?.length
-          ? `Empresa registada, sincronizada no Firebase e enviada para ${resData.founderEmails.join(', ')}!`
+        resData.emailDelivery?.sucesso
+          ? `Empresa registada, sincronizada no Firebase e e-mail enviado para ${cleanEmail || 'utilizador'} e Fundador!`
+          : cleanEmail
+          ? 'Empresa registada no Firebase. Autorize o Gmail na janela seguinte para enviar o e-mail automático.'
           : 'Nova empresa cliente registada e sincronizada no Firebase com sucesso!'
       );
       setShowAddForm(false);
@@ -974,6 +1052,15 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
   const handleUpdateSubscription = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedInvoiceClient) return;
+    if (editPassword.trim() && selectedInvoiceClient.email && hasGmailAuthorization()) {
+      const confirmed = await confirmAction({
+        title: 'Confirmar Actualização e Envio de Credenciais',
+        message: `Confirma a actualização da palavra-passe de "${selectedInvoiceClient.nome}" e o envio via Gmail para ${selectedInvoiceClient.email} e equipa do Fundador?`,
+        confirmText: 'Actualizar e Enviar E-mail',
+        variant: 'info'
+      });
+      if (!confirmed) return;
+    }
     try {
       setUpdatingSubscription(true);
       const res = await fetch('/api/clients/update-subscription', {
@@ -3047,14 +3134,31 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
                 </div>
               </div>
 
-              <div className={`p-3 rounded-xl border text-[11px] ${
+              <div className={`p-3 rounded-xl border text-[11px] space-y-2 ${
                 issuedCredModal.emailDelivery?.sucesso
-                  ? 'bg-blue-50 border-blue-200 text-blue-900'
-                  : 'bg-amber-50 border-amber-200 text-amber-900'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                  : 'bg-amber-50 border-amber-300 text-amber-950'
               }`}>
-                {issuedCredModal.emailDelivery?.sucesso
-                  ? `✅ E-mail automático enviado para ${issuedCredModal.email}${issuedCredModal.founderEmails?.length ? ` e para todos os e-mails do Fundador (${issuedCredModal.founderEmails.join(', ')})` : ''} (${issuedCredModal.emailDelivery.gateway}).`
-                  : `ℹ️ Registo sincronizado no Firebase Auth & Firestore.${issuedCredModal.founderEmails?.length ? ` Cópia preparada para todos os e-mails do Fundador (${issuedCredModal.founderEmails.join(', ')}).` : ''} Use os botões abaixo para enviar directamente por E-mail ou WhatsApp.`}
+                <p>
+                  {issuedCredModal.emailDelivery?.sucesso
+                    ? `✅ E-mail enviado realmente para ${issuedCredModal.email}${issuedCredModal.founderEmails?.length ? ` e para todos os e-mails do Fundador (${issuedCredModal.founderEmails.join(', ')})` : ''} via ${issuedCredModal.emailDelivery.gateway}.`
+                    : `⚠️ O utilizador foi criado, mas o e-mail automático NÃO foi entregue (${issuedCredModal.emailDelivery?.error || issuedCredModal.emailDelivery?.erro || 'nenhum gateway Gmail/SMTP activo nesta sessão'}). Use o botão "Autorizar Gmail e Enviar Agora" abaixo ou envie manualmente.`}
+                </p>
+                {!issuedCredModal.emailDelivery?.sucesso && (
+                  <button
+                    type="button"
+                    disabled={sendingGmailCreds}
+                    onClick={handleSendIssuedCredsViaGmail}
+                    className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 bg-blue-900 hover:bg-blue-950 disabled:opacity-60 text-white rounded-lg text-[11px] font-bold cursor-pointer"
+                  >
+                    <Mail size={13} />
+                    {sendingGmailCreds
+                      ? 'A enviar via Gmail...'
+                      : hasGmailAuthorization()
+                      ? 'Enviar Agora via Gmail (Cliente + Fundador)'
+                      : 'Autorizar Gmail e Enviar Agora (Cliente + Fundador)'}
+                  </button>
+                )}
               </div>
 
               <div className="grid grid-cols-2 gap-2.5">
@@ -3080,7 +3184,7 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
                     className="inline-flex items-center justify-center gap-1.5 py-2 px-3 bg-blue-900 hover:bg-blue-950 text-white rounded-xl text-[11px] font-bold"
                   >
                     <Send size={13} />
-                    Enviar por E-mail
+                    Abrir App de E-mail
                     <ExternalLink size={11} />
                   </a>
                 )}

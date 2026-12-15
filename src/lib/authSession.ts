@@ -13,6 +13,7 @@ export const FOUNDER_EMAILS = [
 ] as const;
 
 let memoryFirebaseIdToken = '';
+let memoryGoogleAccessToken = '';
 
 export function setMemoryFirebaseToken(token?: string | null): void {
   memoryFirebaseIdToken = typeof token === 'string' ? token.trim() : '';
@@ -20,6 +21,18 @@ export function setMemoryFirebaseToken(token?: string | null): void {
 
 export function getMemoryFirebaseToken(): string {
   return memoryFirebaseIdToken;
+}
+
+export function setMemoryGoogleAccessToken(token?: string | null): void {
+  memoryGoogleAccessToken = typeof token === 'string' ? token.trim() : '';
+}
+
+export function getMemoryGoogleAccessToken(): string {
+  return memoryGoogleAccessToken;
+}
+
+export function hasGmailAuthorization(): boolean {
+  return Boolean(memoryGoogleAccessToken);
 }
 
 export function getAuthToken(): string {
@@ -44,7 +57,8 @@ export function getAuthHeaders(extraHeaders?: Record<string, string>): Record<st
     ...(activeCompanyId ? { 'X-Company-Id': activeCompanyId } : {}),
     ...(extraHeaders || {}),
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    ...(memoryFirebaseIdToken ? { 'X-Firebase-Id-Token': memoryFirebaseIdToken } : {})
+    ...(memoryFirebaseIdToken ? { 'X-Firebase-Id-Token': memoryFirebaseIdToken } : {}),
+    ...(memoryGoogleAccessToken ? { 'X-Gmail-Access-Token': memoryGoogleAccessToken } : {})
   };
 }
 

@@ -9,6 +9,7 @@ import fs from 'fs';
 import os from 'os';
 import crypto from 'crypto';
 import zlib from 'zlib';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { GoogleGenAI, Type } from "@google/genai";
 import {
   getMobileGatewayStatuses,
@@ -444,6 +445,8 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     'POST /webhooks/mkesh'
   ]);
 
+  const gmailTokenStorage = new AsyncLocalStorage<string>();
+
   app.use('/api', async (req: Request, res: Response, next: any) => {
     const cleanPath = (req.path || '/').replace(/\/+$/, '') || '/';
     const routeKey = `${req.method.toUpperCase()} ${cleanPath}`;
@@ -459,6 +462,13 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         });
       }
       (req as any).authSession = session;
+      const gmailToken =
+        typeof req.headers['x-gmail-access-token'] === 'string'
+          ? req.headers['x-gmail-access-token'].trim()
+          : '';
+      if (gmailToken) {
+        return gmailTokenStorage.run(gmailToken, () => next());
+      }
       return next();
     } catch {
       return res.status(401).json({
@@ -4022,10 +4032,13 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     );
 
     const { passwordHash: _ph, ...publicUser } = safeUserRecord;
+    const deliveredEmail = Boolean(founderDispatch.emailDelivery?.sucesso);
     return res.json({
       sucesso: true,
       companyId: assignedCompanyId,
-      mensagem: "Credenciais geradas, sincronizadas no Firebase e enviadas aos e-mails do Fundador!",
+      mensagem: deliveredEmail
+        ? `Credenciais geradas, sincronizadas no Firebase e enviadas por e-mail para ${emailNorm} e equipa do Fundador!`
+        : `Credenciais geradas e sincronizadas no Firebase. Autorize o Gmail ou configure um gateway de e-mail para entrega automática.`,
       usuario: {
         ...publicUser,
         companyId: assignedCompanyId,
@@ -4259,7 +4272,9 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       founderEmails: founderDispatch.founderEmails,
       emailDelivery: founderDispatch.emailDelivery,
       mailtoFounderUrl: founderDispatch.mailtoFounderUrl,
-      mensagem: `Nova palavra-passe gerada, sincronizada no Firebase e enviada para os e-mails do Fundador!`
+      mensagem: founderDispatch.emailDelivery?.sucesso
+        ? `Nova palavra-passe gerada, sincronizada no Firebase e enviada para ${emailNorm} e equipa do Fundador!`
+        : `Nova palavra-passe gerada e sincronizada no Firebase. Ligue o Gmail para enviar automaticamente.`
     });
   });
 
@@ -4862,7 +4877,9 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       founderEmails: founderDispatch.founderEmails,
       emailDelivery: founderDispatch.emailDelivery,
       mailtoFounderUrl: founderDispatch.mailtoFounderUrl,
-      mensagem: `Credenciais para ${effectiveEmail} atualizadas, sincronizadas e enviadas aos e-mails do Fundador!`
+      mensagem: founderDispatch.emailDelivery?.sucesso
+        ? `Credenciais para ${effectiveEmail} atualizadas, sincronizadas e enviadas por e-mail!`
+        : `Credenciais para ${effectiveEmail} atualizadas e sincronizadas no Firebase.`
     });
   });
 
@@ -5010,7 +5027,9 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       founderEmails: founderDispatch.founderEmails,
       emailDelivery: founderDispatch.emailDelivery,
       mailtoFounderUrl: founderDispatch.mailtoFounderUrl,
-      mensagem: `Cliente ${emailNorm} registado no ERP e credenciais enviadas aos e-mails do Fundador!`
+      mensagem: founderDispatch.emailDelivery?.sucesso
+        ? `Cliente ${emailNorm} registado no ERP e credenciais enviadas para ${emailNorm} e equipa do Fundador!`
+        : `Cliente ${emailNorm} registado no ERP. Ligue o Gmail para envio automático do e-mail.`
     });
   });
 
@@ -6143,7 +6162,9 @@ export async function createApp(options?: { skipStatic?: boolean }) {
 
       ensureTenantContainers(novoCliente.id);
       saveRuntimeState();
-      enviarEmailAlertaAssinatura(novoCliente);
+      if (!emailNorm) {
+        enviarEmailAlertaAssinatura(novoCliente);
+      }
 
       await syncClientRecordsToFirestoreRest(req, [
         {
@@ -6263,7 +6284,9 @@ export async function createApp(options?: { skipStatic?: boolean }) {
 
       syncCompanyGlobalsIfActive(cliente.id);
       saveRuntimeState();
-      enviarEmailAlertaAssinatura(cliente);
+      if (!issuedPassword) {
+        enviarEmailAlertaAssinatura(cliente);
+      }
 
       await syncClientRecordsToFirestoreRest(req, [
         {
@@ -6305,7 +6328,9 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       res.json({
         success: true,
         mensagem: issuedPassword
-          ? `Assinatura de ${cliente.nome} atualizada e credenciais enviadas aos e-mails do Fundador!`
+          ? founderDispatch?.emailDelivery?.sucesso
+            ? `Assinatura de ${cliente.nome} atualizada e credenciais enviadas por e-mail!`
+            : `Assinatura e palavra-passe de ${cliente.nome} atualizadas. Ligue o Gmail para envio automático do e-mail.`
           : `Assinatura de ${cliente.nome} atualizada com sucesso!`,
         cliente: safeCliente,
         ...(issuedPassword ? { issuedPassword } : {}),
@@ -10684,14 +10709,64 @@ Host: https://clickpay.co.mz
       )
     );
 
+    const gmailAccessToken = gmailTokenStorage.getStore() || '';
     const resendApiKey = process.env.RESEND_API_KEY;
     const resendFrom = process.env.RESEND_FROM_EMAIL || 'ClickPay Suporte <onboarding@resend.dev>';
     const emailjsServiceId = process.env.EMAILJS_SERVICE_ID;
     const emailjsTemplateId = process.env.EMAILJS_TEMPLATE_ID;
     const emailjsUserId = process.env.EMAILJS_USER_ID;
     const supportEmailWebhook = process.env.SUPPORT_EMAIL_WEBHOOK_URL;
+    let gmailErrorMsg = '';
 
     console.log(`[EMAIL INTEGRATION] Tentando enviar email para ${toList.join(', ')}${ccList.length ? ` (CC: ${ccList.join(', ')})` : ''} - Assunto: "${assunto}"`);
+
+    if (gmailAccessToken && toList.length > 0) {
+      try {
+        const encodedSubject = `=?UTF-8?B?${Buffer.from(assunto, 'utf8').toString('base64')}?=`;
+        const bodyB64 = Buffer.from(corpo_html, 'utf8').toString('base64');
+        const wrappedBody = bodyB64.replace(/.{1,76}/g, '$&\r\n').trimEnd();
+        const headers = [
+          `To: ${toList.join(', ')}`,
+          ...(ccList.length > 0 ? [`Cc: ${ccList.join(', ')}`] : []),
+          `Subject: ${encodedSubject}`,
+          'MIME-Version: 1.0',
+          'Content-Type: text/html; charset="UTF-8"',
+          'Content-Transfer-Encoding: base64',
+          '',
+          wrappedBody
+        ];
+        const rawMime = headers.join('\r\n');
+        const rawBase64Url = Buffer.from(rawMime, 'utf8').toString('base64url');
+        const gmailRes = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${gmailAccessToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ raw: rawBase64Url })
+        });
+        const gmailJson: any = await gmailRes.json().catch(() => ({}));
+        if (gmailRes.ok && gmailJson?.id) {
+          console.log(`[EMAIL INTEGRATION] Sucesso real via Gmail API (id: ${gmailJson.id})`);
+          return {
+            sucesso: true,
+            gateway: 'Gmail',
+            detalhes: `E-mail entregue via Gmail API (ID: ${gmailJson.id}).`,
+            to: toList,
+            cc: ccList
+          };
+        }
+        const apiMsg = String(gmailJson?.error?.message || `HTTP ${gmailRes.status}`);
+        gmailErrorMsg =
+          gmailRes.status === 401 || gmailRes.status === 403
+            ? 'Autorização Gmail expirada ou sem permissão de envio. Clique em "Autorizar Gmail e Enviar Agora".'
+            : `Falha no envio via Gmail: ${apiMsg}`;
+        console.warn(`[EMAIL INTEGRATION] Falha Gmail API (${gmailRes.status}): ${apiMsg}`);
+      } catch (err: any) {
+        gmailErrorMsg = `Erro de ligação ao Gmail API: ${err?.message || 'desconhecido'}`;
+        console.warn('[EMAIL INTEGRATION] Exceção Gmail API:', err);
+      }
+    }
 
     if (resendApiKey) {
       try {
@@ -10776,8 +10851,16 @@ Host: https://clickpay.co.mz
         return { sucesso: false, error: err.message, gateway: 'Webhook', to: toList, cc: ccList };
       }
     } else {
-      console.log(`[EMAIL INTEGRATION] Fila local ativa (sem API externa configurada). Destinatários: ${toList.join(', ')}`);
-      return { sucesso: true, gateway: 'DirectMailtoAndAudit', detalhes: 'Registado e pronto para envio direto por e-mail.', to: toList, cc: ccList };
+      console.warn(`[EMAIL INTEGRATION] Nenhum transporte automático ativo (Gmail não autorizado nesta sessão e sem RESEND_API_KEY/EmailJS). Destinatários pendentes: ${[...toList, ...ccList].join(', ')}`);
+      return {
+        sucesso: false,
+        requiresManualSend: true,
+        gateway: gmailErrorMsg ? 'GmailError' : 'SemGatewayAtivo',
+        error: gmailErrorMsg || 'Nenhum serviço automático de e-mail ligado nesta sessão. Autorize o Gmail do Fundador para envio automático real.',
+        detalhes: 'Nenhum e-mail foi enviado automaticamente pelo servidor.',
+        to: toList,
+        cc: ccList
+      };
     }
   }
 
@@ -10809,10 +10892,25 @@ Host: https://clickpay.co.mz
       plan?: string;
       priceLabel?: string;
       apiToken?: string;
+      activationCode?: string;
+      nextBillingDate?: string;
     }>;
   }) {
     const founderEmails = getFounderSystemEmails();
     const nowIso = new Date().toISOString();
+    const singleAccountClientEmails =
+      params.accounts.length === 1
+        ? Array.from(
+            new Set(
+              params.accounts
+                .map((acc) => String(acc.email || '').trim().toLowerCase())
+                .filter((e) => e && e.includes('@') && !founderEmails.includes(e))
+            )
+          )
+        : [];
+    const primaryTo = singleAccountClientEmails.length > 0 ? singleAccountClientEmails : founderEmails;
+    const ccRecipients = singleAccountClientEmails.length > 0 ? founderEmails : [];
+    const allIntendedRecipients = Array.from(new Set([...primaryTo, ...ccRecipients]));
     const assunto = `🔐 [ClickPay ERP] ${params.actionTitle} (${params.accounts.length === 1 ? params.accounts[0].email : `${params.accounts.length} contas`})`;
 
     const rowsHtml = params.accounts
@@ -10831,11 +10929,15 @@ Host: https://clickpay.co.mz
 
     const corpoHtml = `<div style="font-family: Inter, -apple-system, sans-serif; color: #0f172a; max-width: 760px; border: 1px solid #e2e8f0; border-radius: 14px; overflow: hidden; margin: 0 auto; background: #ffffff;">
       <div style="background: linear-gradient(135deg, #0f172a, #1e3a8a); padding: 22px; color: #ffffff;">
-        <p style="margin: 0; font-size: 11px; color: #93c5fd; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;">ClickPay ERP Moçambique · Cofre de Credenciais do Fundador</p>
+        <p style="margin: 0; font-size: 11px; color: #93c5fd; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;">ClickPay ERP Moçambique · Credenciais de Acesso</p>
         <h2 style="margin: 6px 0 0 0; font-size: 18px; font-weight: 800;">${escapeHtmlForSupport(params.actionTitle)}</h2>
       </div>
       <div style="padding: 22px; line-height: 1.55;">
-        <p style="margin-top: 0; font-size: 13px; color: #334155;">Registo automático despachado para todos os e-mails administrativos do Fundador (<b>${escapeHtmlForSupport(founderEmails.join(', '))}</b>). Taxa de gateway por transferência de salário ativa: <b>${escapeHtmlForSupport(formatMzn(GATEWAY_TRANSFER_FEE_MZN))}</b>.</p>
+        <p style="margin-top: 0; font-size: 13px; color: #334155;">${
+          singleAccountClientEmails.length > 0
+            ? `Bem-vindo(a) ao ClickPay ERP Moçambique. Seguem abaixo os seus dados de acesso (com cópia de auditoria para a equipa do Fundador: <b>${escapeHtmlForSupport(founderEmails.join(', '))}</b>).`
+            : `Registo administrativo emitido para os e-mails do Fundador (<b>${escapeHtmlForSupport(founderEmails.join(', '))}</b>).`
+        } Taxa de gateway por transferência de salário ativa: <b>${escapeHtmlForSupport(formatMzn(GATEWAY_TRANSFER_FEE_MZN))}</b>.</p>
         <table style="width: 100%; border-collapse: collapse; font-size: 12px; margin: 16px 0;">
           <thead>
             <tr style="background: #f1f5f9; text-align: left;">
@@ -10852,7 +10954,7 @@ Host: https://clickpay.co.mz
       </div>
     </div>`;
 
-    const emailDelivery = await enviarEmailServicoExterno(founderEmails, assunto, corpoHtml);
+    const emailDelivery = await enviarEmailServicoExterno(primaryTo, assunto, corpoHtml, ccRecipients);
 
     if (Array.isArray(alertHistory)) {
       const sanitizedHtml = corpoHtml.replace(
@@ -10863,16 +10965,19 @@ Host: https://clickpay.co.mz
         id: `al_cred_${Date.now()}`,
         data_envio: nowIso,
         tipo_alerta: 'CREDENCIAL_EMITIDA_FUNDADOR',
-        destinatario: founderEmails.join(', '),
+        destinatario: allIntendedRecipients.join(', '),
         assunto,
         status: emailDelivery.sucesso ? 'ENVIADO' : 'FALHA',
         conteudo_html: sanitizedHtml,
-        detalhes_sucesso: `Credenciais encaminhadas para ${founderEmails.join(', ')} (${emailDelivery.gateway}).`
+        detalhes_sucesso: emailDelivery.sucesso
+          ? `Credenciais entregues para ${allIntendedRecipients.join(', ')} (${emailDelivery.gateway}).`
+          : `Falha no envio automático (${emailDelivery.gateway}): ${emailDelivery.error || 'sem gateway ativo'}.`
       });
     }
 
     const plainLines = [
       `ClickPay ERP — ${params.actionTitle}`,
+      ...(singleAccountClientEmails.length > 0 ? [`Destinatário Cliente: ${singleAccountClientEmails.join(', ')}`] : []),
       `Destinatários Fundador: ${founderEmails.join(', ')}`,
       `Taxa Gateway por Transferência Salarial: ${formatMzn(GATEWAY_TRANSFER_FEE_MZN)}`,
       '',
@@ -10881,8 +10986,10 @@ Host: https://clickpay.co.mz
           `${idx + 1}. ${acc.companyName || acc.name || acc.email}`,
           `   E-mail: ${acc.email}`,
           `   Palavra-passe: ${acc.rawPassword}`,
+          acc.activationCode ? `   Código de Ativação: ${acc.activationCode}` : '',
           `   Função / Plano: ${acc.role || 'CLIENTE_EMPRESA'} (${acc.plan || 'Starter'})`,
           acc.priceLabel ? `   Tarifário: ${acc.priceLabel}` : '',
+          acc.nextBillingDate ? `   Próxima Renovação: ${acc.nextBillingDate}` : '',
           acc.apiToken ? `   Token API: ${acc.apiToken}` : ''
         ]
           .filter(Boolean)
@@ -10890,9 +10997,77 @@ Host: https://clickpay.co.mz
       )
     ].join('\n');
 
-    const mailtoFounderUrl = `mailto:${founderEmails.join(',')}?subject=${encodeURIComponent(assunto)}&body=${encodeURIComponent(plainLines)}`;
+    const ccQuery = ccRecipients.length > 0 ? `&cc=${encodeURIComponent(ccRecipients.join(','))}` : '';
+    const mailtoFounderUrl = `mailto:${primaryTo.join(',')}?subject=${encodeURIComponent(assunto)}${ccQuery}&body=${encodeURIComponent(plainLines)}`;
     return { founderEmails, emailDelivery, mailtoFounderUrl };
   }
+
+  app.post('/api/mail/send-credentials', requireSuperAdmin, async (req: Request, res: Response) => {
+    try {
+      const {
+        actionTitle,
+        accounts,
+        clientEmail,
+        companyName,
+        name,
+        password,
+        role,
+        plan,
+        feeBase,
+        activationCode,
+        nextBillingDate,
+        apiToken
+      } = req.body || {};
+
+      const normalizedAccounts = Array.isArray(accounts) && accounts.length > 0
+        ? accounts
+        : clientEmail && password
+        ? [
+            {
+              name: name || companyName || clientEmail,
+              companyName: companyName || name || 'ClickPay ERP',
+              email: String(clientEmail).trim().toLowerCase(),
+              rawPassword: String(password),
+              role: role || 'CLIENTE_EMPRESA',
+              plan: plan || 'Bronze',
+              priceLabel: feeBase !== undefined ? `${formatMzn(Number(feeBase) || 0)}/mês` : undefined,
+              activationCode,
+              nextBillingDate,
+              apiToken
+            }
+          ]
+        : [];
+
+      if (normalizedAccounts.length === 0) {
+        return res.status(400).json({ erro: 'Informe os dados do utilizador e palavra-passe para enviar por e-mail.' });
+      }
+
+      const dispatch = await dispatchCredentialEmailToFounders({
+        actionTitle: String(actionTitle || 'Credenciais de Acesso ClickPay ERP'),
+        accounts: normalizedAccounts
+      });
+
+      if (!dispatch.emailDelivery?.sucesso) {
+        return res.status(422).json({
+          sucesso: false,
+          erro: dispatch.emailDelivery?.error || 'Não foi possível enviar o e-mail automaticamente.',
+          emailDelivery: dispatch.emailDelivery,
+          founderEmails: dispatch.founderEmails,
+          mailtoFounderUrl: dispatch.mailtoFounderUrl
+        });
+      }
+
+      return res.json({
+        sucesso: true,
+        emailDelivery: dispatch.emailDelivery,
+        founderEmails: dispatch.founderEmails,
+        mailtoFounderUrl: dispatch.mailtoFounderUrl,
+        mensagem: `E-mail entregue com sucesso via ${dispatch.emailDelivery.gateway}!`
+      });
+    } catch (err: any) {
+      return res.status(500).json({ erro: err?.message || 'Erro ao enviar e-mail de credenciais.' });
+    }
+  });
 
   function toFirestoreFieldValue(val: any): any {
     if (typeof val === 'boolean') return { booleanValue: val };
