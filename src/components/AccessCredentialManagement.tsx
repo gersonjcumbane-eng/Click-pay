@@ -35,7 +35,8 @@ import {
   PhoneCall,
   ExternalLink,
   Cloud,
-  X
+  X,
+  LogIn
 } from 'lucide-react';
 import { CompanyData } from '../types';
 import { useToast, useConfirm } from '../context/ToastContext';
@@ -161,8 +162,10 @@ export default function AccessCredentialManagement({
   const [editStatus, setEditStatus] = useState<'ativo' | 'inativo'>('ativo');
   const [updateNewPassword, setUpdateNewPassword] = useState<string>('');
   const [updateConfirmPassword, setUpdateConfirmPassword] = useState<string>('');
+  const [updatePreviousPassword, setUpdatePreviousPassword] = useState<string>('');
   const [showNewPwd, setShowNewPwd] = useState<boolean>(false);
   const [updatingCreds, setUpdatingCreds] = useState<boolean>(false);
+  const [impersonatingEmail, setImpersonatingEmail] = useState<string | null>(null);
 
   // Segredos de Visualização Única (One-time Secrets emitidos na sessão)
   const [oneTimePasswords, setOneTimePasswords] = useState<Record<string, string>>({});
@@ -749,8 +752,52 @@ export default function AccessCredentialManagement({
     setEditStatus(targetUser?.status || 'ativo');
     setUpdateNewPassword('');
     setUpdateConfirmPassword('');
+    setUpdatePreviousPassword('');
     setShowNewPwd(false);
     setShowUpdateCredModal(true);
+  };
+
+  const handleImpersonateAccount = async (u: SystemUser) => {
+    const emailNorm = String(u.email || '').toLowerCase().trim();
+    if (!emailNorm) {
+      showError('Este utilizador não tem e-mail de acesso configurado.');
+      return;
+    }
+    const confirmed = await confirmAction({
+      title: 'Entrar na Conta do Utilizador',
+      message: `Deseja abrir sessão direta no sistema como ${u.name} (${emailNorm})? Poderá terminar sessão a qualquer momento para regressar ao painel do Fundador.`,
+      confirmText: 'Entrar na Conta',
+      variant: 'info'
+    });
+    if (!confirmed) return;
+
+    try {
+      setImpersonatingEmail(emailNorm);
+      const res = await fetch('/api/clients/impersonate', {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ email: emailNorm })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.sucesso || !data?.token || !data?.usuario) {
+        throw new Error(data?.erro || data?.error || 'Não foi possível entrar nesta conta.');
+      }
+      localStorage.setItem('paytek_auth', 'true');
+      localStorage.setItem('paytek_token', data.token);
+      localStorage.setItem('paytek_role', data.usuario.funcao);
+      localStorage.setItem('paytek_user', data.usuario.email || emailNorm);
+      localStorage.setItem('paytek_company_id', data.usuario.empresa_id || '');
+      localStorage.setItem('paytek_company_name', data.usuario.nome_empresa || u.companyName || '');
+      if (data.usuario.subscription_plan) localStorage.setItem('paytek_sub_plan', data.usuario.subscription_plan);
+      if (data.usuario.subscription_status) localStorage.setItem('paytek_sub_status', data.usuario.subscription_status);
+      if (data.usuario.next_billing_date) localStorage.setItem('paytek_sub_expire', data.usuario.next_billing_date);
+      showSuccess(data.mensagem || `Sessão iniciada como ${emailNorm}.`);
+      setTimeout(() => window.location.reload(), 250);
+    } catch (err: any) {
+      showError(err?.message || 'Erro ao aceder à conta selecionada.');
+    } finally {
+      setImpersonatingEmail(null);
+    }
   };
 
   const generateStrongPassword = () => {
@@ -1009,7 +1056,8 @@ export default function AccessCredentialManagement({
           headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             targetEmail: cleanEmail,
-            newPassword: cleanPwd
+            newPassword: cleanPwd,
+            ...(updatePreviousPassword.trim() ? { previousPassword: updatePreviousPassword.trim() } : {})
           })
         });
         const data = await res.json();
@@ -1608,6 +1656,24 @@ Os e-mails do Fundador (gersonjcumbane@gmail.com e click@payrolltech.co.mz) são
                     </td>
                     <td className="py-3.5 px-4 text-right">
                       <div className="flex items-center justify-end gap-1.5">
+                        {!isSuperAdmin && (
+                          <button
+                            onClick={() => handleImpersonateAccount(u)}
+                            disabled={impersonatingEmail === u.email.toLowerCase().trim()}
+                            className="p-1.5 text-indigo-700 hover:text-indigo-950 hover:bg-indigo-50 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                            title="Entrar diretamente nesta conta (Acesso Fundador)"
+                          >
+                            <LogIn size={14} />
+                          </button>
+                        )}
+                        <button
+                          onClick={() => handleSendFirebaseReset(u.email)}
+                          disabled={sendingResetEmail === u.email.toLowerCase().trim()}
+                          className="p-1.5 text-amber-700 hover:text-amber-950 hover:bg-amber-50 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                          title="Enviar link oficial de redefinição de senha Firebase"
+                        >
+                          <Send size={14} />
+                        </button>
                         <button
                           onClick={() => openUpdateCredentialsFor(u)}
                           className="p-1.5 text-blue-900 hover:text-blue-950 hover:bg-blue-50 rounded-lg transition-colors cursor-pointer"
@@ -2460,17 +2526,33 @@ Os e-mails do Fundador (gersonjcumbane@gmail.com e click@payrolltech.co.mz) são
                 </div>
 
                 {(updateNewPassword || !editingUser) && (
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-slate-800">Confirmar Nova Palavra-Passe</label>
-                    <input
-                      type={showNewPwd ? 'text' : 'password'}
-                      required={Boolean(updateNewPassword) || !editingUser}
-                      minLength={8}
-                      value={updateConfirmPassword}
-                      onChange={(e) => setUpdateConfirmPassword(e.target.value)}
-                      placeholder="Repita a nova palavra-passe"
-                      className="w-full px-3.5 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-blue-900"
-                    />
+                  <div className="space-y-3">
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-bold text-slate-800">Confirmar Nova Palavra-Passe</label>
+                      <input
+                        type={showNewPwd ? 'text' : 'password'}
+                        required={Boolean(updateNewPassword) || !editingUser}
+                        minLength={8}
+                        value={updateConfirmPassword}
+                        onChange={(e) => setUpdateConfirmPassword(e.target.value)}
+                        placeholder="Repita a nova palavra-passe"
+                        className="w-full px-3.5 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-blue-900"
+                      />
+                    </div>
+                    {updateNewPassword.trim() && (
+                      <div className="space-y-1.5">
+                        <label className="text-[11px] font-bold text-slate-600">
+                          Senha Anterior Firebase Auth (opcional, caso a conta já existisse)
+                        </label>
+                        <input
+                          type={showNewPwd ? 'text' : 'password'}
+                          value={updatePreviousPassword}
+                          onChange={(e) => setUpdatePreviousPassword(e.target.value)}
+                          placeholder="Só preencha se souber a senha antiga do Firebase Auth"
+                          className="w-full px-3.5 py-2 bg-amber-50/40 border border-amber-200 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-amber-600"
+                        />
+                      </div>
+                    )}
                   </div>
                 )}
 

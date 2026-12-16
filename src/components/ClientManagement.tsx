@@ -34,7 +34,8 @@ import {
   CreditCard,
   Send,
   X,
-  AlertTriangle
+  AlertTriangle,
+  LogIn
 } from 'lucide-react';
 import { useToast, useConfirm } from '../context/ToastContext';
 import {
@@ -271,8 +272,10 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
   const [editFeePorSlip, setEditFeePorSlip] = useState(() => String(getPlanExtraSlipFeeMzn('Bronze')));
   const [editNextBillingDate, setEditNextBillingDate] = useState(() => getDefaultNextBillingDate());
   const [editPassword, setEditPassword] = useState('');
+  const [editPreviousPassword, setEditPreviousPassword] = useState('');
   const [editLogo, setEditLogo] = useState('');
   const [updatingSubscription, setUpdatingSubscription] = useState(false);
+  const [impersonatingClientId, setImpersonatingClientId] = useState<string | null>(null);
 
   // Solicitações de Credenciais em tempo real (Firebase + API)
   const [credentialRequests, setCredentialRequests] = useState<any[]>([]);
@@ -322,7 +325,51 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
     setEditFeePorSlip(client.fee_por_slip.toString());
     setEditNextBillingDate(client.next_billing_date || getDefaultNextBillingDate());
     setEditPassword('');
+    setEditPreviousPassword('');
     setEditLogo(client.logo || '');
+  };
+
+  const handleImpersonateClient = async (client: ClientCompany) => {
+    const emailNorm = String(client.email || '').toLowerCase().trim();
+    if (!emailNorm) {
+      showError('Esta empresa ainda não tem um e-mail de acesso configurado.');
+      return;
+    }
+    const confirmed = await confirmAction({
+      title: 'Entrar na Conta da Empresa',
+      message: `Deseja abrir sessão direta como "${client.nome}" (${emailNorm})? Poderá terminar sessão para voltar à sua conta de Fundador.`,
+      confirmText: 'Entrar na Conta',
+      variant: 'info'
+    });
+    if (!confirmed) return;
+
+    try {
+      setImpersonatingClientId(client.id);
+      const res = await fetch('/api/clients/impersonate', {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ companyId: client.id, email: emailNorm })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.sucesso || !data?.token || !data?.usuario) {
+        throw new Error(data?.erro || data?.error || 'Não foi possível entrar nesta conta.');
+      }
+      localStorage.setItem('paytek_auth', 'true');
+      localStorage.setItem('paytek_token', data.token);
+      localStorage.setItem('paytek_role', data.usuario.funcao);
+      localStorage.setItem('paytek_user', data.usuario.email || emailNorm);
+      localStorage.setItem('paytek_company_id', data.usuario.empresa_id || client.id);
+      localStorage.setItem('paytek_company_name', data.usuario.nome_empresa || client.nome);
+      if (data.usuario.subscription_plan) localStorage.setItem('paytek_sub_plan', data.usuario.subscription_plan);
+      if (data.usuario.subscription_status) localStorage.setItem('paytek_sub_status', data.usuario.subscription_status);
+      if (data.usuario.next_billing_date) localStorage.setItem('paytek_sub_expire', data.usuario.next_billing_date);
+      showSuccess(data.mensagem || `Sessão aberta como ${client.nome}.`);
+      setTimeout(() => window.location.reload(), 250);
+    } catch (err: any) {
+      showError(err?.message || 'Erro ao aceder à conta cliente.');
+    } finally {
+      setImpersonatingClientId(null);
+    }
   };
 
   const fetchFbUsers = async () => {
@@ -1289,6 +1336,7 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
           fee_por_slip: Number(editFeePorSlip),
           next_billing_date: editNextBillingDate,
           password: editPassword,
+          ...(editPreviousPassword.trim() ? { previousPassword: editPreviousPassword.trim() } : {}),
           logo: editLogo
         })
       });
@@ -1362,6 +1410,7 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
         showSuccess(data.mensagem || 'Assinatura e credenciais sincronizadas na nuvem Firebase!');
       }
       setEditPassword('');
+      setEditPreviousPassword('');
       await Promise.all([fetchClients(), fetchFbUsers()]);
     } catch (err: any) {
       showError(err.message || 'Erro ao guardar alterações.');
@@ -2487,6 +2536,29 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
                       )}
                     </div>
 
+                    {!isFoundersCo && client.email && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          onClick={() => handleImpersonateClient(client)}
+                          disabled={impersonatingClientId === client.id}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[10px] font-extrabold bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200/70 transition-all cursor-pointer disabled:opacity-50"
+                          title="Abrir o sistema autenticado como este cliente"
+                        >
+                          <LogIn size={12} />
+                          {impersonatingClientId === client.id ? 'A entrar...' : 'Entrar na Conta'}
+                        </button>
+                        <button
+                          onClick={() => handleSendFirebaseReset(client.email)}
+                          disabled={sendingResetEmail === client.email.toLowerCase().trim()}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[10px] font-bold bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200/70 transition-all cursor-pointer disabled:opacity-50"
+                          title="Enviar e-mail de redefinição Firebase Auth"
+                        >
+                          <Send size={11} />
+                          {sendingResetEmail === client.email.toLowerCase().trim() ? 'A enviar...' : 'Link Firebase'}
+                        </button>
+                      </div>
+                    )}
+
                     {!client.isActive && (
                       <button
                         onClick={() => handleSelectClient(client.id)}
@@ -2603,6 +2675,20 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
                         />
                       </div>
                     </div>
+                    {editPassword.trim() && (
+                      <div className="space-y-1 pt-2">
+                        <label className="text-[10px] font-bold text-slate-600">
+                          Senha Anterior Firebase Auth (opcional, se já existia outra senha)
+                        </label>
+                        <input
+                          type="password"
+                          value={editPreviousPassword}
+                          onChange={(e) => setEditPreviousPassword(e.target.value)}
+                          placeholder="Só preencha se souber a senha antiga do Firebase Auth"
+                          className="w-full px-2 py-1.5 bg-amber-50/40 border border-amber-200 rounded-lg text-xs font-medium font-mono focus:outline-none focus:ring-1 focus:ring-amber-600"
+                        />
+                      </div>
+                    )}
                   </div>
 
                   <div className="space-y-1.5 col-span-2 pt-1 border-t border-slate-100">
