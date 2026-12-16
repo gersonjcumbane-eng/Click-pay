@@ -207,19 +207,65 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     console.log('[Firebase Integration] Configurações Firebase padrão carregadas:', firebaseConfig.projectId);
   }
 
-  // Sincronizar contas do ERP com Firebase Authentication via REST API (cria ou actualiza senha quando há idToken/previousPassword)
+  interface FirebaseUserSyncResult {
+    ok: boolean;
+    status: 'created' | 'updated' | 'email_exists_unchanged' | 'disabled' | 'error';
+    message?: string;
+  }
+
+  async function exchangeGoogleAccessTokenForFirebaseIdToken(googleAccessToken: string): Promise<string | undefined> {
+    if (!googleAccessToken || !firebaseConfig?.apiKey) return undefined;
+    try {
+      const requestUri = `https://${firebaseConfig.authDomain || 'future-charter-96ppv.firebaseapp.com'}`;
+      const idpRes = await fetchWithTimeout(
+        `https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=${firebaseConfig.apiKey}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            requestUri,
+            postBody: new URLSearchParams({
+              access_token: googleAccessToken,
+              providerId: 'google.com'
+            }).toString(),
+            returnSecureToken: true,
+            returnIdpCredential: true
+          })
+        }
+      );
+      if (idpRes && idpRes.ok) {
+        const idpData: any = await idpRes.json().catch(() => ({}));
+        if (typeof idpData?.idToken === 'string' && idpData.idToken.length >= 20) {
+          return idpData.idToken;
+        }
+      }
+    } catch {
+      // Fallback: apenas token OAuth2 Google disponível
+    }
+    return undefined;
+  }
+
+  // Sincronizar contas do ERP com Firebase Authentication via REST API (retorna estado real da operação)
   async function syncUserToFirebase(
     email: string,
     password: string,
     opts?: { idToken?: string; previousPassword?: string }
-  ) {
+  ): Promise<FirebaseUserSyncResult> {
     if (isEmailPasswordProviderDisabled || !firebaseConfig || !firebaseConfig.apiKey || !password) {
-      return;
+      return {
+        ok: false,
+        status: isEmailPasswordProviderDisabled ? 'disabled' : 'error',
+        message: isEmailPasswordProviderDisabled
+          ? 'Provedor E-mail/Senha desactivado no Firebase.'
+          : 'Configuração ou palavra-passe ausente.'
+      };
     }
     const emailNorm = String(email || '').toLowerCase().trim();
-    if (!emailNorm) return;
+    if (!emailNorm) {
+      return { ok: false, status: 'error', message: 'E-mail inválido.' };
+    }
 
-    const updateWithIdToken = async (tokenToUse: string) => {
+    const updateWithIdToken = async (tokenToUse: string): Promise<boolean> => {
       try {
         const updRes = await fetch(
           `https://identitytoolkit.googleapis.com/v1/accounts:update?key=${firebaseConfig.apiKey}`,
@@ -235,10 +281,12 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         );
         if (updRes.ok) {
           console.log(`[Firebase Sync] Palavra-passe actualizada no Firebase Auth: ${emailNorm}`);
+          return true;
         }
       } catch {
         // Ignorar falha silenciosa de rede
       }
+      return false;
     };
 
     try {
@@ -251,14 +299,17 @@ export async function createApp(options?: { skipStatic?: boolean }) {
           returnSecureToken: false
         })
       });
-      const data: any = await res.json();
+      const data: any = await res.json().catch(() => ({}));
       if (res.ok) {
         console.log(`[Firebase Sync] Conta criada com sucesso no Firebase Auth: ${emailNorm}`);
         isEmailPasswordProviderDisabled = false;
-      } else if (data.error && data.error.message === 'EMAIL_EXISTS') {
+        return { ok: true, status: 'created', message: 'Conta criada no Firebase Auth.' };
+      }
+      if (data?.error?.message === 'EMAIL_EXISTS') {
         isEmailPasswordProviderDisabled = false;
         if (opts?.idToken) {
-          await updateWithIdToken(opts.idToken);
+          const updated = await updateWithIdToken(opts.idToken);
+          if (updated) return { ok: true, status: 'updated', message: 'Palavra-passe actualizada no Firebase Auth.' };
         } else if (opts?.previousPassword && opts.previousPassword !== password) {
           const signInRes = await fetch(
             `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${firebaseConfig.apiKey}`,
@@ -275,23 +326,49 @@ export async function createApp(options?: { skipStatic?: boolean }) {
           if (signInRes && signInRes.ok) {
             const signInData: any = await signInRes.json().catch(() => ({}));
             if (signInData?.idToken) {
-              await updateWithIdToken(signInData.idToken);
+              const updated = await updateWithIdToken(signInData.idToken);
+              if (updated) return { ok: true, status: 'updated', message: 'Palavra-passe actualizada no Firebase Auth.' };
             }
           }
         }
-      } else if (
-        data.error &&
+        // Verificar se a senha enviada já corresponde à conta existente no Firebase Auth
+        const verifySameRes = await fetch(
+          `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${firebaseConfig.apiKey}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              email: emailNorm,
+              password,
+              returnSecureToken: false
+            })
+          }
+        ).catch(() => null);
+        if (verifySameRes && verifySameRes.ok) {
+          return { ok: true, status: 'updated', message: 'Palavra-passe já sincronizada no Firebase Auth.' };
+        }
+        return {
+          ok: false,
+          status: 'email_exists_unchanged',
+          message: `A conta ${emailNorm} já existia no Firebase Auth com outra palavra-passe. Envie o link de redefinição ou peça ao cliente para actualizar com Google no Login.`
+        };
+      }
+      if (
+        data?.error &&
         (data.error.message === 'OPERATION_NOT_ALLOWED' ||
           data.error.message === 'PASSWORD_LOGIN_DISABLED' ||
           data.error.message === 'EMAIL_SIGNUP_DISABLED')
       ) {
         console.warn(`[Firebase Sync Warning] Email/Password provider is disabled in Firebase console: ${emailNorm}`);
         isEmailPasswordProviderDisabled = true;
-      } else {
-        console.error(`[Firebase Sync Error] ${emailNorm}:`, data.error ? data.error.message : data);
+        return { ok: false, status: 'disabled', message: 'Provedor E-mail/Senha desactivado no Firebase Console.' };
       }
-    } catch (err) {
+      const errMsg = data?.error?.message ? String(data.error.message) : 'Erro desconhecido no Firebase Auth.';
+      console.error(`[Firebase Sync Error] ${emailNorm}:`, errMsg);
+      return { ok: false, status: 'error', message: errMsg };
+    } catch (err: any) {
       console.error(`[Firebase Sync Network Error] Falha de comunicação para ${emailNorm}:`, err);
+      return { ok: false, status: 'error', message: err?.message || 'Erro de rede ao contactar Firebase Auth.' };
     }
   }
 
@@ -692,13 +769,21 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     'educacao@payrolltech.co.mz': (process.env.PROFISSIONAL_PACKAGE_PASSWORD || '').trim(),
     'servicos@payrolltech.co.mz': (process.env.EMPRESARIAL_PACKAGE_PASSWORD || '').trim()
   };
+  const LANDING_PAGE_COPY_EMAILS = [
+    "gersonjcumbane@gmail.com",
+    "click@payrolltech.co.mz"
+  ];
+  const NON_WORKING_FOUNDER_ALIASES = new Set([
+    "admin@clickpay.co.mz",
+    "admin@payrolltech.co.mz"
+  ]);
   const CREDENCIAIS_FOUNDERS = {
     email: "gersonjcumbane@gmail.com",
     emails: [
       "gersonjcumbane@gmail.com",
+      "click@payrolltech.co.mz",
       "admin@clickpay.co.mz",
-      "admin@payrolltech.co.mz",
-      "click@payrolltech.co.mz"
+      "admin@payrolltech.co.mz"
     ]
   };
 
@@ -983,7 +1068,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       details,
       userEmail: meta?.userEmail || 'sistema@clickpay.co.mz',
       status: (meta?.status || 'sucesso') as 'sucesso' | 'pendente' | 'bloqueado' | 'aviso',
-      notifiedTo: `${CREDENCIAIS_FOUNDERS.emails.join(', ')} (+258 86 139 0061 / +258 84 201 4173)`,
+      notifiedTo: `${getFounderSystemEmails().join(', ')} (+258 86 139 0061 / +258 84 201 4173)`,
       meta: meta || {}
     };
     accessAuditLogs.unshift(logEntry);
@@ -1984,7 +2069,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       purgedPostcodeAndUnauthorizedV1: true,
       pricingUpdated5000V1: true,
       founderActiveCompanyId,
-      founderEmails: CREDENCIAIS_FOUNDERS.emails,
+      founderEmails: getFounderSystemEmails(),
       deletedSeedEmployeeIds: Array.from(deletedSeedEmployeeIds),
       clients: baseDadosClientes,
       registeredUsers: clientesRegistadosPelosFounders,
@@ -2130,8 +2215,46 @@ export async function createApp(options?: { skipStatic?: boolean }) {
           if (!normalizedClients.some((c: any) => c.id === 'cli_founders') && defaultFoundersClient) {
             normalizedClients.unshift(defaultFoundersClient);
           }
+          // Deduplicar registos vazios com o mesmo e-mail (ex: duplo clique na criação) preservando sempre empresas com dados ou referência canónica
+          const regCompanyByEmail = new Map<string, string>();
+          if (Array.isArray(parsed.registeredUsers)) {
+            parsed.registeredUsers.forEach((ru: any) => {
+              const em = String(ru?.email || '').toLowerCase().trim();
+              if (em && ru?.empresa_id) regCompanyByEmail.set(em, String(ru.empresa_id));
+            });
+          }
+          const byEmail = new Map<string, any[]>();
+          normalizedClients.forEach((c: any) => {
+            const em = String(c.email || '').toLowerCase().trim();
+            if (!em || c.id === 'cli_founders') return;
+            const list = byEmail.get(em) || [];
+            list.push(c);
+            byEmail.set(em, list);
+          });
+          const idsToDrop = new Set<string>();
+          byEmail.forEach((group, em) => {
+            if (group.length <= 1) return;
+            const canonicalId = regCompanyByEmail.get(em);
+            const hasData = (c: any) =>
+              (Array.isArray(c.employees) && c.employees.length > 0) ||
+              (Array.isArray(c.contratos) && c.contratos.length > 0) ||
+              (Array.isArray(c.paymentLogs) && c.paymentLogs.length > 0) ||
+              (Array.isArray(c.vales) && c.vales.length > 0);
+            const keeper =
+              group.find((c) => c.id === canonicalId) ||
+              group.find(hasData) ||
+              group[group.length - 1];
+            group.forEach((c) => {
+              if (c.id !== keeper.id && !hasData(c)) {
+                idsToDrop.add(c.id);
+              }
+            });
+          });
+          const dedupedClients = idsToDrop.size > 0
+            ? normalizedClients.filter((c: any) => !idsToDrop.has(c.id))
+            : normalizedClients;
           baseDadosClientes.length = 0;
-          baseDadosClientes.push(...normalizedClients);
+          baseDadosClientes.push(...dedupedClients);
         }
       }
       if (!baseDadosClientes.some(c => c.id === founderActiveCompanyId)) {
@@ -2637,6 +2760,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
             modo_sistema: PAYMENTS_MODULE_LOCKED ? 'apenas_facturacao' : 'completo',
             mensagem: "Acesso de Fundador Autorizado com Sucesso!",
             token: signSessionToken({ email: emailNorm, role: "SUPER_ADMIN_PAYROLL", empresa_id: "cli_founders" }),
+            ...(capturedFirebaseIdToken ? { firebaseIdToken: capturedFirebaseIdToken } : {}),
             usuario: {
               nome: "Gerson Cumbane (Fundador ClickPay)",
               email: emailNorm,
@@ -2715,6 +2839,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
             modo_sistema: PAYMENTS_MODULE_LOCKED ? 'apenas_facturacao' : 'completo',
             mensagem: `Sessão iniciada como ${systemUser.roleLabel || resolvedSysRole}`,
             token: signSessionToken({ email: systemUser.email, role: resolvedSysRole, empresa_id: targetCompanyId }),
+            ...(capturedFirebaseIdToken ? { firebaseIdToken: capturedFirebaseIdToken } : {}),
             usuario: {
               nome: systemUser.name,
               email: systemUser.email,
@@ -2761,6 +2886,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
               role: clienteEncontrado.funcao || "CLIENTE_EMPRESA",
               empresa_id: clienteEncontrado.empresa_id
             }),
+            ...(capturedFirebaseIdToken ? { firebaseIdToken: capturedFirebaseIdToken } : {}),
             usuario: {
               email: clienteEncontrado.email,
               funcao: clienteEncontrado.funcao || "CLIENTE_EMPRESA",
@@ -2781,24 +2907,34 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         }
       }
 
-      // 4. Procurar clientes registados em baseDadosClientes (sem senhas padrão estáticas)
-      const clienteErp = baseDadosClientes.find(c =>
-        String(c?.email || '').toLowerCase().trim() === emailNorm
+      // 4. Procurar clientes registados em baseDadosClientes (verifica todos os registos para o mesmo e-mail e prioriza o canónico)
+      const matchingClientesErp = baseDadosClientes.filter(
+        c => String(c?.email || '').toLowerCase().trim() === emailNorm
       );
+      let clienteErp: (typeof baseDadosClientes)[number] | undefined;
+      let clienteErpAuthorized = false;
+      const canonicalRegId = clienteEncontrado?.empresa_id;
+      const orderedClientesErp = [
+        ...matchingClientesErp.filter(c => canonicalRegId && c.id === canonicalRegId),
+        ...matchingClientesErp.filter(c => !canonicalRegId || c.id !== canonicalRegId)
+      ];
+      for (const cand of orderedClientesErp) {
+        if (!clienteErp) clienteErp = cand;
+        const storedCandPass = typeof cand.password === 'string' ? cand.password : '';
+        const matchesCandPass = await safeVerifyPassword(passwordRaw, storedCandPass);
+        if (matchesRotatedHash || isFirebaseAuthed || matchesCandPass) {
+          clienteErp = cand;
+          clienteErpAuthorized = true;
+          break;
+        }
+      }
 
       if (clienteErp) {
         if (isAccountPendingPayment(emailNorm)) {
           return res.status(403).json(buildPendingPaymentResponsePayload(emailNorm, clienteErp.subscription_plan));
         }
-        const storedClientPass = typeof clienteErp.password === 'string' ? clienteErp.password : '';
-        const matchesStoredClient = await safeVerifyPassword(passwordRaw, storedClientPass);
 
-        const isCorrectPassword =
-          matchesRotatedHash ||
-          isFirebaseAuthed ||
-          matchesStoredClient;
-
-        if (isCorrectPassword) {
+        if (clienteErpAuthorized) {
           if (!isFirebaseAuthed && !isEmailPasswordProviderDisabled && firebaseConfig && firebaseConfig.apiKey) {
             syncUserToFirebase(emailNorm, passwordClean).catch(() => {});
           }
@@ -2811,6 +2947,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
             modo_sistema: PAYMENTS_MODULE_LOCKED ? 'apenas_facturacao' : 'completo',
             mensagem: `Sessão iniciada como Administrador de ${clienteErp.nome}`,
             token: signSessionToken({ email: clienteErp.email, role: resolvedRole, empresa_id: clienteErp.id }),
+            ...(capturedFirebaseIdToken ? { firebaseIdToken: capturedFirebaseIdToken } : {}),
             usuario: {
               email: clienteErp.email,
               funcao: resolvedRole,
@@ -2928,6 +3065,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
                   modo_sistema: PAYMENTS_MODULE_LOCKED ? 'apenas_facturacao' : 'completo',
                   mensagem: `Sessão restaurada com sucesso para ${companyName}`,
                   token: signSessionToken({ email: emailNorm, role: restoredRole, empresa_id: restored.id }),
+                  ...(effectiveFsToken.length >= 20 ? { firebaseIdToken: effectiveFsToken } : {}),
                   usuario: {
                     email: emailNorm,
                     funcao: restoredRole,
@@ -3272,12 +3410,16 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         }
       }
 
+      const resolvedFbIdToken = hasIdToken
+        ? idToken
+        : await exchangeGoogleAccessTokenForFirebaseIdToken(googleAccessToken);
+
       return {
         ok: true,
         email: String(userInfo.email).toLowerCase().trim(),
         emailVerified: Boolean(userInfo.email_verified),
         displayName: String(userInfo.name || ''),
-        firebaseIdToken: hasIdToken ? idToken : undefined
+        firebaseIdToken: resolvedFbIdToken
       };
     }
 
@@ -3334,6 +3476,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
           modo_sistema: PAYMENTS_MODULE_LOCKED ? 'apenas_facturacao' : 'completo',
           mensagem: "Acesso de Fundador autenticado via Conta Google Verificada!",
           token: signSessionToken({ email: emailNorm, role: "SUPER_ADMIN_PAYROLL", empresa_id: "cli_founders" }),
+          ...(firebaseIdToken ? { firebaseIdToken } : {}),
           usuario: {
             nome: displayName || "Gerson Cumbane (Fundador ClickPay)",
             email: emailNorm,
@@ -3388,6 +3531,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
           modo_sistema: PAYMENTS_MODULE_LOCKED ? 'apenas_facturacao' : 'completo',
           mensagem: `Sessão iniciada via Google como ${sysUser.roleLabel || resolvedGoogleSysRole}`,
           token: signSessionToken({ email: emailNorm, role: resolvedGoogleSysRole, empresa_id: targetCompanyId }),
+          ...(firebaseIdToken ? { firebaseIdToken } : {}),
           usuario: {
             nome: sysUser.name,
             email: emailNorm,
@@ -3533,6 +3677,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         modo_sistema: PAYMENTS_MODULE_LOCKED ? 'apenas_facturacao' : 'completo',
         mensagem: `Sessão iniciada via Conta Google para ${clienteErp.nome}`,
         token: signSessionToken({ email: emailNorm, role: 'CLIENTE_EMPRESA', empresa_id: clienteErp.id }),
+        ...(firebaseIdToken ? { firebaseIdToken } : {}),
         usuario: {
           email: emailNorm,
           funcao: 'CLIENTE_EMPRESA',
@@ -3574,7 +3719,68 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       const isFounderTarget = isFounderEmail(emailNorm);
       const existingSysUser = systemUsersList.find((u) => String(u.email || '').toLowerCase().trim() === emailNorm);
       const existingRegUser = clientesRegistadosPelosFounders.find((u) => String(u.email || '').toLowerCase().trim() === emailNorm);
-      const matchedCompany = baseDadosClientes.find((c) => String(c.email || '').toLowerCase().trim() === emailNorm);
+      let matchedCompany = baseDadosClientes.find((c) => String(c.email || '').toLowerCase().trim() === emailNorm);
+
+      // Se a instância estiver limpa (ex: URL pública), restaurar conta autorizada directamente do Cloud Firestore autenticado
+      if (!isFounderTarget && !matchedCompany && !existingSysUser && !existingRegUser && firebaseConfig?.projectId && verified.firebaseIdToken) {
+        const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
+        const queryUrl = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${dbId}/documents:runQuery?key=${firebaseConfig.apiKey}`;
+        for (const colName of ['saas_clients', 'erp_clients']) {
+          if (matchedCompany) break;
+          const fsRes = await fetch(queryUrl, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${verified.firebaseIdToken}`
+            },
+            body: JSON.stringify({
+              structuredQuery: {
+                from: [{ collectionId: colName }],
+                where: {
+                  fieldFilter: {
+                    field: { fieldPath: 'email' },
+                    op: 'EQUAL',
+                    value: { stringValue: emailNorm }
+                  }
+                },
+                limit: 1
+              }
+            })
+          }).catch(() => null);
+          if (fsRes && fsRes.ok) {
+            const fsRows: any = await fsRes.json().catch(() => []);
+            const matchedDoc = Array.isArray(fsRows) ? fsRows.find((r: any) => r?.document?.fields) : null;
+            if (matchedDoc) {
+              const f = matchedDoc.document.fields;
+              const docId = f.id?.stringValue || matchedDoc.document.name?.split('/').pop() || `cli_fs_${Date.now()}`;
+              const rawPlan = f.plan?.stringValue || f.subscription_plan?.stringValue || 'Bronze';
+              const rawStatusLower = String(f.status?.stringValue || f.subscription_status?.stringValue || 'pendente').toLowerCase();
+              const resolvedFsStatus = rawStatusLower === 'ativo' ? 'ativo' : rawStatusLower === 'suspenso' ? 'suspenso' : 'pendente';
+              matchedCompany = adicionarClienteEmpresa({
+                id: docId,
+                nome: f.companyName?.stringValue || f.tradeName?.stringValue || f.nome?.stringValue || 'Empresa ClickPay',
+                nuit: f.nuit?.stringValue || '400000000',
+                endereco: f.address?.stringValue || 'Maputo, Moçambique',
+                provincia: 'Maputo Cidade',
+                distrito: 'KaMpfumo',
+                regime_iva: 'Geral (16%)',
+                nuel: '100000000',
+                email: emailNorm,
+                telefone: f.phone?.stringValue || f.telefone?.stringValue || '+258 84 000 0000',
+                logo: f.logo?.stringValue || '',
+                password: '',
+                subscription_status: resolvedFsStatus as any,
+                subscription_plan: normalizeSubscriptionPlan(rawPlan),
+                next_billing_date: getDefaultNextBillingDate(),
+                fee_base: Number(f.monthlyFee?.integerValue || f.monthlyFee?.doubleValue || f.fee_base?.integerValue || f.fee_base?.doubleValue || getPlanFeeMzn(rawPlan)),
+                fee_por_slip: getPlanExtraSlipFeeMzn(rawPlan)
+              });
+              ensureTenantContainers(matchedCompany.id);
+            }
+          }
+        }
+      }
+
       const isAutoProvisionedClient =
         Boolean(matchedCompany) &&
         (matchedCompany!.id.startsWith('cli_google_') ||
@@ -3985,12 +4191,13 @@ export async function createApp(options?: { skipStatic?: boolean }) {
 
     saveRuntimeState();
 
+    let fbSync: FirebaseUserSyncResult = { ok: false, status: 'disabled', message: 'Provedor E-mail/Senha desactivado ou sem configuração.' };
     if (!isEmailPasswordProviderDisabled && firebaseConfig && firebaseConfig.apiKey) {
-      await syncUserToFirebase(emailNorm, generatedPassword).catch(() => {});
+      fbSync = await syncUserToFirebase(emailNorm, generatedPassword);
     }
 
     const syncedComp = baseDadosClientes.find((c) => c.id === assignedCompanyId);
-    await syncClientRecordsToFirestoreRest(req, [
+    const fsSync = await syncClientRecordsToFirestoreRest(req, [
       {
         id: assignedCompanyId,
         email: emailNorm,
@@ -4036,9 +4243,20 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     return res.json({
       sucesso: true,
       companyId: assignedCompanyId,
-      mensagem: deliveredEmail
+      cloudSync: {
+        firebaseAuthSynced: fbSync.ok,
+        firebaseAuthStatus: fbSync.status,
+        firebaseAuthMessage: fbSync.message,
+        firestoreSynced: fsSync.ok,
+        firestoreSyncedDocs: fsSync.syncedDocs,
+        firestoreReason: fsSync.reason,
+        firestoreError: fsSync.error
+      },
+      mensagem: !fsSync.ok
+        ? `Credenciais geradas localmente. Autorize a sessão Google do Fundador para sincronizar no Cloud Firestore.`
+        : deliveredEmail
         ? `Credenciais geradas, sincronizadas no Firebase e enviadas por e-mail para ${emailNorm} e equipa do Fundador!`
-        : `Credenciais geradas e sincronizadas no Firebase. Autorize o Gmail ou configure um gateway de e-mail para entrega automática.`,
+        : `Credenciais geradas e sincronizadas no Firebase. Autorize o Gmail para envio automático do e-mail.`,
       usuario: {
         ...publicUser,
         companyId: assignedCompanyId,
@@ -4215,12 +4433,10 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     });
 
     saveRuntimeState();
-    if (!isEmailPasswordProviderDisabled && firebaseConfig && firebaseConfig.apiKey) {
-      await syncUserToFirebase(emailNorm, newPassword);
-    }
+    const fbSync = await syncUserToFirebase(emailNorm, newPassword);
 
     const matchedComp = baseDadosClientes.find((c) => String(c.email || '').toLowerCase().trim() === emailNorm);
-    await syncClientRecordsToFirestoreRest(req, [
+    const fsSync = await syncClientRecordsToFirestoreRest(req, [
       {
         id: matchedComp?.id || (target.plan === 'Bronze' ? 'cli_bronze' : target.plan === 'Silver' ? 'cli_silver' : target.plan === 'Gold' ? 'cli_gold' : 'cli_founders'),
         email: emailNorm,
@@ -4269,12 +4485,21 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       plan: target.plan,
       companyName: target.companyName,
       rawPassword: newPassword,
+      cloudSync: {
+        firebaseAuthSynced: fbSync.ok,
+        firebaseAuthStatus: fbSync.status,
+        firebaseAuthMessage: fbSync.message,
+        firestoreSynced: fsSync.ok,
+        firestoreSyncedDocs: fsSync.syncedDocs,
+        firestoreReason: fsSync.reason,
+        firestoreError: fsSync.error
+      },
       founderEmails: founderDispatch.founderEmails,
       emailDelivery: founderDispatch.emailDelivery,
       mailtoFounderUrl: founderDispatch.mailtoFounderUrl,
       mensagem: founderDispatch.emailDelivery?.sucesso
-        ? `Nova palavra-passe gerada, sincronizada no Firebase e enviada para ${emailNorm} e equipa do Fundador!`
-        : `Nova palavra-passe gerada e sincronizada no Firebase. Ligue o Gmail para enviar automaticamente.`
+        ? `Nova palavra-passe gerada e enviada para ${emailNorm} e equipa do Fundador!`
+        : `Nova palavra-passe gerada. Ligue o Gmail para enviar automaticamente.`
     });
   });
 
@@ -4705,7 +4930,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     }
 
     try {
-      await syncUserToFirebase(emailNorm, cleanPass);
+      const fbSync = await syncUserToFirebase(emailNorm, cleanPass);
       const hashedPass = await persistRotatedCredential(emailNorm, cleanPass);
 
       if (role !== "SUPER_ADMIN_PAYROLL") {
@@ -4732,7 +4957,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
 
       saveRuntimeState();
       const matchedComp = baseDadosClientes.find(c => c.id === (companyId || 'cli_bronze') || String(c.email || '').toLowerCase().trim() === emailNorm);
-      await syncClientRecordsToFirestoreRest(req, [
+      const fsSync = await syncClientRecordsToFirestoreRest(req, [
         {
           id: matchedComp?.id || companyId || 'cli_bronze',
           email: emailNorm,
@@ -4762,10 +4987,21 @@ export async function createApp(options?: { skipStatic?: boolean }) {
 
       res.status(201).json({
         success: true,
+        cloudSync: {
+          firebaseAuthSynced: fbSync.ok,
+          firebaseAuthStatus: fbSync.status,
+          firebaseAuthMessage: fbSync.message,
+          firestoreSynced: fsSync.ok,
+          firestoreSyncedDocs: fsSync.syncedDocs,
+          firestoreReason: fsSync.reason,
+          firestoreError: fsSync.error
+        },
         founderEmails: founderDispatch.founderEmails,
         emailDelivery: founderDispatch.emailDelivery,
         mailtoFounderUrl: founderDispatch.mailtoFounderUrl,
-        mensagem: `Conta ${emailNorm} registada no Firebase e enviada aos e-mails do Fundador!`
+        mensagem: fsSync.ok
+          ? `Conta ${emailNorm} registada e sincronizada na nuvem Firebase!`
+          : `Conta ${emailNorm} registada localmente. Autorize a sua sessão Google para sincronizar no Firestore.`
       });
     } catch (err: any) {
       res.status(500).json({ error: 'Erro ao criar conta no Firebase.' });
@@ -4827,13 +5063,11 @@ export async function createApp(options?: { skipStatic?: boolean }) {
 
     saveRuntimeState();
 
-    if (!isEmailPasswordProviderDisabled && firebaseConfig && firebaseConfig.apiKey) {
-      await syncUserToFirebase(effectiveEmail, cleanNewPass);
-    }
+    const fbSync = await syncUserToFirebase(effectiveEmail, cleanNewPass);
 
     const matchedComp = baseDadosClientes.find(c => String(c.email || '').toLowerCase().trim() === effectiveEmail);
     const matchedSys = systemUsersList.find(u => String(u.email || '').toLowerCase().trim() === effectiveEmail);
-    await syncClientRecordsToFirestoreRest(req, [
+    const fsSync = await syncClientRecordsToFirestoreRest(req, [
       {
         id: matchedComp?.id || (isFounderTarget ? 'cli_founders' : undefined),
         email: effectiveEmail,
@@ -4874,12 +5108,23 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       sucesso: true,
       email: effectiveEmail,
       companyId: matchedComp?.id,
+      cloudSync: {
+        firebaseAuthSynced: fbSync.ok,
+        firebaseAuthStatus: fbSync.status,
+        firebaseAuthMessage: fbSync.message,
+        firestoreSynced: fsSync.ok,
+        firestoreSyncedDocs: fsSync.syncedDocs,
+        firestoreReason: fsSync.reason,
+        firestoreError: fsSync.error
+      },
       founderEmails: founderDispatch.founderEmails,
       emailDelivery: founderDispatch.emailDelivery,
       mailtoFounderUrl: founderDispatch.mailtoFounderUrl,
       mensagem: founderDispatch.emailDelivery?.sucesso
         ? `Credenciais para ${effectiveEmail} atualizadas, sincronizadas e enviadas por e-mail!`
-        : `Credenciais para ${effectiveEmail} atualizadas e sincronizadas no Firebase.`
+        : fsSync.ok
+        ? `Credenciais para ${effectiveEmail} atualizadas e sincronizadas na nuvem Firebase.`
+        : `Credenciais para ${effectiveEmail} actualizadas localmente (autorize sessão Google para gravar na nuvem).`
     });
   });
 
@@ -4911,11 +5156,11 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       });
 
       saveRuntimeState();
-      await syncUserToFirebase(emailNorm, cleanPass);
+      const fbSync = await syncUserToFirebase(emailNorm, cleanPass);
 
       const matchedComp = baseDadosClientes.find(c => String(c.email || '').toLowerCase().trim() === emailNorm);
       const matchedSys = systemUsersList.find(u => String(u.email || '').toLowerCase().trim() === emailNorm);
-      await syncClientRecordsToFirestoreRest(req, [
+      const fsSync = await syncClientRecordsToFirestoreRest(req, [
         {
           id: matchedComp?.id || (isFounderEmail(emailNorm) ? 'cli_founders' : undefined),
           email: emailNorm,
@@ -4948,10 +5193,21 @@ export async function createApp(options?: { skipStatic?: boolean }) {
 
       res.json({
         success: true,
+        cloudSync: {
+          firebaseAuthSynced: fbSync.ok,
+          firebaseAuthStatus: fbSync.status,
+          firebaseAuthMessage: fbSync.message,
+          firestoreSynced: fsSync.ok,
+          firestoreSyncedDocs: fsSync.syncedDocs,
+          firestoreReason: fsSync.reason,
+          firestoreError: fsSync.error
+        },
         founderEmails: founderDispatch.founderEmails,
         emailDelivery: founderDispatch.emailDelivery,
         mailtoFounderUrl: founderDispatch.mailtoFounderUrl,
-        mensagem: `Senha de ${emailNorm} atualizada no Firebase e enviada para os e-mails do Fundador!`
+        mensagem: fsSync.ok
+          ? `Senha de ${emailNorm} atualizada e sincronizada na nuvem Firebase!`
+          : `Senha de ${emailNorm} actualizada no servidor local.`
       });
     } catch (err: any) {
       res.status(500).json({ error: 'Erro ao atualizar senha.' });
@@ -4982,7 +5238,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
 
     const emailNorm = String(novoEmailCliente).toLowerCase().trim();
     const cleanPass = String(senhaProvisoria).trim();
-    await syncUserToFirebase(emailNorm, cleanPass);
+    const fbSync = await syncUserToFirebase(emailNorm, cleanPass);
     const hashed = await persistRotatedCredential(emailNorm, cleanPass);
 
     clientesRegistadosPelosFounders.push({
@@ -4994,11 +5250,12 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     saveRuntimeState();
 
     const matchedComp = baseDadosClientes.find(c => c.id === idNovaEmpresa);
-    await syncClientRecordsToFirestoreRest(req, [
+    const fsSync = await syncClientRecordsToFirestoreRest(req, [
       {
         id: idNovaEmpresa,
         email: emailNorm,
         companyName: matchedComp?.nome || idNovaEmpresa,
+        nuit: matchedComp?.nuit || '400000000',
         role: 'CLIENTE_EMPRESA',
         plan: matchedComp?.subscription_plan || 'Bronze',
         feeBase: matchedComp?.fee_base ?? getPlanFeeMzn(matchedComp?.subscription_plan || 'Bronze'),
@@ -5024,12 +5281,23 @@ export async function createApp(options?: { skipStatic?: boolean }) {
 
     res.json({
       sucesso: true,
+      cloudSync: {
+        firebaseAuthSynced: fbSync.ok,
+        firebaseAuthStatus: fbSync.status,
+        firebaseAuthMessage: fbSync.message,
+        firestoreSynced: fsSync.ok,
+        firestoreSyncedDocs: fsSync.syncedDocs,
+        firestoreReason: fsSync.reason,
+        firestoreError: fsSync.error
+      },
       founderEmails: founderDispatch.founderEmails,
       emailDelivery: founderDispatch.emailDelivery,
       mailtoFounderUrl: founderDispatch.mailtoFounderUrl,
-      mensagem: founderDispatch.emailDelivery?.sucesso
-        ? `Cliente ${emailNorm} registado no ERP e credenciais enviadas para ${emailNorm} e equipa do Fundador!`
-        : `Cliente ${emailNorm} registado no ERP. Ligue o Gmail para envio automático do e-mail.`
+      mensagem: !fsSync.ok
+        ? `Cliente ${emailNorm} registado localmente. Autorize a sessão Google do Fundador para sincronizar na nuvem Firebase.`
+        : founderDispatch.emailDelivery?.sucesso
+        ? `Cliente ${emailNorm} registado no ERP, sincronizado na nuvem e credenciais enviadas para ${emailNorm} e equipa do Fundador!`
+        : `Cliente ${emailNorm} registado no ERP e sincronizado na nuvem. Ligue o Gmail para envio automático do e-mail.`
     });
   });
 
@@ -5826,8 +6094,8 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       }
 
       saveRuntimeState();
-      await syncUserToFirebase(reqRecord.email, issuedPassword);
-      await syncClientRecordsToFirestoreRest(req, [
+      const fbSync = await syncUserToFirebase(reqRecord.email, issuedPassword);
+      const fsSync = await syncClientRecordsToFirestoreRest(req, [
         {
           id: company.id,
           email: reqRecord.email,
@@ -5916,6 +6184,15 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       return res.json({
         sucesso: true,
         request: { ...safeReq, hasProofFile: Boolean(_dropB64) },
+        cloudSync: {
+          firebaseAuthSynced: fbSync.ok,
+          firebaseAuthStatus: fbSync.status,
+          firebaseAuthMessage: fbSync.message,
+          firestoreSynced: fsSync.ok,
+          firestoreSyncedDocs: fsSync.syncedDocs,
+          firestoreReason: fsSync.reason,
+          firestoreError: fsSync.error
+        },
         credentials: {
           email: reqRecord.email,
           password: issuedPassword,
@@ -6087,6 +6364,17 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       }
 
       const emailNorm = String(email || '').toLowerCase().trim();
+      if (emailNorm && !isFounderEmail(emailNorm)) {
+        const duplicateClient = baseDadosClientes.find(
+          (c) => c.id !== 'cli_founders' && String(c.email || '').toLowerCase().trim() === emailNorm
+        );
+        if (duplicateClient) {
+          return res.status(409).json({
+            error: `Já existe uma empresa cliente registada com o e-mail "${emailNorm}" (${duplicateClient.nome}). Edite a empresa existente no portfólio para alterar plano ou palavra-passe.`
+          });
+        }
+      }
+
       const rawPasswordInput = String(password || '').trim();
       const effectiveRawPass = rawPasswordInput || generateSecurePassword(14);
       const hashedPassword = emailNorm
@@ -6116,6 +6404,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         next_billing_date: next_billing_date || getDefaultNextBillingDate()
       });
 
+      let fbSync: FirebaseUserSyncResult = { ok: false, status: 'error' };
       if (emailNorm && !isFounderEmail(emailNorm)) {
         const regIdx = clientesRegistadosPelosFounders.findIndex(
           (u) => String(u.email || '').toLowerCase().trim() === emailNorm
@@ -6155,9 +6444,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         if (sysIdx >= 0) systemUsersList[sysIdx] = { ...systemUsersList[sysIdx], ...sysEntry };
         else systemUsersList.unshift(sysEntry);
 
-        if (!isEmailPasswordProviderDisabled && firebaseConfig && firebaseConfig.apiKey) {
-          await syncUserToFirebase(emailNorm, effectiveRawPass).catch(() => {});
-        }
+        fbSync = await syncUserToFirebase(emailNorm, effectiveRawPass);
       }
 
       ensureTenantContainers(novoCliente.id);
@@ -6166,7 +6453,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         enviarEmailAlertaAssinatura(novoCliente);
       }
 
-      await syncClientRecordsToFirestoreRest(req, [
+      const fsSync = await syncClientRecordsToFirestoreRest(req, [
         {
           id: novoCliente.id,
           email: emailNorm || `${novoCliente.id}@clickpay.co.mz`,
@@ -6210,6 +6497,15 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         success: true,
         cliente: safeCliente,
         issuedPassword: emailNorm ? effectiveRawPass : undefined,
+        cloudSync: {
+          firebaseAuthSynced: fbSync.ok,
+          firebaseAuthStatus: fbSync.status,
+          firebaseAuthMessage: fbSync.message,
+          firestoreSynced: fsSync.ok,
+          firestoreSyncedDocs: fsSync.syncedDocs,
+          firestoreReason: fsSync.reason,
+          firestoreError: fsSync.error
+        },
         founderEmails: founderDispatch.founderEmails,
         emailDelivery: founderDispatch.emailDelivery,
         mailtoFounderUrl: founderDispatch.mailtoFounderUrl
@@ -6258,6 +6554,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       if (next_billing_date !== undefined) cliente.next_billing_date = next_billing_date;
       let issuedPassword: string | undefined;
       let hashedUpdatePwd: string | undefined;
+      let fbSync: FirebaseUserSyncResult | null = null;
       if (password !== undefined && String(password).trim() !== '') {
         const cleanPwd = String(password).trim();
         issuedPassword = cleanPwd;
@@ -6278,7 +6575,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
               u.password = hashed;
             }
           });
-          await syncUserToFirebase(emailNorm, cleanPwd);
+          fbSync = await syncUserToFirebase(emailNorm, cleanPwd);
         }
       }
 
@@ -6288,10 +6585,13 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         enviarEmailAlertaAssinatura(cliente);
       }
 
-      await syncClientRecordsToFirestoreRest(req, [
+      const emailNormResolved = String(cliente.email || `${cliente.id}@clickpay.co.mz`).toLowerCase().trim();
+      const persistedHash = hashedUpdatePwd || rotatedPasswordHashes[emailNormResolved] || (typeof cliente.password === 'string' && cliente.password.startsWith('cpk_v1$') ? cliente.password : undefined);
+
+      const fsSync = await syncClientRecordsToFirestoreRest(req, [
         {
           id: cliente.id,
-          email: String(cliente.email || `${cliente.id}@clickpay.co.mz`).toLowerCase().trim(),
+          email: emailNormResolved,
           companyName: cliente.nome,
           name: cliente.nome,
           role: cliente.id === 'cli_founders' ? 'SUPER_ADMIN_PAYROLL' : 'CLIENTE_EMPRESA',
@@ -6302,7 +6602,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
           nextBillingDate: cliente.next_billing_date,
           logo: cliente.logo,
           status: cliente.subscription_status,
-          ...(hashedUpdatePwd ? { passwordHash: hashedUpdatePwd } : {})
+          ...(persistedHash ? { passwordHash: persistedHash } : {})
         }
       ]);
 
@@ -6330,9 +6630,18 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         mensagem: issuedPassword
           ? founderDispatch?.emailDelivery?.sucesso
             ? `Assinatura de ${cliente.nome} atualizada e credenciais enviadas por e-mail!`
-            : `Assinatura e palavra-passe de ${cliente.nome} atualizadas. Ligue o Gmail para envio automático do e-mail.`
+            : `Assinatura e palavra-passe de ${cliente.nome} atualizadas.`
           : `Assinatura de ${cliente.nome} atualizada com sucesso!`,
         cliente: safeCliente,
+        cloudSync: {
+          firebaseAuthSynced: fbSync ? fbSync.ok : true,
+          firebaseAuthStatus: fbSync?.status,
+          firebaseAuthMessage: fbSync?.message,
+          firestoreSynced: fsSync.ok,
+          firestoreSyncedDocs: fsSync.syncedDocs,
+          firestoreReason: fsSync.reason,
+          firestoreError: fsSync.error
+        },
         ...(issuedPassword ? { issuedPassword } : {}),
         ...(founderDispatch ? {
           founderEmails: founderDispatch.founderEmails,
@@ -6342,6 +6651,100 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       });
     } catch (err: any) {
       res.status(500).json({ error: 'Erro ao atualizar dados da assinatura do cliente.' });
+    }
+  });
+
+  // SINCRONIZAR PORTFÓLIO DE CLIENTES PARA CLOUD FIRESTORE (EXCLUSIVO FUNDADOR)
+  app.post('/api/clients/sync-cloud', requireFounder, async (req: Request, res: Response) => {
+    try {
+      const targetId = typeof req.body?.clientId === 'string' ? req.body.clientId.trim() : '';
+      const candidates = baseDadosClientes.filter((c) => {
+        if (!c || !c.id) return false;
+        if (targetId && c.id !== targetId) return false;
+        if (c.id.startsWith('cli_google_') || c.id.startsWith('cli_fb_') || c.id.startsWith('cli_pending_')) {
+          return false;
+        }
+        return Boolean(c.email && String(c.email).includes('@'));
+      });
+
+      const records = candidates.map((c) => {
+        const emailNorm = String(c.email || '').toLowerCase().trim();
+        const sys = systemUsersList.find((u) => String(u.email || '').toLowerCase().trim() === emailNorm);
+        const reg = clientesRegistadosPelosFounders.find((u) => String(u.email || '').toLowerCase().trim() === emailNorm);
+        const bestHash =
+          rotatedPasswordHashes[emailNorm] ||
+          (typeof sys?.passwordHash === 'string' && sys.passwordHash ? sys.passwordHash : '') ||
+          (typeof reg?.password === 'string' && reg.password.startsWith('cpk_v1$') ? reg.password : '') ||
+          (typeof c.password === 'string' && c.password.startsWith('cpk_v1$') ? c.password : '');
+
+        return {
+          id: c.id,
+          email: emailNorm,
+          companyName: c.nome,
+          name: sys?.name || c.nome,
+          role: c.id === 'cli_founders' ? 'SUPER_ADMIN_PAYROLL' : 'CLIENTE_EMPRESA',
+          plan: c.subscription_plan || 'Bronze',
+          phone: c.telefone,
+          nuit: c.nuit,
+          feeBase: c.fee_base ?? getPlanFeeMzn(c.subscription_plan || 'Bronze'),
+          nextBillingDate: c.next_billing_date,
+          logo: c.logo,
+          status: c.subscription_status || 'ativo',
+          ...(bestHash ? { passwordHash: bestHash } : {})
+        };
+      });
+
+      if (records.length === 0) {
+        return res.status(404).json({ sucesso: false, erro: 'Nenhuma empresa cliente com e-mail válido encontrada para sincronizar.' });
+      }
+
+      const fsRes = await syncClientRecordsToFirestoreRest(req, records);
+      return res.json({
+        sucesso: fsRes.ok,
+        clientCount: records.length,
+        syncedDocs: fsRes.syncedDocs,
+        firestoreReason: fsRes.reason,
+        error: fsRes.error,
+        clients: records.map((r) => ({ id: r.id, email: r.email, companyName: r.companyName })),
+        mensagem: fsRes.ok
+          ? `${records.length} empresa(s) sincronizada(s) no Cloud Firestore (${fsRes.syncedDocs} documentos actualizados).`
+          : fsRes.error || 'É necessário entrar com Conta Google Verificada do Fundador para sincronizar no Cloud Firestore.'
+      });
+    } catch (err: any) {
+      return res.status(500).json({ sucesso: false, erro: err?.message || 'Erro ao sincronizar empresas na nuvem.' });
+    }
+  });
+
+  // ENVIAR LINK OFICIAL DE REDEFINIÇÃO FIREBASE AUTH PARA UTILIZADOR (QUANDO EMAIL_EXISTS TEM SENHA ANTIGA)
+  app.post('/api/firebase-auth/send-password-reset', requireFounder, async (req: Request, res: Response) => {
+    try {
+      const emailNorm = String(req.body?.email || '').toLowerCase().trim();
+      if (!emailNorm || !emailNorm.includes('@')) {
+        return res.status(400).json({ sucesso: false, erro: 'Informe um e-mail válido.' });
+      }
+      if (!firebaseConfig?.apiKey) {
+        return res.status(503).json({ sucesso: false, erro: 'Configuração Firebase indisponível.' });
+      }
+      const resetRes = await fetchWithTimeout(
+        `https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key=${firebaseConfig.apiKey}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ requestType: 'PASSWORD_RESET', email: emailNorm })
+        }
+      );
+      const resetData: any = resetRes ? await resetRes.json().catch(() => ({})) : {};
+      if (!resetRes || !resetRes.ok) {
+        const msg = resetData?.error?.message || 'Falha ao solicitar e-mail de redefinição Firebase.';
+        return res.status(400).json({ sucesso: false, erro: msg });
+      }
+      return res.json({
+        sucesso: true,
+        email: emailNorm,
+        mensagem: `Link oficial de redefinição de palavra-passe Firebase enviado para ${emailNorm}!`
+      });
+    } catch (err: any) {
+      return res.status(500).json({ sucesso: false, erro: err?.message || 'Erro ao enviar redefinição Firebase.' });
     }
   });
 
@@ -10705,7 +11108,7 @@ Host: https://clickpay.co.mz
       new Set(
         (cc || [])
           .map((e) => String(e || '').trim().toLowerCase())
-          .filter((e) => e && !toList.includes(e))
+          .filter((e) => e && !toList.includes(e) && !NON_WORKING_FOUNDER_ALIASES.has(e))
       )
     );
 
@@ -10866,19 +11269,18 @@ Host: https://clickpay.co.mz
 
   function getFounderSystemEmails(): string[] {
     const candidates = [
-      ...CREDENCIAIS_FOUNDERS.emails,
-      otpSecurityConfig?.founderEmail,
-      alertConfig?.email_destino,
+      ...LANDING_PAGE_COPY_EMAILS,
       process.env.SUPPORT_EMAIL_PRIMARY,
       process.env.SUPPORT_EMAIL_CC
     ];
-    return Array.from(
+    const valid = Array.from(
       new Set(
         candidates
           .map((e) => String(e || '').toLowerCase().trim())
-          .filter((e) => e && e.includes('@'))
+          .filter((e) => e && e.includes('@') && !NON_WORKING_FOUNDER_ALIASES.has(e))
       )
     );
+    return valid.length > 0 ? valid.slice(0, 2) : [...LANDING_PAGE_COPY_EMAILS];
   }
 
   async function dispatchCredentialEmailToFounders(params: {
@@ -11094,16 +11496,39 @@ Host: https://clickpay.co.mz
       status?: string;
       passwordHash?: string;
     }>
-  ): Promise<void> {
-    if (!firebaseConfig?.projectId || !firebaseConfig?.apiKey || !records.length) return;
+  ): Promise<{
+    ok: boolean;
+    syncedDocs: number;
+    reason?: 'NO_TOKEN' | 'PERMISSION_DENIED' | 'FIRESTORE_ERROR';
+    error?: string;
+  }> {
+    if (!firebaseConfig?.projectId || !firebaseConfig?.apiKey || !records.length) {
+      return { ok: false, syncedDocs: 0, reason: 'FIRESTORE_ERROR', error: 'Configuração Firestore ausente.' };
+    }
     const headerTok = typeof req.headers['x-firebase-id-token'] === 'string' ? req.headers['x-firebase-id-token'].trim() : '';
     const bodyTok = typeof req.body?.firebaseIdToken === 'string' ? req.body.firebaseIdToken.trim() : '';
-    const idToken = headerTok || bodyTok;
-    if (idToken.length < 20) return;
+    let idToken = headerTok || bodyTok;
+    if (idToken.length < 20) {
+      const gmailTok = typeof req.headers['x-gmail-access-token'] === 'string' ? req.headers['x-gmail-access-token'].trim() : '';
+      if (gmailTok.length >= 20) {
+        idToken = (await exchangeGoogleAccessTokenForFirebaseIdToken(gmailTok)) || '';
+      }
+    }
+    if (idToken.length < 20) {
+      return {
+        ok: false,
+        syncedDocs: 0,
+        reason: 'NO_TOKEN',
+        error: 'Inicie sessão com Conta Google Verificada (Fundador) para sincronizar os dados com o Cloud Firestore.'
+      };
+    }
 
     const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
     const baseDocUrl = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${dbId}/documents`;
     const nowIso = new Date().toISOString();
+    let syncedDocs = 0;
+    let lastReason: 'PERMISSION_DENIED' | 'FIRESTORE_ERROR' | undefined;
+    let lastError: string | undefined;
 
     const patchDoc = async (colName: string, docId: string, fields: Record<string, any>) => {
       try {
@@ -11114,16 +11539,31 @@ Host: https://clickpay.co.mz
         keys.forEach((k) => {
           firestoreFields[k] = toFirestoreFieldValue(fields[k]);
         });
-        await fetch(`${baseDocUrl}/${colName}/${encodeURIComponent(docId)}?${maskQuery}&key=${firebaseConfig.apiKey}`, {
+        const patchRes = await fetch(`${baseDocUrl}/${colName}/${encodeURIComponent(docId)}?${maskQuery}&key=${firebaseConfig.apiKey}`, {
           method: 'PATCH',
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${idToken}`
           },
           body: JSON.stringify({ fields: firestoreFields })
-        }).catch(() => {});
-      } catch {
-        // Ignorar falha silenciosa; o SDK cliente também efetua sincronização
+        });
+        if (patchRes.ok) {
+          syncedDocs += 1;
+        } else {
+          const errPayload: any = await patchRes.json().catch(() => ({}));
+          const msg = errPayload?.error?.message || `HTTP ${patchRes.status}`;
+          if (patchRes.status === 401 || patchRes.status === 403 || String(msg).toUpperCase().includes('PERMISSION')) {
+            lastReason = 'PERMISSION_DENIED';
+            lastError = 'A sua sessão Google não está verificada como Fundador no Firebase Auth para gravar no Firestore.';
+          } else {
+            lastReason = lastReason || 'FIRESTORE_ERROR';
+            lastError = lastError || String(msg);
+          }
+          console.warn(`[Firestore REST Sync Warning] ${colName}/${docId}: ${msg}`);
+        }
+      } catch (err: any) {
+        lastReason = lastReason || 'FIRESTORE_ERROR';
+        lastError = lastError || err?.message || 'Erro de rede ao contactar Cloud Firestore.';
       }
     };
 
@@ -11144,50 +11584,52 @@ Host: https://clickpay.co.mz
       const saasStatus = rawSt === 'pendente' ? 'Pendente' : rawSt === 'suspenso' || rawSt === 'inativo' ? 'Suspenso' : 'Ativo';
       const erpStatus = rawSt === 'pendente' ? 'pendente' : rawSt === 'suspenso' || rawSt === 'inativo' ? 'suspenso' : 'ativo';
       const normPlan = normalizeSubscriptionPlan(rec.plan || 'Bronze');
+      const safeName = String(rec.companyName || rec.name || 'Empresa ClickPay').substring(0, 256);
+      const safeNuit = String(rec.nuit || '400000000').substring(0, 32);
+      const safePhone = String(rec.phone || '+258 84 000 0000').substring(0, 64);
+      const safeFeeBase = Number(rec.feeBase ?? getPlanFeeMzn(normPlan));
 
       const saasFields: Record<string, any> = {
         id: docId,
         email: emailNorm,
+        companyName: safeName,
+        tradeName: safeName,
+        nuit: safeNuit,
+        phone: safePhone,
         status: saasStatus,
         plan: String(rec.plan || normPlan).substring(0, 64),
+        monthlyFee: safeFeeBase,
         updatedAt: nowIso
       };
-      if (rec.companyName) {
-        saasFields.companyName = String(rec.companyName).substring(0, 256);
-        saasFields.tradeName = String(rec.companyName).substring(0, 256);
-      }
       if (rec.name) saasFields.adminName = String(rec.name).substring(0, 256);
       if (rec.role) saasFields.role = String(rec.role).substring(0, 64);
-      if (rec.phone) saasFields.phone = String(rec.phone).substring(0, 64);
-      if (rec.nuit) saasFields.nuit = String(rec.nuit).substring(0, 32);
-      if (rec.feeBase !== undefined) saasFields.monthlyFee = Number(rec.feeBase);
       if (rec.nextBillingDate) saasFields.nextBillingDate = String(rec.nextBillingDate).substring(0, 32);
       if (typeof rec.logo === 'string') saasFields.logo = rec.logo.substring(0, 145000);
       if (rec.passwordHash) saasFields.adminPassword = String(rec.passwordHash).substring(0, 256);
 
       const erpFields: Record<string, any> = {
         id: docId,
+        nome: safeName,
+        nuit: safeNuit,
         email: emailNorm,
+        telefone: safePhone,
         subscription_status: erpStatus,
         subscription_plan: normPlan,
+        fee_base: safeFeeBase,
         updatedAt: nowIso
       };
-      if (rec.companyName) erpFields.nome = String(rec.companyName).substring(0, 256);
-      if (rec.nuit) erpFields.nuit = String(rec.nuit).substring(0, 32);
-      if (rec.phone) erpFields.telefone = String(rec.phone).substring(0, 64);
-      if (rec.feeBase !== undefined) erpFields.fee_base = Number(rec.feeBase);
       if (typeof rec.logo === 'string') erpFields.logo = rec.logo.substring(0, 145000);
       if (rec.passwordHash) erpFields.passwordHash = String(rec.passwordHash).substring(0, 256);
 
       const compFields: Record<string, any> = {
         id: docId,
+        nome: safeName,
+        nuit: safeNuit,
         email: emailNorm,
         status: erpStatus,
         plano: normPlan,
         updatedAt: nowIso
       };
-      if (rec.companyName || rec.name) compFields.nome = String(rec.companyName || rec.name).substring(0, 256);
-      if (rec.nuit) compFields.nuit = String(rec.nuit).substring(0, 32);
       if (typeof rec.logo === 'string') compFields.logo = rec.logo.substring(0, 145000);
 
       await Promise.all([
@@ -11196,6 +11638,13 @@ Host: https://clickpay.co.mz
         patchDoc('companies', docId, compFields)
       ]);
     }
+
+    return {
+      ok: syncedDocs > 0 && lastReason !== 'PERMISSION_DENIED',
+      syncedDocs,
+      ...(lastReason ? { reason: lastReason } : {}),
+      ...(lastError ? { error: lastError } : {})
+    };
   }
 
   async function enviarWhatsAppServicoExterno(
@@ -11429,7 +11878,7 @@ Host: https://clickpay.co.mz
         </p>
 
         <div style="background-color: #f8fafc; border-radius: 8px; padding: 12px; margin-top: 15px; font-size: 12px; color: #64748b; border: 1px solid #e2e8f0;">
-          ⚠️ <b>Nota de Segurança:</b> Se não reconhece esta subscrição ou detetar alguma discrepância nos dados corporativos, por favor contacte imediatamente a equipa de suporte através do email: <b>admin@payrolltech.co.mz</b>.
+          ⚠️ <b>Nota de Segurança:</b> Se não reconhece esta subscrição ou detetar alguma discrepância nos dados corporativos, por favor contacte imediatamente a equipa de suporte através do email: <b>click@payrolltech.co.mz</b>.
         </div>
 
         <div style="text-align: center; margin: 28px 0 10px 0;">

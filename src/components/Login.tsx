@@ -18,13 +18,14 @@ import {
   syncUpdatedCredentialsToFirestore,
   GoogleAuthResult
 } from '../lib/firebase';
+import { signInWithEmailAndPassword } from 'firebase/auth';
 import SupportTicketModal, {
   buildSupportMailtoUrl,
   buildSupportWhatsAppUrl,
   CLICKPAY_SUPPORT
 } from './SupportTicketModal';
 import SystemQrModal from './SystemQrModal';
-import { isFounderEmail, isFounderUser } from '../lib/authSession';
+import { isFounderEmail, isFounderUser, setMemoryFirebaseToken } from '../lib/authSession';
 
 interface LoginProps {
   selectedPlan?: 'Bronze' | 'Silver' | 'Gold' | null;
@@ -261,6 +262,12 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
 
         // 2. Login Direto se OTP não for exigido
         if (data.sucesso) {
+          if (typeof data.firebaseIdToken === 'string' && data.firebaseIdToken.length >= 20) {
+            setMemoryFirebaseToken(data.firebaseIdToken);
+          }
+          if (!auth.currentUser && cleanPassword) {
+            signInWithEmailAndPassword(auth, cleanEmail, cleanPassword).catch(() => {});
+          }
           persistUserSession(data.token, data.usuario, cleanEmail);
           onLoginSuccess();
           return;
@@ -343,7 +350,15 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
       if (response.ok) {
         const data = await response.json();
         if (data.sucesso) {
-          persistUserSession(data.token, data.usuario, email.toLowerCase().trim());
+          const cleanEmail = email.replace(/[\u200B-\u200D\uFEFF]/g, '').toLowerCase().trim();
+          const cleanPassword = password.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+          if (typeof data.firebaseIdToken === 'string' && data.firebaseIdToken.length >= 20) {
+            setMemoryFirebaseToken(data.firebaseIdToken);
+          }
+          if (!auth.currentUser && cleanEmail && cleanPassword) {
+            signInWithEmailAndPassword(auth, cleanEmail, cleanPassword).catch(() => {});
+          }
+          persistUserSession(data.token, data.usuario, cleanEmail);
           onLoginSuccess();
           return;
         } else {
@@ -527,6 +542,9 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
       }
       const data = await res.json();
       if (res.ok && data.sucesso) {
+        if (typeof data.firebaseIdToken === 'string' && data.firebaseIdToken.length >= 20) {
+          setMemoryFirebaseToken(data.firebaseIdToken);
+        }
         persistUserSession(data.token, data.usuario, gRes.email);
         onLoginSuccess();
         return;

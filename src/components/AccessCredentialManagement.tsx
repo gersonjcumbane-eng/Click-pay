@@ -33,17 +33,22 @@ import {
   Server,
   Layers,
   PhoneCall,
-  ExternalLink
+  ExternalLink,
+  Cloud,
+  X
 } from 'lucide-react';
 import { CompanyData } from '../types';
 import { useToast, useConfirm } from '../context/ToastContext';
 import { getAuthHeaders, isFounderUser, hasGmailAuthorization } from '../lib/authSession';
 import {
+  auth,
   updateLocalVaultPassword,
   syncUpdatedCredentialsToFirestore,
   purgeEntityFromFirestore,
   purgeUnauthorizedAndNamedEntitiesFromFirestore,
-  authorizeGmailSender
+  authorizeGmailSender,
+  signInWithGoogleAccount,
+  sendFirebasePasswordResetEmail
 } from '../lib/firebase';
 import { GATEWAY_TRANSFER_FEE_MZN, formatMzn, getPlanFeeMzn } from '../lib/pricing';
 
@@ -113,8 +118,6 @@ export default function AccessCredentialManagement({
   const [founderEmail] = useState<string>('gersonjcumbane@gmail.com');
   const [founderEmails, setFounderEmails] = useState<string[]>([
     'gersonjcumbane@gmail.com',
-    'admin@clickpay.co.mz',
-    'admin@payrolltech.co.mz',
     'click@payrolltech.co.mz'
   ]);
   const [founderPhones] = useState<string[]>(['+258 86 139 0061', '+258 84 201 4173']);
@@ -185,8 +188,23 @@ export default function AccessCredentialManagement({
     founderEmails?: string[];
     emailDelivery?: any;
     mailtoFounderUrl?: string;
+    cloudSync?: {
+      firebaseAuthSynced?: boolean;
+      firebaseAuthStatus?: string;
+      firebaseAuthMessage?: string;
+      firestoreSynced?: boolean;
+      firestoreError?: string;
+    };
   } | null>(null);
   const [sendingGmailKey, setSendingGmailKey] = useState<string | null>(null);
+  const [syncingCloud, setSyncingCloud] = useState<boolean>(false);
+  const [sendingResetEmail, setSendingResetEmail] = useState<string | null>(null);
+  const [cloudSyncWarning, setCloudSyncWarning] = useState<{
+    message: string;
+    email?: string;
+    firebaseAuthStatus?: string;
+    companyId?: string;
+  } | null>(null);
 
   // 7. Clipboard Feedback
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -418,6 +436,115 @@ export default function AccessCredentialManagement({
     }
   };
 
+  const evaluateCloudSyncFeedback = (
+    cloudSync: any,
+    fsOutcome: any,
+    targetEmail?: string,
+    companyId?: string
+  ) => {
+    const isCloudOk = Boolean(cloudSync?.firestoreSynced || fsOutcome?.ok);
+    const fbDrift = cloudSync?.firebaseAuthStatus === 'email_exists_unchanged';
+    if (fbDrift) {
+      setCloudSyncWarning({
+        message:
+          `A conta Firebase Auth de ${targetEmail || 'este utilizador'} já existia com uma senha anterior. ` +
+          `Envie o link oficial de redefinição Firebase ou peça ao utilizador para actualizar com Google no login.`,
+        email: targetEmail,
+        firebaseAuthStatus: cloudSync?.firebaseAuthStatus,
+        companyId
+      });
+    } else if (!isCloudOk) {
+      const detail =
+        cloudSync?.firestoreError ||
+        fsOutcome?.error ||
+        'A sessão Google verificada do Fundador é obrigatória para gravar no Cloud Firestore.';
+      setCloudSyncWarning({
+        message:
+          `Credencial guardada apenas localmente — não sincronizada no Cloud Firestore (${detail}). ` +
+          `Clique em "Autorizar Google & Sincronizar Agora" para garantir acesso imediato no sistema no ar.`,
+        email: targetEmail,
+        firebaseAuthStatus: cloudSync?.firebaseAuthStatus,
+        companyId
+      });
+    } else {
+      setCloudSyncWarning(null);
+    }
+    return { isCloudOk, fbDrift };
+  };
+
+  const handleSyncAllToCloud = async (specificClientId?: string) => {
+    if (syncingCloud) return false;
+    try {
+      setSyncingCloud(true);
+      const currentFbEmail = String(auth.currentUser?.email || '').toLowerCase().trim();
+      const hasVerifiedFounderGoogle = Boolean(
+        auth.currentUser && auth.currentUser.emailVerified && currentFbEmail === 'gersonjcumbane@gmail.com'
+      );
+      if (!hasVerifiedFounderGoogle) {
+        const gRes = await signInWithGoogleAccount();
+        if (!gRes.ok) {
+          showError(
+            gRes.error ||
+              'Entre com a conta Google verificada do Fundador (gersonjcumbane@gmail.com) para sincronizar o Cloud Firestore.'
+          );
+          return false;
+        }
+      }
+      const res = await fetch('/api/clients/sync-cloud', {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(specificClientId ? { clientId: specificClientId } : {})
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.sucesso) {
+        const msg = data?.erro || data?.error || data?.mensagem || 'Falha ao sincronizar com o Cloud Firestore.';
+        setCloudSyncWarning({ message: msg, companyId: specificClientId });
+        showError(msg);
+        return false;
+      }
+      setCloudSyncWarning(null);
+      showSuccess(data.mensagem || 'Credenciais e empresas sincronizadas com o Cloud Firestore!');
+      loadData();
+      return true;
+    } catch (err: any) {
+      showError(err?.message || 'Erro de rede ao sincronizar com a nuvem.');
+      return false;
+    } finally {
+      setSyncingCloud(false);
+    }
+  };
+
+  const handleSendFirebaseReset = async (targetEmail: string) => {
+    const emailNorm = String(targetEmail || '').toLowerCase().trim();
+    if (!emailNorm || !emailNorm.includes('@')) {
+      showError('Informe um e-mail válido para enviar a redefinição Firebase.');
+      return;
+    }
+    try {
+      setSendingResetEmail(emailNorm);
+      const res = await fetch('/api/firebase-auth/send-password-reset', {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ email: emailNorm })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.sucesso) {
+        showSuccess(data.mensagem || `Link oficial de redefinição Firebase enviado para ${emailNorm}!`);
+        return;
+      }
+      const clientFallback = await sendFirebasePasswordResetEmail(emailNorm);
+      if (clientFallback.ok) {
+        showSuccess(`Link oficial de redefinição Firebase enviado para ${emailNorm}!`);
+      } else {
+        throw new Error(data?.erro || clientFallback.error || 'Falha ao enviar o link de redefinição.');
+      }
+    } catch (err: any) {
+      showError(err?.message || 'Erro ao enviar redefinição de palavra-passe Firebase.');
+    } finally {
+      setSendingResetEmail(null);
+    }
+  };
+
   // Submeter formulário de geração automática de credenciais
   const handleGenerateCredentials = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -450,12 +577,15 @@ export default function AccessCredentialManagement({
       });
       const data = await res.json();
       if (data.sucesso) {
+        let fsOutcome: any = { ok: false, updatedDocs: 0 };
+        let emailKey = genEmail.trim().toLowerCase();
+        let resolvedClientId = data.companyId || data.usuario?.companyId;
         if (data.usuario?.email && data.usuario?.rawPassword) {
-          const emailKey = String(data.usuario.email).toLowerCase().trim();
-          const resolvedClientId = data.companyId || data.usuario?.companyId;
+          emailKey = String(data.usuario.email).toLowerCase().trim();
+          resolvedClientId = data.companyId || data.usuario?.companyId;
           setOneTimePasswords(prev => ({ ...prev, [emailKey]: data.usuario.rawPassword }));
           updateLocalVaultPassword(emailKey, data.usuario.rawPassword, data.usuario.companyName, resolvedClientId, 'ativo').catch(() => {});
-          syncUpdatedCredentialsToFirestore({
+          fsOutcome = await syncUpdatedCredentialsToFirestore({
             email: emailKey,
             newPassword: data.usuario.rawPassword,
             clientId: resolvedClientId,
@@ -466,19 +596,38 @@ export default function AccessCredentialManagement({
             plan: data.usuario.plan,
             feeBase: getPlanFeeMzn(data.usuario.plan),
             status: 'ativo'
-          }).catch(() => {});
+          });
         }
+        const { isCloudOk, fbDrift } = evaluateCloudSyncFeedback(
+          data?.cloudSync,
+          fsOutcome,
+          emailKey,
+          resolvedClientId
+        );
         setGeneratedResult({
           ...data.usuario,
           founderEmails: data.founderEmails || founderEmails,
           emailDelivery: data.emailDelivery,
-          mailtoFounderUrl: data.mailtoFounderUrl
+          mailtoFounderUrl: data.mailtoFounderUrl,
+          cloudSync: {
+            ...(data.cloudSync || {}),
+            firestoreSynced: isCloudOk,
+            firestoreError: data.cloudSync?.firestoreError || fsOutcome?.error
+          }
         });
-        showSuccess(
-          data.emailDelivery?.sucesso
-            ? `Credenciais geradas e enviadas por e-mail para ${genEmail.trim()} e e-mails do Fundador!`
-            : `Credenciais geradas e sincronizadas no Firebase. Autorize o Gmail abaixo para enviar o e-mail.`
-        );
+        if (fbDrift || !isCloudOk) {
+          showInfo(
+            fbDrift
+              ? `Credenciais geradas localmente, mas o Firebase Auth de ${emailKey} já existia com outra senha.`
+              : `Credenciais geradas localmente. Clique em "Sincronizar Nuvem Firebase" para publicar no sistema no ar.`
+          );
+        } else {
+          showSuccess(
+            data.emailDelivery?.sucesso
+              ? `Credenciais geradas, sincronizadas na nuvem e enviadas por e-mail para ${genEmail.trim()} e Fundador!`
+              : `Credenciais geradas e sincronizadas no Firebase. Autorize o Gmail abaixo para enviar o e-mail.`
+          );
+        }
         setGenNome('');
         setGenEmail('');
         loadData();
@@ -621,7 +770,7 @@ export default function AccessCredentialManagement({
         const emailKey = String(data.email || u.email).toLowerCase().trim();
         setOneTimePasswords(prev => ({ ...prev, [emailKey]: data.rawPassword }));
         await updateLocalVaultPassword(emailKey, data.rawPassword, data.companyName).catch(() => {});
-        await syncUpdatedCredentialsToFirestore({
+        const fsOutcome = await syncUpdatedCredentialsToFirestore({
           email: emailKey,
           newPassword: data.rawPassword,
           companyName: data.companyName || u.companyName,
@@ -630,9 +779,29 @@ export default function AccessCredentialManagement({
           phone: u.phone,
           plan: data.plan || u.plan,
           status: u.status
-        }).catch(() => {});
-        setRotatedUserModal(data);
-        showSuccess(data.mensagem || `Palavra-passe rodada para ${emailKey}!`);
+        });
+        const { isCloudOk, fbDrift } = evaluateCloudSyncFeedback(
+          data?.cloudSync,
+          fsOutcome,
+          emailKey
+        );
+        setRotatedUserModal({
+          ...data,
+          cloudSync: {
+            ...(data.cloudSync || {}),
+            firestoreSynced: isCloudOk,
+            firestoreError: data.cloudSync?.firestoreError || fsOutcome?.error
+          }
+        });
+        if (fbDrift || !isCloudOk) {
+          showInfo(
+            fbDrift
+              ? `Senha rodada localmente, mas o Firebase Auth de ${emailKey} manteve a senha antiga.`
+              : `Senha rodada localmente. Autorize a sua sessão Google para sincronizar no Cloud Firestore.`
+          );
+        } else {
+          showSuccess(data.mensagem || `Palavra-passe rodada e sincronizada na nuvem para ${emailKey}!`);
+        }
         loadData();
       } else {
         showError(data.erro || 'Não foi possível rodar a palavra-passe.');
@@ -706,12 +875,14 @@ export default function AccessCredentialManagement({
         : [];
       if (res.ok && data.sucesso && provisionedList.length > 0) {
         const pwdMap: Record<string, string> = {};
+        let allFsOk = true;
+        let lastFsErr: string | undefined;
         for (const pkg of provisionedList) {
           const emailKey = String(pkg.email || '').toLowerCase().trim();
           if (emailKey && pkg.rawPassword) {
             pwdMap[emailKey] = pkg.rawPassword;
             await updateLocalVaultPassword(emailKey, pkg.rawPassword, pkg.companyName, pkg.clientId, 'ativo').catch(() => {});
-            await syncUpdatedCredentialsToFirestore({
+            const fsOut = await syncUpdatedCredentialsToFirestore({
               email: emailKey,
               newPassword: pkg.rawPassword,
               clientId: pkg.clientId,
@@ -721,21 +892,39 @@ export default function AccessCredentialManagement({
               plan: pkg.plan,
               feeBase: getPlanFeeMzn(pkg.plan),
               status: 'ativo'
-            }).catch(() => {});
+            });
+            if (!fsOut.ok) {
+              allFsOk = false;
+              lastFsErr = fsOut.error;
+            }
           }
         }
+        const effectiveCloudOk = Boolean(data?.cloudSync?.firestoreSynced || allFsOk);
+        evaluateCloudSyncFeedback(
+          { ...(data?.cloudSync || {}), firestoreSynced: effectiveCloudOk, firestoreError: lastFsErr },
+          { ok: effectiveCloudOk, error: lastFsErr }
+        );
         setOneTimePasswords((prev) => ({ ...prev, ...pwdMap }));
         setPackageCredsMeta({
           founderEmails: data.founderEmails || founderEmails,
           emailDelivery: data.emailDelivery,
-          mailtoFounderUrl: data.mailtoFounderUrl
+          mailtoFounderUrl: data.mailtoFounderUrl,
+          cloudSync: {
+            ...(data.cloudSync || {}),
+            firestoreSynced: effectiveCloudOk,
+            firestoreError: data?.cloudSync?.firestoreError || lastFsErr
+          }
         });
         setPackageCredsModal(provisionedList);
-        showSuccess(
-          data.emailDelivery?.sucesso
-            ? data.mensagem || 'Novas credenciais geradas, sincronizadas e enviadas ao Fundador!'
-            : 'Novas credenciais geradas e sincronizadas. Autorize o Gmail na janela para enviar o resumo por e-mail.'
-        );
+        if (!effectiveCloudOk) {
+          showInfo('Novas credenciais geradas localmente. Clique em "Sincronizar Nuvem Firebase" para gravar no Firestore.');
+        } else {
+          showSuccess(
+            data.emailDelivery?.sucesso
+              ? data.mensagem || 'Novas credenciais geradas, sincronizadas e enviadas ao Fundador!'
+              : 'Novas credenciais geradas e sincronizadas. Autorize o Gmail na janela para enviar o resumo por e-mail.'
+          );
+        }
         loadData();
       } else {
         showError(data.erro || 'Não foi possível gerar as credenciais dos pacotes.');
@@ -791,6 +980,10 @@ export default function AccessCredentialManagement({
         }
       }
 
+      let serverCloudSync: any = null;
+      let fsOutcome: any = { ok: true, updatedDocs: 0 };
+      let targetCid: string | undefined;
+
       if (cleanPwd) {
         const res = await fetch('/api/access/update-credentials', {
           method: 'POST',
@@ -805,9 +998,11 @@ export default function AccessCredentialManagement({
           showError(data.erro || 'Não foi possível atualizar a palavra-passe.');
           return;
         }
+        serverCloudSync = data.cloudSync;
+        targetCid = data.companyId;
         setOneTimePasswords(prev => ({ ...prev, [cleanEmail]: cleanPwd }));
         await updateLocalVaultPassword(cleanEmail, cleanPwd, editCompanyName || undefined, data.companyId).catch(() => {});
-        await syncUpdatedCredentialsToFirestore({
+        fsOutcome = await syncUpdatedCredentialsToFirestore({
           email: editingUser?.email || cleanEmail,
           newEmail: cleanEmail,
           newPassword: cleanPwd,
@@ -819,9 +1014,9 @@ export default function AccessCredentialManagement({
           companyName: editCompanyName || undefined,
           plan: editPlan || undefined,
           feeBase: editPlan ? getPlanFeeMzn(editPlan) : undefined
-        }).catch(() => {});
+        });
       } else if (editingUser) {
-        await syncUpdatedCredentialsToFirestore({
+        fsOutcome = await syncUpdatedCredentialsToFirestore({
           email: editingUser.email,
           newEmail: cleanEmail,
           status: editStatus,
@@ -831,17 +1026,29 @@ export default function AccessCredentialManagement({
           companyName: editCompanyName || undefined,
           plan: editPlan || undefined,
           feeBase: editPlan ? getPlanFeeMzn(editPlan) : undefined
-        }).catch(() => {});
+        });
       }
 
-      if (cleanPwd && hasGmailAuthorization()) {
-        // Confirmação silenciosa já tratada quando o utilizador enviou o formulário ou via modal
-      }
-      showSuccess(
-        cleanPwd
-          ? `Credenciais de ${cleanEmail} actualizadas e sincronizadas no Firebase!`
-          : `Permissões e dados de ${cleanEmail} actualizados com sucesso!`
+      const { isCloudOk, fbDrift } = evaluateCloudSyncFeedback(
+        serverCloudSync,
+        fsOutcome,
+        cleanEmail,
+        targetCid
       );
+
+      if (fbDrift || !isCloudOk) {
+        showInfo(
+          fbDrift
+            ? `Credenciais de ${cleanEmail} actualizadas localmente, mas o Firebase Auth manteve a senha antiga. Use "Enviar Link de Redefinição Firebase" no banner acima.`
+            : `Dados de ${cleanEmail} actualizados localmente. Autorize a sua sessão Google para sincronizar no Cloud Firestore.`
+        );
+      } else {
+        showSuccess(
+          cleanPwd
+            ? `Credenciais de ${cleanEmail} actualizadas e sincronizadas no Firebase!`
+            : `Permissões e dados de ${cleanEmail} actualizados com sucesso!`
+        );
+      }
       setShowUpdateCredModal(false);
       setUpdateNewPassword('');
       setUpdateConfirmPassword('');
@@ -958,6 +1165,16 @@ O Fundador (gersonjcumbane@gmail.com) é notificado em cada tentativa.
 
           <div className="flex flex-wrap items-center gap-3 shrink-0">
             <button
+              type="button"
+              onClick={() => handleSyncAllToCloud()}
+              disabled={syncingCloud}
+              className="py-2.5 px-4 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 text-xs font-bold rounded-xl flex items-center gap-2 transition-all cursor-pointer disabled:opacity-60"
+              title="Publicar credenciais e empresas para o Cloud Firestore (sistema no ar)"
+            >
+              <Cloud size={16} className={syncingCloud ? 'animate-pulse' : ''} />
+              <span>{syncingCloud ? 'A sincronizar...' : 'Sincronizar Nuvem Firebase'}</span>
+            </button>
+            <button
               onClick={() => openUpdateCredentialsFor(founderEmail)}
               className="py-2.5 px-4 bg-slate-900 hover:bg-black text-white text-xs font-bold rounded-xl flex items-center gap-2 shadow-xs transition-all cursor-pointer"
             >
@@ -989,6 +1206,52 @@ O Fundador (gersonjcumbane@gmail.com) é notificado em cada tentativa.
             </button>
           </div>
         </div>
+
+        {cloudSyncWarning && (
+          <div className="mt-5 p-4 bg-amber-50 border border-amber-300 rounded-xl flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle size={18} className="text-amber-700 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <span className="text-xs font-black text-amber-950 uppercase block">
+                  Atenção à Sincronização na Nuvem (Sistema no Ar)
+                </span>
+                <p className="text-xs text-amber-900 leading-relaxed">{cloudSyncWarning.message}</p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={syncingCloud}
+                onClick={() => handleSyncAllToCloud(cloudSyncWarning.companyId)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-900 hover:bg-blue-950 disabled:opacity-60 text-white rounded-lg text-[11px] font-bold cursor-pointer"
+              >
+                <Cloud size={13} />
+                {syncingCloud ? 'A sincronizar...' : 'Autorizar Google & Sincronizar Agora'}
+              </button>
+              {cloudSyncWarning.firebaseAuthStatus === 'email_exists_unchanged' && cloudSyncWarning.email && (
+                <button
+                  type="button"
+                  disabled={sendingResetEmail === cloudSyncWarning.email}
+                  onClick={() => handleSendFirebaseReset(cloudSyncWarning.email!)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-700 hover:bg-amber-800 disabled:opacity-60 text-white rounded-lg text-[11px] font-bold cursor-pointer"
+                >
+                  <KeyRound size={13} />
+                  {sendingResetEmail === cloudSyncWarning.email
+                    ? 'A enviar link...'
+                    : 'Enviar Link de Redefinição Firebase'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setCloudSyncWarning(null)}
+                className="p-1 text-amber-700 hover:text-amber-950 rounded cursor-pointer"
+                aria-label="Dispensar aviso"
+              >
+                <X size={15} />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Quick Stats Bar */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mt-6 pt-6 border-t border-slate-100">
@@ -1627,10 +1890,51 @@ O Fundador (gersonjcumbane@gmail.com) é notificado em cada tentativa.
               {generatedResult ? (
                 <div className="space-y-4">
                   <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl space-y-3">
-                    <div className="flex items-center gap-2 text-emerald-800 font-bold text-sm">
-                      <CheckCircle2 size={18} />
-                      <span>Credenciais Geradas & Ativadas com Sucesso!</span>
-                    </div>
+                      <div className="flex items-center gap-2 text-emerald-800 font-bold text-sm">
+                        <CheckCircle2 size={18} />
+                        <span>Credenciais Geradas & Ativadas com Sucesso!</span>
+                      </div>
+                      {(!generatedResult.cloudSync?.firestoreSynced ||
+                        generatedResult.cloudSync?.firebaseAuthStatus === 'email_exists_unchanged') && (
+                        <div className="p-2.5 rounded-lg border border-amber-300 bg-amber-50 text-amber-950 text-xs space-y-2">
+                          <p>
+                            {generatedResult.cloudSync?.firebaseAuthStatus === 'email_exists_unchanged'
+                              ? `⚠️ A conta Firebase Auth (${generatedResult.email}) já existia com senha anterior.`
+                              : `⚠️ Pendente de sincronização Cloud Firestore (${generatedResult.cloudSync?.firestoreError || 'autorize Google Verificado'}).`}
+                          </p>
+                          <div className="flex flex-wrap gap-2">
+                            {!generatedResult.cloudSync?.firestoreSynced && (
+                              <button
+                                type="button"
+                                disabled={syncingCloud}
+                                onClick={async () => {
+                                  const ok = await handleSyncAllToCloud(generatedResult.companyId);
+                                  if (ok) {
+                                    setGeneratedResult((prev: any) =>
+                                      prev ? { ...prev, cloudSync: { ...(prev.cloudSync || {}), firestoreSynced: true } } : prev
+                                    );
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-blue-900 text-white rounded text-[11px] font-bold cursor-pointer"
+                              >
+                                <Cloud size={12} />
+                                {syncingCloud ? 'A sincronizar...' : 'Sincronizar Firestore Agora'}
+                              </button>
+                            )}
+                            {generatedResult.cloudSync?.firebaseAuthStatus === 'email_exists_unchanged' && (
+                              <button
+                                type="button"
+                                disabled={sendingResetEmail === generatedResult.email}
+                                onClick={() => handleSendFirebaseReset(generatedResult.email)}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-amber-700 text-white rounded text-[11px] font-bold cursor-pointer"
+                              >
+                                <KeyRound size={12} />
+                                {sendingResetEmail === generatedResult.email ? 'A enviar...' : 'Enviar Link Firebase'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
                     <div className={`p-2.5 rounded-lg border text-xs space-y-2 ${
                       generatedResult.emailDelivery?.sucesso
                         ? 'bg-white border-emerald-300 text-emerald-900'
@@ -2203,6 +2507,48 @@ O Fundador (gersonjcumbane@gmail.com) é notificado em cada tentativa.
                 </div>
               </div>
 
+              {(!rotatedUserModal.cloudSync?.firestoreSynced ||
+                rotatedUserModal.cloudSync?.firebaseAuthStatus === 'email_exists_unchanged') && (
+                <div className="p-2.5 border border-amber-300 bg-amber-50 text-amber-950 rounded-xl text-[11px] space-y-2">
+                  <p>
+                    {rotatedUserModal.cloudSync?.firebaseAuthStatus === 'email_exists_unchanged'
+                      ? `⚠️ A conta Firebase Auth (${rotatedUserModal.email}) já existia com outra senha.`
+                      : `⚠️ Pendente de sincronização Cloud Firestore (${rotatedUserModal.cloudSync?.firestoreError || 'autorize Google Verificado'}).`}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {!rotatedUserModal.cloudSync?.firestoreSynced && (
+                      <button
+                        type="button"
+                        disabled={syncingCloud}
+                        onClick={async () => {
+                          const ok = await handleSyncAllToCloud();
+                          if (ok) {
+                            setRotatedUserModal((prev: any) =>
+                              prev ? { ...prev, cloudSync: { ...(prev.cloudSync || {}), firestoreSynced: true } } : prev
+                            );
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-blue-900 text-white rounded text-[11px] font-bold cursor-pointer"
+                      >
+                        <Cloud size={12} />
+                        {syncingCloud ? 'A sincronizar...' : 'Sincronizar Firestore Agora'}
+                      </button>
+                    )}
+                    {rotatedUserModal.cloudSync?.firebaseAuthStatus === 'email_exists_unchanged' && (
+                      <button
+                        type="button"
+                        disabled={sendingResetEmail === rotatedUserModal.email}
+                        onClick={() => handleSendFirebaseReset(rotatedUserModal.email)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-amber-700 text-white rounded text-[11px] font-bold cursor-pointer"
+                      >
+                        <KeyRound size={12} />
+                        {sendingResetEmail === rotatedUserModal.email ? 'A enviar...' : 'Enviar Link Firebase'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
               <div className={`p-2.5 border rounded-xl text-[11px] space-y-2 ${
                 rotatedUserModal.emailDelivery?.sucesso
                   ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
@@ -2332,6 +2678,31 @@ O Fundador (gersonjcumbane@gmail.com) é notificado em cada tentativa.
                   </div>
                 ))}
               </div>
+
+              {!packageCredsMeta?.cloudSync?.firestoreSynced && (
+                <div className="p-2.5 border border-amber-300 bg-amber-50 text-amber-950 rounded-xl text-[11px] space-y-2">
+                  <p>
+                    ⚠️ As senhas foram actualizadas neste servidor, mas o Cloud Firestore ainda não confirmou gravação (
+                    {packageCredsMeta?.cloudSync?.firestoreError || 'autorize Google Verificado do Fundador'}).
+                  </p>
+                  <button
+                    type="button"
+                    disabled={syncingCloud}
+                    onClick={async () => {
+                      const ok = await handleSyncAllToCloud();
+                      if (ok) {
+                        setPackageCredsMeta((prev) =>
+                          prev ? { ...prev, cloudSync: { ...(prev.cloudSync || {}), firestoreSynced: true } } : prev
+                        );
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-900 text-white rounded-lg text-[11px] font-bold cursor-pointer"
+                  >
+                    <Cloud size={12} />
+                    {syncingCloud ? 'A sincronizar...' : 'Sincronizar Firestore Agora'}
+                  </button>
+                </div>
+              )}
 
               <div className={`p-3 border rounded-xl text-[11px] space-y-2 ${
                 packageCredsMeta?.emailDelivery?.sucesso

@@ -3,6 +3,7 @@ import {
   getAuth,
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
+  sendPasswordResetEmail,
   GoogleAuthProvider,
   signInWithPopup,
   signInWithRedirect,
@@ -394,6 +395,13 @@ function getKnownTargetDocId(emailNorm: string, explicitId?: string): string {
   return `usr_${slug}_${hash.toString(16)}`;
 }
 
+export interface FirestoreSyncOutcome {
+  ok: boolean;
+  updatedDocs: number;
+  reason?: 'NO_FIREBASE_SESSION' | 'NOT_VERIFIED_FOUNDER' | 'FIRESTORE_ERROR';
+  error?: string;
+}
+
 export async function syncUpdatedCredentialsToFirestore(params: {
   email: string;
   newEmail?: string;
@@ -413,11 +421,29 @@ export async function syncUpdatedCredentialsToFirestore(params: {
   endereco?: string;
   provincia?: string;
   distrito?: string;
-}): Promise<{ ok: boolean; updatedDocs: number }> {
+}): Promise<FirestoreSyncOutcome> {
   const emailNorm = String(params.email || '').toLowerCase().trim();
   const nextEmail = params.newEmail ? String(params.newEmail).toLowerCase().trim() : emailNorm;
-  if (!emailNorm || !auth.currentUser) {
-    return { ok: false, updatedDocs: 0 };
+  if (!emailNorm) {
+    return { ok: false, updatedDocs: 0, reason: 'FIRESTORE_ERROR', error: 'E-mail inválido.' };
+  }
+  if (!auth.currentUser) {
+    return {
+      ok: false,
+      updatedDocs: 0,
+      reason: 'NO_FIREBASE_SESSION',
+      error: 'Sessão Google Firebase não activa neste navegador.'
+    };
+  }
+  const currentAuthEmail = String(auth.currentUser.email || '').toLowerCase().trim();
+  const isOwnAccount = currentAuthEmail === emailNorm || currentAuthEmail === nextEmail;
+  if (!isOwnAccount && !auth.currentUser.emailVerified) {
+    return {
+      ok: false,
+      updatedDocs: 0,
+      reason: 'NOT_VERIFIED_FOUNDER',
+      error: 'Sessão de Fundador sem verificação Google (e-mail não verificado para gravação directa no Firestore).'
+    };
   }
 
   let updatedDocs = 0;
@@ -521,7 +547,7 @@ export async function syncUpdatedCredentialsToFirestore(params: {
         ...(typeof params.logo === 'string' ? { logo: params.logo.substring(0, 145000) } : {}),
         updatedAt: now
       };
-      await setDoc(doc(db, 'erp_clients', targetId), upsertErp, { merge: true }).catch(() => {});
+      await setDoc(doc(db, 'erp_clients', targetId), upsertErp, { merge: true });
       updatedDocs += 1;
     }
 
@@ -538,14 +564,20 @@ export async function syncUpdatedCredentialsToFirestore(params: {
       if (typeof params.logo === 'string') {
         companyPatch.logo = params.logo.substring(0, 145000);
       }
-      await setDoc(doc(db, 'companies', targetId), companyPatch, { merge: true }).catch(() => {});
+      await setDoc(doc(db, 'companies', targetId), companyPatch, { merge: true });
       updatedDocs += 1;
     }
 
     return { ok: true, updatedDocs };
   } catch (err) {
-    console.warn('Firestore credential sync warning:', err instanceof Error ? err.message : String(err));
-    return { ok: false, updatedDocs };
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn('Firestore credential sync warning:', msg);
+    return {
+      ok: false,
+      updatedDocs,
+      reason: msg.toLowerCase().includes('permission') ? 'NOT_VERIFIED_FOUNDER' : 'FIRESTORE_ERROR',
+      error: msg
+    };
   }
 }
 
@@ -564,7 +596,7 @@ export async function syncManagedClientBundleToFirestore(params: {
   nextBillingDate?: string;
   password?: string;
   logo?: string;
-}): Promise<{ ok: boolean; updatedDocs: number }> {
+}): Promise<FirestoreSyncOutcome> {
   const emailNorm = String(params.email || '').toLowerCase().trim();
   if (params.password && emailNorm) {
     await updateLocalVaultPassword(emailNorm, params.password, params.nome, params.id, params.status).catch(() => {});
@@ -587,6 +619,18 @@ export async function syncManagedClientBundleToFirestore(params: {
     logo: params.logo,
     role: 'CLIENTE_EMPRESA'
   });
+}
+
+export async function sendFirebasePasswordResetEmail(email: string): Promise<{ ok: boolean; error?: string }> {
+  const cleanEmail = String(email || '').toLowerCase().trim();
+  if (!cleanEmail) return { ok: false, error: 'E-mail inválido.' };
+  try {
+    auth.languageCode = 'pt';
+    await sendPasswordResetEmail(auth, cleanEmail);
+    return { ok: true };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Não foi possível enviar o link de redefinição Firebase.' };
+  }
 }
 
 // Registar e sincronizar conta recém-criada em estado PENDENTE até confirmação do comprovativo pelo Fundador

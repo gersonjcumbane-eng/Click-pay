@@ -33,7 +33,8 @@ import {
   MessageCircle,
   CreditCard,
   Send,
-  X
+  X,
+  AlertTriangle
 } from 'lucide-react';
 import { useToast, useConfirm } from '../context/ToastContext';
 import {
@@ -48,7 +49,9 @@ import {
   syncUpdatedCredentialsToFirestore,
   purgeEntityFromFirestore,
   purgeUnauthorizedAndNamedEntitiesFromFirestore,
-  authorizeGmailSender
+  authorizeGmailSender,
+  signInWithGoogleAccount,
+  sendFirebasePasswordResetEmail
 } from '../lib/firebase';
 import { getDefaultNextBillingDate, baseDadosClientes } from '../db_tax';
 import { scanFileForMalware } from '../lib/security';
@@ -107,6 +110,15 @@ interface IssuedCredModalState {
   whatsappUrl: string;
   emailDelivery?: { sucesso?: boolean; gateway?: string; erro?: string; error?: string; to?: string[]; cc?: string[] };
   founderEmails?: string[];
+  cloudSync?: {
+    firebaseAuthSynced?: boolean;
+    firebaseAuthStatus?: string;
+    firebaseAuthMessage?: string;
+    firestoreSynced?: boolean;
+    firestoreSyncedDocs?: number;
+    firestoreReason?: string;
+    firestoreError?: string;
+  };
 }
 
 interface PreviewProofModalState {
@@ -221,7 +233,7 @@ interface ClientManagementProps {
 }
 
 export default function ClientManagement({ onCompanySwitched, userRole }: ClientManagementProps) {
-  const { showSuccess, showError } = useToast();
+  const { showSuccess, showError, showInfo } = useToast();
   const confirmAction = useConfirm();
   const isSuperAdmin = isFounderUser(userRole);
   const [clients, setClients] = useState<ClientCompany[]>([]);
@@ -277,6 +289,16 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
   const [loadingProofFileId, setLoadingProofFileId] = useState<string | null>(null);
   const [purgingUnauthorized, setPurgingUnauthorized] = useState(false);
   const [deletingRequestId, setDeletingRequestId] = useState<string | null>(null);
+  const [addingClient, setAddingClient] = useState(false);
+  const [syncingCloud, setSyncingCloud] = useState(false);
+  const [sendingResetEmail, setSendingResetEmail] = useState<string | null>(null);
+  const [cloudSyncWarning, setCloudSyncWarning] = useState<{
+    message: string;
+    reason?: string;
+    email?: string;
+    firebaseAuthStatus?: string;
+    companyId?: string;
+  } | null>(null);
 
   // Estados para Gestão Dinâmica de Logins Firebase
   const [fbUsers, setFbUsers] = useState<any[]>([]);
@@ -621,6 +643,129 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
     };
   }, [isSuperAdmin]);
 
+  const evaluateCloudSyncFeedback = (
+    cloudSync: any,
+    fsOutcome: any,
+    targetEmail?: string,
+    companyId?: string
+  ) => {
+    const isCloudOk = Boolean(cloudSync?.firestoreSynced || fsOutcome?.ok);
+    const fbDrift = cloudSync?.firebaseAuthStatus === 'email_exists_unchanged';
+    if (fbDrift) {
+      setCloudSyncWarning({
+        message:
+          `A conta Firebase Auth de ${targetEmail || 'este cliente'} já existia com uma palavra-passe anterior. ` +
+          `Envie o link oficial de redefinição Firebase ou peça ao cliente para usar "Actualizar Palavra-Passe com Google" no ecrã de login.`,
+        reason: 'EMAIL_EXISTS_DRIFT',
+        email: targetEmail,
+        firebaseAuthStatus: cloudSync?.firebaseAuthStatus,
+        companyId
+      });
+    } else if (!isCloudOk) {
+      const detail =
+        cloudSync?.firestoreError ||
+        fsOutcome?.error ||
+        'A sessão Google verificada do Fundador é obrigatória para gravar no Cloud Firestore.';
+      setCloudSyncWarning({
+        message:
+          `Registo guardado apenas neste servidor local — não chegou ainda ao Cloud Firestore (${detail}). ` +
+          `Clique em "Autorizar Google & Sincronizar Agora" para disponibilizar imediatamente no sistema no ar.`,
+        reason: cloudSync?.firestoreReason || fsOutcome?.reason || 'NO_FIREBASE_SESSION',
+        email: targetEmail,
+        firebaseAuthStatus: cloudSync?.firebaseAuthStatus,
+        companyId
+      });
+    } else {
+      setCloudSyncWarning(null);
+      setFirebaseSynced(true);
+    }
+    return { isCloudOk, fbDrift };
+  };
+
+  const handleSyncPortfolioToCloud = async (specificClientId?: string) => {
+    if (syncingCloud) return false;
+    try {
+      setSyncingCloud(true);
+      const currentFbEmail = String(auth.currentUser?.email || '').toLowerCase().trim();
+      const hasVerifiedFounderGoogle = Boolean(
+        auth.currentUser && auth.currentUser.emailVerified && currentFbEmail === 'gersonjcumbane@gmail.com'
+      );
+      if (!hasVerifiedFounderGoogle) {
+        const gRes = await signInWithGoogleAccount();
+        if (!gRes.ok) {
+          showError(
+            gRes.error ||
+              'Entre com a conta Google verificada do Fundador (gersonjcumbane@gmail.com) para sincronizar o Cloud Firestore.'
+          );
+          return false;
+        }
+      }
+
+      const res = await fetch('/api/clients/sync-cloud', {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(specificClientId ? { clientId: specificClientId } : {})
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.sucesso) {
+        const msg =
+          data?.erro ||
+          data?.error ||
+          data?.mensagem ||
+          'Não foi possível sincronizar o portfólio para o Cloud Firestore.';
+        setCloudSyncWarning({
+          message: msg,
+          reason: data?.firestoreReason || 'FIRESTORE_ERROR',
+          companyId: specificClientId
+        });
+        showError(msg);
+        return false;
+      }
+
+      setCloudSyncWarning(null);
+      setFirebaseSynced(true);
+      showSuccess(data.mensagem || 'Portfólio de clientes sincronizado com sucesso no Cloud Firestore!');
+      await Promise.all([fetchClients(), fetchFbUsers()]);
+      return true;
+    } catch (err: any) {
+      showError(err?.message || 'Erro de rede ao sincronizar com o Cloud Firestore.');
+      return false;
+    } finally {
+      setSyncingCloud(false);
+    }
+  };
+
+  const handleSendFirebaseReset = async (targetEmail: string) => {
+    const emailNorm = String(targetEmail || '').toLowerCase().trim();
+    if (!emailNorm || !emailNorm.includes('@')) {
+      showError('Informe um e-mail válido para enviar a redefinição Firebase.');
+      return;
+    }
+    try {
+      setSendingResetEmail(emailNorm);
+      const res = await fetch('/api/firebase-auth/send-password-reset', {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ email: emailNorm })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.sucesso) {
+        showSuccess(data.mensagem || `Link oficial de redefinição Firebase enviado para ${emailNorm}!`);
+        return;
+      }
+      const clientFallback = await sendFirebasePasswordResetEmail(emailNorm);
+      if (clientFallback.ok) {
+        showSuccess(`Link oficial de redefinição Firebase enviado para ${emailNorm}!`);
+      } else {
+        throw new Error(data?.erro || clientFallback.error || 'Não foi possível enviar o link de redefinição.');
+      }
+    } catch (err: any) {
+      showError(err?.message || 'Erro ao enviar redefinição de palavra-passe Firebase.');
+    } finally {
+      setSendingResetEmail(null);
+    }
+  };
+
   const handleCreateFbUser = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newFbEmail || !newFbPassword) {
@@ -644,7 +789,7 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
       if (!res.ok) throw new Error(data?.error || 'Erro ao sincronizar com o Firebase Auth.');
 
       const targetComp = clients.find(c => c.id === targetCompanyId);
-      await syncUpdatedCredentialsToFirestore({
+      const fsOutcome = await syncUpdatedCredentialsToFirestore({
         email: emailNorm,
         newPassword: newFbPassword,
         clientId: targetCompanyId,
@@ -654,11 +799,28 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
         feeBase: targetComp?.fee_base,
         role: newFbRole,
         status: targetComp?.subscription_status || 'ativo'
-      }).catch(() => {});
+      });
 
-      showSuccess(
-        data?.mensagem || 'Novo utilizador registado, sincronizado no Firebase e enviado ao Fundador!'
+      const { isCloudOk, fbDrift } = evaluateCloudSyncFeedback(
+        data?.cloudSync,
+        fsOutcome,
+        emailNorm,
+        targetCompanyId
       );
+
+      if (fbDrift) {
+        showInfo(
+          `Utilizador guardado localmente, mas a conta Firebase Auth de ${emailNorm} já existia com outra senha. Envie o link de redefinição acima.`
+        );
+      } else if (!isCloudOk) {
+        showInfo(
+          `Utilizador registado localmente, mas não sincronizado no Cloud Firestore (${fsOutcome.error || 'autorize Google Verificado do Fundador'}).`
+        );
+      } else {
+        showSuccess(
+          data?.mensagem || 'Novo utilizador registado, sincronizado na nuvem Firebase e enviado ao Fundador!'
+        );
+      }
       setNewFbEmail('');
       setNewFbPassword('');
       fetchFbUsers();
@@ -687,7 +849,7 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
       if (!res.ok) throw new Error(data?.error || 'Erro ao atualizar palavra-passe.');
 
       const comp = clients.find(c => String(c.email || '').toLowerCase().trim() === emailNorm);
-      await syncUpdatedCredentialsToFirestore({
+      const fsOutcome = await syncUpdatedCredentialsToFirestore({
         email: emailNorm,
         newPassword: editingUserPassword,
         clientId: comp?.id,
@@ -696,11 +858,28 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
         plan: comp?.subscription_plan,
         feeBase: comp?.fee_base,
         status: comp?.subscription_status || 'ativo'
-      }).catch(() => {});
+      });
 
-      showSuccess(
-        data?.mensagem || `Palavra-passe de ${emailNorm} atualizada no Firebase e enviada ao Fundador!`
+      const { isCloudOk, fbDrift } = evaluateCloudSyncFeedback(
+        data?.cloudSync,
+        fsOutcome,
+        emailNorm,
+        comp?.id
       );
+
+      if (fbDrift) {
+        showInfo(
+          `Palavra-passe actualizada neste servidor, mas o Firebase Auth de ${emailNorm} manteve a senha antiga. Use "Enviar Link de Redefinição Firebase" no banner acima.`
+        );
+      } else if (!isCloudOk) {
+        showInfo(
+          `Palavra-passe actualizada localmente. Autorize a sua sessão Google Verificada para propagar para o Cloud Firestore.`
+        );
+      } else {
+        showSuccess(
+          data?.mensagem || `Palavra-passe de ${emailNorm} atualizada no Firebase e enviada ao Fundador!`
+        );
+      }
       setEditingUserEmail(null);
       setEditingUserPassword('');
       fetchFbUsers();
@@ -936,6 +1115,7 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
 
   const handleAddClient = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (addingClient) return;
     if (!nome || !nuit) {
       showError('Nome da Empresa e NUIT são obrigatórios.');
       return;
@@ -953,6 +1133,7 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
     }
 
     try {
+      setAddingClient(true);
       const res = await fetch('/api/clients', {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
@@ -976,13 +1157,16 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
         })
       });
 
-      if (!res.ok) throw new Error('Erro ao registar nova empresa cliente.');
-      const resData = await res.json();
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(resData?.error || resData?.erro || 'Erro ao registar nova empresa cliente.');
+      }
+
       const createdId = resData.cliente?.id || `cli_${Date.now()}`;
       const effectivePwd = resData.issuedPassword || newPassword;
       const cleanEmail = email.toLowerCase().trim();
 
-      await syncManagedClientBundleToFirestore({
+      const fsOutcome = await syncManagedClientBundleToFirestore({
         id: createdId,
         nome,
         nuit,
@@ -997,7 +1181,14 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
         nextBillingDate,
         password: effectivePwd || undefined,
         logo: logo || ''
-      }).catch(() => {});
+      });
+
+      const { isCloudOk, fbDrift } = evaluateCloudSyncFeedback(
+        resData?.cloudSync,
+        fsOutcome,
+        cleanEmail,
+        createdId
+      );
 
       if (effectivePwd && cleanEmail) {
         setIssuedCredModal({
@@ -1014,17 +1205,30 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
             ? `https://wa.me/${telefone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(`ClickPay ERP\nEmpresa: ${nome}\nE-mail: ${cleanEmail}\nPalavra-passe: ${effectivePwd}`)}`
             : '',
           emailDelivery: resData.emailDelivery,
-          founderEmails: resData.founderEmails
+          founderEmails: resData.founderEmails,
+          cloudSync: {
+            ...(resData.cloudSync || {}),
+            firestoreSynced: isCloudOk,
+            firestoreError: resData.cloudSync?.firestoreError || fsOutcome.error
+          }
         });
       }
 
-      showSuccess(
-        resData.emailDelivery?.sucesso
-          ? `Empresa registada, sincronizada no Firebase e e-mail enviado para ${cleanEmail || 'utilizador'} e Fundador!`
-          : cleanEmail
-          ? 'Empresa registada no Firebase. Autorize o Gmail na janela seguinte para enviar o e-mail automático.'
-          : 'Nova empresa cliente registada e sincronizada no Firebase com sucesso!'
-      );
+      if (fbDrift || !isCloudOk) {
+        showInfo(
+          fbDrift
+            ? `Empresa registada, mas o Firebase Auth de ${cleanEmail} já existia com outra senha. Utilize o botão de redefinição Firebase.`
+            : 'Empresa registada localmente, mas pendente de sincronização Cloud Firestore. Clique em "Autorizar Google & Sincronizar Agora".'
+        );
+      } else {
+        showSuccess(
+          resData.emailDelivery?.sucesso
+            ? `Empresa registada, sincronizada no Firebase e e-mail enviado para ${cleanEmail || 'utilizador'} e Fundador!`
+            : cleanEmail
+            ? 'Empresa sincronizada na nuvem Firebase. Autorize o Gmail na janela seguinte para enviar o e-mail automático.'
+            : 'Nova empresa cliente registada e sincronizada no Firebase com sucesso!'
+        );
+      }
       setShowAddForm(false);
 
       // Reset fields
@@ -1046,6 +1250,8 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
       fetchFbUsers();
     } catch (err: any) {
       showError(err.message || 'Erro ao submeter.');
+    } finally {
+      setAddingClient(false);
     }
   };
 
@@ -1078,10 +1284,12 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
         })
       });
 
-      if (!res.ok) throw new Error('Erro ao atualizar dados da assinatura SaaS.');
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.error || data?.erro || 'Erro ao atualizar dados da assinatura SaaS.');
+      }
 
-      await syncManagedClientBundleToFirestore({
+      const fsOutcome = await syncManagedClientBundleToFirestore({
         id: selectedInvoiceClient.id,
         nome: selectedInvoiceClient.nome,
         nuit: selectedInvoiceClient.nuit,
@@ -1096,7 +1304,14 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
         nextBillingDate: editNextBillingDate,
         password: editPassword || undefined,
         logo: editLogo
-      }).catch(() => {});
+      });
+
+      const { isCloudOk, fbDrift } = evaluateCloudSyncFeedback(
+        data?.cloudSync,
+        fsOutcome,
+        selectedInvoiceClient.email,
+        selectedInvoiceClient.id
+      );
 
       if (data?.cliente) {
         setSelectedInvoiceClient((prev) =>
@@ -1119,11 +1334,24 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
             ? `https://wa.me/${selectedInvoiceClient.telefone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(`ClickPay ERP\nEmpresa: ${selectedInvoiceClient.nome}\nE-mail: ${selectedInvoiceClient.email}\nNova Palavra-passe: ${data.issuedPassword}`)}`
             : '',
           emailDelivery: data.emailDelivery,
-          founderEmails: data.founderEmails
+          founderEmails: data.founderEmails,
+          cloudSync: {
+            ...(data.cloudSync || {}),
+            firestoreSynced: isCloudOk,
+            firestoreError: data.cloudSync?.firestoreError || fsOutcome.error
+          }
         });
       }
 
-      showSuccess(data.mensagem || 'Assinatura e credenciais sincronizadas no Firebase!');
+      if (fbDrift || !isCloudOk) {
+        showInfo(
+          fbDrift
+            ? `Assinatura actualizada, mas o Firebase Auth de ${selectedInvoiceClient.email} já tinha outra senha. Envie o link de redefinição no aviso acima.`
+            : 'Assinatura guardada localmente, mas pendente de sincronização Cloud Firestore. Clique em "Autorizar Google & Sincronizar Agora".'
+        );
+      } else {
+        showSuccess(data.mensagem || 'Assinatura e credenciais sincronizadas na nuvem Firebase!');
+      }
       setEditPassword('');
       await Promise.all([fetchClients(), fetchFbUsers()]);
     } catch (err: any) {
@@ -1237,7 +1465,7 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
         };
       }
 
-      await syncPaymentApprovalToFirestore({
+      const fsApproved = await syncPaymentApprovalToFirestore({
         requestId: proof.id,
         companyId: proof.empresaId,
         email: proof.email,
@@ -1248,7 +1476,18 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
         newPassword: data.credentials.password,
         activationCodePrefix: data.request?.activationCodePrefix,
         approved: true
-      }).catch(() => {});
+      }).catch(() => false);
+
+      const effectiveCloudSync = {
+        ...(data?.cloudSync || {}),
+        firestoreSynced: Boolean(data?.cloudSync?.firestoreSynced || fsApproved)
+      };
+      evaluateCloudSyncFeedback(
+        effectiveCloudSync,
+        { ok: effectiveCloudSync.firestoreSynced },
+        data.credentials.email,
+        proof.empresaId
+      );
 
       setPaymentProofs((prev) =>
         prev.map((p) =>
@@ -1270,7 +1509,8 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
         mailtoUrl: data.mailtoUrl || '',
         whatsappUrl: data.whatsappUrl || '',
         emailDelivery: data.emailDelivery,
-        founderEmails: data.founderEmails
+        founderEmails: data.founderEmails,
+        cloudSync: effectiveCloudSync
       });
 
       showSuccess(`Pagamento confirmado! Código e credenciais emitidos para ${proof.empresa}.`);
@@ -1399,6 +1639,16 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
+            onClick={() => handleSyncPortfolioToCloud()}
+            disabled={syncingCloud}
+            className="inline-flex items-center gap-1.5 px-3 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
+            title="Publicar empresas e credenciais para o Cloud Firestore (garante acesso no sistema no ar)"
+          >
+            <Cloud size={14} className={syncingCloud ? 'animate-pulse' : ''} />
+            {syncingCloud ? 'A sincronizar nuvem...' : 'Sincronizar Nuvem Firebase'}
+          </button>
+          <button
+            type="button"
             onClick={handlePurgeUnauthorized}
             disabled={purgingUnauthorized}
             className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
@@ -1416,6 +1666,56 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
           </button>
         </div>
       </div>
+
+      {cloudSyncWarning && (
+        <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-3 print:hidden">
+          <div className="flex items-start gap-3">
+            <div className="p-2 bg-amber-500 text-white rounded-xl shrink-0">
+              <AlertTriangle size={16} />
+            </div>
+            <div className="space-y-1">
+              <h4 className="text-xs font-black text-amber-950 uppercase tracking-wider">
+                Atenção à Sincronização na Nuvem (Sistema no Ar)
+              </h4>
+              <p className="text-xs text-amber-900 leading-relaxed">
+                {cloudSyncWarning.message}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={syncingCloud}
+              onClick={() => handleSyncPortfolioToCloud(cloudSyncWarning.companyId)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-900 hover:bg-blue-950 disabled:opacity-60 text-white rounded-lg text-[11px] font-bold cursor-pointer"
+            >
+              <Cloud size={13} />
+              {syncingCloud ? 'A sincronizar...' : 'Autorizar Google & Sincronizar Agora'}
+            </button>
+            {cloudSyncWarning.firebaseAuthStatus === 'email_exists_unchanged' && cloudSyncWarning.email && (
+              <button
+                type="button"
+                disabled={sendingResetEmail === cloudSyncWarning.email}
+                onClick={() => handleSendFirebaseReset(cloudSyncWarning.email!)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-700 hover:bg-amber-800 disabled:opacity-60 text-white rounded-lg text-[11px] font-bold cursor-pointer"
+              >
+                <Key size={13} />
+                {sendingResetEmail === cloudSyncWarning.email
+                  ? 'A enviar link...'
+                  : 'Enviar Link de Redefinição Firebase'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setCloudSyncWarning(null)}
+              className="p-1.5 text-amber-700 hover:text-amber-950 rounded-lg cursor-pointer"
+              aria-label="Dispensar aviso"
+            >
+              <X size={15} />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Painel de Validação de Transferências & Ativação de Contas */}
       <div className="bg-white border border-blue-200 rounded-2xl p-6 shadow-sm space-y-4 print:hidden" id="payment-proofs-validation-panel">
@@ -1983,9 +2283,11 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
             <div className="md:col-span-3 pt-2 flex justify-end">
               <button
                 type="submit"
-                className="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-md hover:shadow-lg active:scale-95 transition-all cursor-pointer"
+                disabled={addingClient}
+                className="inline-flex items-center gap-2 px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold shadow-md hover:shadow-lg active:scale-95 transition-all cursor-pointer"
               >
-                Registar Cliente e Iniciar Acordo Comercial
+                {addingClient && <RefreshCw size={14} className="animate-spin" />}
+                {addingClient ? 'A registar empresa...' : 'Registar Cliente e Iniciar Acordo Comercial'}
               </button>
             </div>
           </form>
@@ -3133,6 +3435,55 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
                   <span className="font-mono font-bold text-slate-800">{issuedCredModal.nextBillingDate}</span>
                 </div>
               </div>
+
+              {(!issuedCredModal.cloudSync?.firestoreSynced ||
+                issuedCredModal.cloudSync?.firebaseAuthStatus === 'email_exists_unchanged') && (
+                <div className="p-3 rounded-xl border border-amber-300 bg-amber-50 text-amber-950 text-[11px] space-y-2">
+                  <p className="font-semibold">
+                    {issuedCredModal.cloudSync?.firebaseAuthStatus === 'email_exists_unchanged'
+                      ? `⚠️ A conta Firebase Auth (${issuedCredModal.email}) já existia com uma senha anterior — no sistema público no ar poderá ser necessário redefinir a senha Firebase.`
+                      : `⚠️ Sincronização pendente com o Cloud Firestore (${issuedCredModal.cloudSync?.firestoreError || 'sessão Google do Fundador não autorizada'}). Clique abaixo para publicar imediatamente no sistema no ar.`}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {!issuedCredModal.cloudSync?.firestoreSynced && (
+                      <button
+                        type="button"
+                        disabled={syncingCloud}
+                        onClick={async () => {
+                          const ok = await handleSyncPortfolioToCloud();
+                          if (ok) {
+                            setIssuedCredModal((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    cloudSync: { ...(prev.cloudSync || {}), firestoreSynced: true }
+                                  }
+                                : prev
+                            );
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-900 hover:bg-blue-950 disabled:opacity-60 text-white rounded-lg text-[10.5px] font-bold cursor-pointer"
+                      >
+                        <Cloud size={12} />
+                        {syncingCloud ? 'A sincronizar...' : 'Sincronizar Firestore Agora'}
+                      </button>
+                    )}
+                    {issuedCredModal.cloudSync?.firebaseAuthStatus === 'email_exists_unchanged' && (
+                      <button
+                        type="button"
+                        disabled={sendingResetEmail === issuedCredModal.email}
+                        onClick={() => handleSendFirebaseReset(issuedCredModal.email)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-700 hover:bg-amber-800 disabled:opacity-60 text-white rounded-lg text-[10.5px] font-bold cursor-pointer"
+                      >
+                        <Key size={12} />
+                        {sendingResetEmail === issuedCredModal.email
+                          ? 'A enviar link...'
+                          : 'Enviar Link de Redefinição Firebase'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
 
               <div className={`p-3 rounded-xl border text-[11px] space-y-2 ${
                 issuedCredModal.emailDelivery?.sucesso
