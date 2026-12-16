@@ -1799,7 +1799,7 @@ export let empresaAtual: CompanyData = {
   tamanho_empresa: "Pequena Empresa (6-20 Colaboradores)",
   regime_fiscal_pme: "Regime Geral IVA (16%)",
   nuel: "105086659",
-  email: "admin@clickpay.co.mz",
+  email: "click@payrolltech.co.mz",
   telefone: "+258 86 139 0061",
   logo: "/assets/brand/clickpay-logo.png",
   subscription_status: "ativo",
@@ -2379,7 +2379,7 @@ export function seedDemoData() {
   empresaAtual.distrito = "KaMpfumo";
   empresaAtual.regime_iva = "Geral (16%)";
   empresaAtual.nuel = "105086659";
-  empresaAtual.email = "admin@clickpay.co.mz";
+  empresaAtual.email = "click@payrolltech.co.mz";
   empresaAtual.telefone = "+258 86 139 0061";
   empresaAtual.logo = "/assets/brand/clickpay-logo.png";
   empresaAtual.subscription_status = "ativo";
@@ -2430,7 +2430,7 @@ export let baseDadosClientes: ClienteEmpresaRegisto[] = [
     distrito: "KaMpfumo",
     regime_iva: "Geral (16%)",
     nuel: "105086659",
-    email: "admin@clickpay.co.mz",
+    email: "click@payrolltech.co.mz",
     telefone: "+258 86 139 0061",
     logo: "/assets/brand/clickpay-logo.png",
     fee_base: 0,

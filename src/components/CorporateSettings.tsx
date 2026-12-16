@@ -1088,7 +1088,7 @@ export default function CorporateSettings({
               </div>
             </div>
 
-            {/* DOMÍNIO & PRESENÇA WEB (.CO.MZ) DA EMPRESA */}
+            {/* DOMÍNIO & PRESENÇA WEB DA EMPRESA */}
             <div className="bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900 rounded-2xl p-5 text-white border border-blue-800 space-y-3.5">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
@@ -1096,7 +1096,7 @@ export default function CorporateSettings({
                     🌐
                   </div>
                   <div>
-                    <h4 className="text-xs font-black text-white">Domínio Web & Portal Oficial (.CO.MZ)</h4>
+                    <h4 className="text-xs font-black text-white">Domínio Web & Portal Oficial</h4>
                     <p className="text-[10px] text-slate-300">Compatibilidade nativa com a zona DNS de Moçambique.</p>
                   </div>
                 </div>

@@ -891,8 +891,8 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
 
   const handleDeleteFbUser = async (email: string) => {
     const emailNorm = String(email || '').toLowerCase().trim();
-    if (emailNorm === 'admin@payrolltech.co.mz' || emailNorm === 'gersonjcumbane@gmail.com') {
-      showError('Não é permitido desativar a conta mestre dos Founders.');
+    if (emailNorm === 'gersonjcumbane@gmail.com' || emailNorm === 'click@payrolltech.co.mz' || emailNorm === 'admin@payrolltech.co.mz') {
+      showError('Não é permitido desativar a conta mestre do Fundador.');
       return;
     }
     const confirmed = await confirmAction({
@@ -3296,7 +3296,7 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
                             Mudar Senha
                           </button>
 
-                          {user.email !== 'admin@payrolltech.co.mz' && (
+                          {!['gersonjcumbane@gmail.com', 'click@payrolltech.co.mz', 'admin@payrolltech.co.mz'].includes(String(user.email || '').toLowerCase().trim()) && (
                             <button
                               onClick={() => handleDeleteFbUser(user.email)}
                               className="p-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 hover:text-rose-300 rounded-xl transition-all border border-rose-500/10 cursor-pointer"

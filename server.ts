@@ -5351,7 +5351,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         distrito: 'KaMpfumo',
         endereco: 'Av. 24 de Julho, nº 1500, 5º Andar, Maputo',
         regime_iva: 'IVA Normal (16%)',
-        email: 'admin@payrolltech.co.mz',
+        email: 'click@payrolltech.co.mz',
         telefone: '+258 86 139 0061'
       },
       '100123456': {
@@ -5373,7 +5373,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         distrito: 'KaMpfumo',
         endereco: 'Av. 24 de Julho Nr. 1500, Maputo',
         regime_iva: 'IVA Normal (16%)',
-        email: 'admin@payrolltech.co.mz',
+        email: 'click@payrolltech.co.mz',
         telefone: '+258 86 139 0061'
       }
     };
@@ -9333,7 +9333,7 @@ Questão: "${pergunta}"`;
   });
 
   // =========================================================================
-  // GESTÃO DE DOMÍNIOS & SUPORTE WEB .CO.MZ (CLICKPAY.CO.MZ)
+  // GESTÃO DE DOMÍNIOS & SUPORTE WEB
   // =========================================================================
 
   // Endpoint com dados do domínio ativo e compatibilidade com *.co.mz
