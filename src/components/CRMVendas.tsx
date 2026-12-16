@@ -1498,14 +1498,10 @@ export const CRMVendas: React.FC<CRMVendasProps> = ({ companyData, onNavigateToF
                   <span className="font-bold text-slate-950 block text-[9px] uppercase tracking-wider">
                     Coordenadas Bancárias para Liquidação ({companyData.nome || 'ClickPay ERP'})
                   </span>
-                  <div className="grid grid-cols-3 gap-2 font-mono tabular-nums text-[8.5px]">
+                  <div className="grid grid-cols-2 gap-2 font-mono tabular-nums text-[8.5px]">
                     <div className="bg-white p-1.5 border border-slate-200">
                       <b className="text-slate-950 block">MILLENNIUM BIM</b>
-                      Conta: 9944-8833-MZ · NIB: 0001 0000 9944 8833 01
-                    </div>
-                    <div className="bg-white p-1.5 border border-slate-200">
-                      <b className="text-slate-950 block">BCI FOMENTO</b>
-                      Conta: 1122-3344-MZ · NIB: 0008 0000 1122 3344 02
+                      NIB: 000100000033141505157
                     </div>
                     <div className="bg-white p-1.5 border border-slate-200">
                       <b className="text-slate-950 block">CARTEIRAS MÓVEIS</b>

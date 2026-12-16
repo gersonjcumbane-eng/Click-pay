@@ -53,7 +53,6 @@ interface OnboardingWizardProps {
 
 const TRANSFER_CHANNELS = [
   'Millennium BIM (Transferência / NIB)',
-  'BCI Fomento (Transferência / NIB)',
   'Standard Bank Moçambique',
   'M-Pesa (+258 84 201 4173)',
   'e-Mola (+258 86 139 0061)',
@@ -364,7 +363,7 @@ export default function OnboardingWizard({ onCancel, onEnterLogin, onSuccess }: 
         `Comprovativo: ${transferProofName}`
       ].join('\n');
 
-      const fallbackMailto = `mailto:gersonjcumbane@gmail.com?subject=${encodeURIComponent(
+      const fallbackMailto = `mailto:gersonjcumbane@gmail.com,click@payrolltech.co.mz?subject=${encodeURIComponent(
         `Comprovativo ClickPay #${reqId} - ${cleanEmpresa} (${selectedPlanSpec.name})`
       )}&body=${encodeURIComponent(plainSummary)}`;
       const fallbackWhatsapp = `https://wa.me/258842014173?text=${encodeURIComponent(plainSummary)}`;
@@ -417,7 +416,7 @@ export default function OnboardingWizard({ onCancel, onEnterLogin, onSuccess }: 
       });
       setActivationEmailInput(cleanEmail);
       setStage('PENDING_PAYMENT');
-      showToast('Comprovativo registado para validação de gersonjcumbane@gmail.com!');
+      showToast('Comprovativo registado para validação de gersonjcumbane@gmail.com e click@payrolltech.co.mz!');
     } catch (err) {
       console.error(err);
       setFormError('Erro de comunicação ao submeter o comprovativo. Tente novamente.');
@@ -467,7 +466,7 @@ export default function OnboardingWizard({ onCancel, onEnterLogin, onSuccess }: 
             `Comprovativo recusado: ${data.motivoRejeicao || 'verifique os dados enviados.'}`
           );
         } else {
-          showToast('Ainda a aguardar confirmação do Fundador (gersonjcumbane@gmail.com).');
+          showToast('Ainda a aguardar confirmação do Fundador (gersonjcumbane@gmail.com e click@payrolltech.co.mz).');
         }
       }
     } catch {
@@ -1390,7 +1389,7 @@ export default function OnboardingWizard({ onCancel, onEnterLogin, onSuccess }: 
                         Pagamento por Transferência &amp; Validação de Comprovativo
                       </h2>
                       <p className="text-xs text-slate-500 mt-0.5">
-                        Não é possível finalizar nem entrar no ERP sem enviar um comprovativo válido do valor do pacote. O ficheiro será enviado automaticamente para <b>gersonjcumbane@gmail.com</b>.
+                        Não é possível finalizar nem entrar no ERP sem enviar um comprovativo válido do valor do pacote. O ficheiro será enviado automaticamente para <b>gersonjcumbane@gmail.com</b> e <b>click@payrolltech.co.mz</b>.
                       </p>
                     </div>
                   </div>
@@ -1423,16 +1422,11 @@ export default function OnboardingWizard({ onCancel, onEnterLogin, onSuccess }: 
                     <p className="text-[11px] font-black text-slate-800 uppercase tracking-wider">
                       Coordenadas Oficiais para Transferência (ClickPay Moçambique, Lda)
                     </p>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-[11px] font-mono">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[11px] font-mono">
                       <div className="bg-white border border-slate-200 rounded-xl p-2.5">
                         <span className="font-bold text-slate-900 block font-sans">Millennium BIM</span>
-                        <span>Conta: 9944-8833-MZ</span>
-                        <span className="block text-slate-500 text-[10px]">NIB: 0001 0000 9944 8833 01</span>
-                      </div>
-                      <div className="bg-white border border-slate-200 rounded-xl p-2.5">
-                        <span className="font-bold text-slate-900 block font-sans">BCI Fomento</span>
-                        <span>Conta: 1122-3344-MZ</span>
-                        <span className="block text-slate-500 text-[10px]">NIB: 0008 0000 1122 3344 02</span>
+                        <span>NIB: 000100000033141505157</span>
+                        <span className="block text-slate-500 text-[10px]">Titular: ClickPay Moçambique / Gerson Cumbane</span>
                       </div>
                       <div className="bg-white border border-slate-200 rounded-xl p-2.5">
                         <span className="font-bold text-slate-900 block font-sans">M-Pesa / e-Mola</span>
@@ -1549,7 +1543,7 @@ export default function OnboardingWizard({ onCancel, onEnterLogin, onSuccess }: 
                                   ✓ Comprovativo Validado: {transferProofName}
                                 </p>
                                 <p className="text-[11px] text-emerald-700">
-                                  {transferProofSizeKb} KB · Verificado e pronto para envio automático a gersonjcumbane@gmail.com
+                                  {transferProofSizeKb} KB · Verificado e pronto para envio automático a gersonjcumbane@gmail.com e click@payrolltech.co.mz
                                 </p>
                               </>
                             ) : (
@@ -1587,7 +1581,7 @@ export default function OnboardingWizard({ onCancel, onEnterLogin, onSuccess }: 
                         className="mt-0.5 w-4 h-4 rounded border-slate-300 text-blue-900 focus:ring-blue-900 cursor-pointer"
                       />
                       <span className="text-[11px] text-slate-700 leading-relaxed">
-                        Confirmo que efetuei a transferência para o pacote <b>{selectedPlanSpec.name}</b> e autorizo o envio automático do comprovativo para <b>gersonjcumbane@gmail.com</b> para emissão do código de ativação e credenciais.
+                        Confirmo que efetuei a transferência para o pacote <b>{selectedPlanSpec.name}</b> e autorizo o envio automático do comprovativo para <b>gersonjcumbane@gmail.com</b> e <b>click@payrolltech.co.mz</b> para emissão do código de ativação e credenciais.
                       </span>
                     </label>
                   </div>
@@ -1667,7 +1661,7 @@ export default function OnboardingWizard({ onCancel, onEnterLogin, onSuccess }: 
                 </h1>
                 <p className="text-xs text-slate-600 leading-relaxed">
                   {pendingInfo
-                    ? `O comprovativo de ${formatMzn(pendingInfo.valorTransferido)} (${pendingInfo.metodoTransferencia} · Ref: ${pendingInfo.referenciaTransferencia}) foi encaminhado para gersonjcumbane@gmail.com. Assim que o Fundador confirmar a recepção do valor, receberá o código de ativação e as credenciais do pacote ${pendingInfo.plano}.`
+                    ? `O comprovativo de ${formatMzn(pendingInfo.valorTransferido)} (${pendingInfo.metodoTransferencia} · Ref: ${pendingInfo.referenciaTransferencia}) foi encaminhado para gersonjcumbane@gmail.com e click@payrolltech.co.mz. Assim que o Fundador confirmar a recepção do valor, receberá o código de ativação e as credenciais do pacote ${pendingInfo.plano}.`
                     : 'Se já enviou o seu comprovativo e o Fundador confirmou o pagamento, introduza o e-mail e o código de ativação recebido.'}
                 </p>
               </div>

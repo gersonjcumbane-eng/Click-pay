@@ -1993,7 +1993,6 @@ export default function FintechPayments({
                   <option value="Vodacom M-Pesa">Vodacom M-Pesa (Carteira 84/85)</option>
                   <option value="Movitel e-Mola">Movitel e-Mola (Carteira 86/87)</option>
                   <option value="Tmcel mKesh">Tmcel mKesh (Carteira 82/83)</option>
-                  <option value="BCI">BCI (Banco Comercial e de Investimentos)</option>
                   <option value="Millennium BIM">Millennium BIM</option>
                   <option value="Moza Banco">Moza Banco</option>
                   <option value="Standard Bank">Standard Bank</option>
@@ -2023,7 +2022,7 @@ export default function FintechPayments({
                   required
                   value={newBankAccount}
                   onChange={(e) => setNewBankAccount(e.target.value)}
-                  placeholder="Ex: 100456789 BCI"
+                  placeholder="Ex: NIB 000100000033141505157"
                   className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-blue-950 font-mono"
                 />
               </div>

@@ -14,16 +14,9 @@ export interface BankAccountDetails {
 export const DEFAULT_BANK_ACCOUNTS: BankAccountDetails[] = [
   {
     banco: 'Millennium BIM',
-    conta: '9944-8833-MZ',
-    nib: '0001 0000 9944 8833 01',
+    conta: 'Transferência Bancária (NIB)',
+    nib: '000100000033141505157',
     swift: 'BIMOMZMA',
-    titular: 'ClickPay Moçambique, Lda'
-  },
-  {
-    banco: 'BCI Fomento',
-    conta: '1122-3344-MZ',
-    nib: '0008 0000 1122 3344 02',
-    swift: 'BCIMMZMA',
     titular: 'ClickPay Moçambique, Lda'
   },
   {

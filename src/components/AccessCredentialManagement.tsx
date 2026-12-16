@@ -1115,7 +1115,7 @@ AVISO DE SEGURANÇA:
 Por motivos de conformidade legal e segurança cibernética,
 todas as palavras-passe são armazenadas em hash PBKDF2-SHA256
 e todos os acessos são auditados com OTP (2FA).
-O Fundador (gersonjcumbane@gmail.com) é notificado em cada tentativa.
+Os e-mails do Fundador (gersonjcumbane@gmail.com e click@payrolltech.co.mz) são notificados em cada tentativa.
 =====================================================`;
 
     const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });

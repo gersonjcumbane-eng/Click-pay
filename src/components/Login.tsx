@@ -1399,7 +1399,7 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
                     Credenciais Atualizadas &amp; Sincronizadas com o Firebase
                   </h3>
                   <p className="text-[11px] text-slate-600">
-                    Fundador autenticado ({issuedResetBundle.founderEmail}). Despacho efetuado para: {issuedResetBundle.founderEmails.join(', ') || 'gersonjcumbane@gmail.com'}.
+                    Fundador autenticado ({issuedResetBundle.founderEmail}). Despacho efetuado para: {issuedResetBundle.founderEmails.join(', ') || 'gersonjcumbane@gmail.com, click@payrolltech.co.mz'}.
                   </p>
                 </div>
               </div>

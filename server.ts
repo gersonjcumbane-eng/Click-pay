@@ -1052,15 +1052,16 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       id: "sec_log_init_01",
       timestamp: "2026-11-10 09:30:00",
       event: "Inicialização do Módulo de Segurança OTP",
-      details: "Configuração de 2 Fatores e Notificações Ativa. Destinatário: gersonjcumbane@gmail.com",
+      details: "Configuração de 2 Fatores e Notificações Ativa. Destinatários: gersonjcumbane@gmail.com, click@payrolltech.co.mz",
       userEmail: "sistema@clickpay.co.mz",
       status: "sucesso",
-      notifiedTo: "gersonjcumbane@gmail.com (+258 86 139 0061)"
+      notifiedTo: "gersonjcumbane@gmail.com, click@payrolltech.co.mz (+258 86 139 0061 / +258 84 201 4173)"
     }
   ];
 
   function notifyFounder(event: string, details: string, meta?: any) {
     const timestamp = new Date().toISOString().replace('T', ' ').substring(0, 19);
+    const founderEmails = getFounderSystemEmails();
     const logEntry = {
       id: `sec_log_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
       timestamp,
@@ -1068,7 +1069,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       details,
       userEmail: meta?.userEmail || 'sistema@clickpay.co.mz',
       status: (meta?.status || 'sucesso') as 'sucesso' | 'pendente' | 'bloqueado' | 'aviso',
-      notifiedTo: `${getFounderSystemEmails().join(', ')} (+258 86 139 0061 / +258 84 201 4173)`,
+      notifiedTo: `${founderEmails.join(', ')} (+258 86 139 0061 / +258 84 201 4173)`,
       meta: meta || {}
     };
     accessAuditLogs.unshift(logEntry);
@@ -1077,7 +1078,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     }
     console.log(`\n======================================================`);
     console.log(`🚨 [CLICKPAY SECURITY NOTIFICATION -> FUNDADOR GERSON CUMBANE]`);
-    console.log(`📬 Destinatário: gersonjcumbane@gmail.com | Telefones: +258 86 139 0061 / +258 84 201 4173`);
+    console.log(`📬 Destinatários: ${founderEmails.join(', ')} | Telefones: +258 86 139 0061 / +258 84 201 4173`);
     console.log(`🕒 Timestamp: ${timestamp}`);
     console.log(`📌 Evento: ${event}`);
     console.log(`📝 Detalhes: ${details}`);
@@ -1154,11 +1155,23 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       authPayload
     });
 
+    const founderEmails = getFounderSystemEmails();
     notifyFounder(
       'Tentativa de Acesso ao Sistema (Código OTP Emitido)',
-      `O utilizador "${email}" submeteu credenciais válidas. Código OTP ${otpCode} gerado e emitido para validação de 2 fatores.`,
+      `O utilizador "${email}" submeteu credenciais válidas. Código OTP ${otpCode} gerado e notificado para ${founderEmails.join(' e ')}.`,
       { userEmail: email, otpCode, status: 'pendente' }
     );
+
+    enviarEmailServicoExterno(
+      founderEmails,
+      `🔐 [ClickPay OTP 2FA] Código de Acesso para ${email}`,
+      `<div style="font-family: Inter, sans-serif; color: #0f172a; max-width: 560px; border: 1px solid #e2e8f0; border-radius: 12px; padding: 20px; margin: 0 auto; background: #fff;">
+        <h3 style="margin-top: 0; color: #1e3a8a;">Verificação de Segurança OTP (2FA)</h3>
+        <p style="font-size: 13px; color: #334155;">O utilizador <b>${escapeHtmlForSupport(email)}</b> iniciou sessão no ClickPay ERP.</p>
+        <p style="font-size: 18px; font-weight: 800; font-family: monospace; background: #f1f5f9; padding: 12px; border-radius: 8px; text-align: center; color: #0f172a;">OTP: ${escapeHtmlForSupport(otpCode)}</p>
+        <p style="font-size: 11px; color: #64748b;">Notificação automática enviada para: ${escapeHtmlForSupport(founderEmails.join(', '))}</p>
+      </div>`
+    ).catch(() => {});
 
     const hasExternalEmailGateway = Boolean(
       process.env.RESEND_API_KEY ||
@@ -1171,8 +1184,8 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       otpRequired: true,
       tentativaId,
       email,
-      mensagem: "Código de segurança OTP de 6 dígitos enviado para a Administração ClickPay.",
-      notificadoEmail: "Administração ClickPay",
+      mensagem: `Código de segurança OTP de 6 dígitos enviado para ${founderEmails.join(' e ')}.`,
+      notificadoEmail: founderEmails.join(', '),
       ...(hasExternalEmailGateway ? {} : { debugOtpCode: otpCode })
     });
   }
@@ -3261,11 +3274,17 @@ export async function createApp(options?: { skipStatic?: boolean }) {
           authPayload: statelessPayload.authPayload
         });
 
+        const founderEmails = getFounderSystemEmails();
         notifyFounder(
           'Reenvio de Código de Segurança OTP',
-          `Novo código OTP ${newOtp} emitido para ${statelessPayload.email}. Notificação enviada para gersonjcumbane@gmail.com.`,
+          `Novo código OTP ${newOtp} emitido para ${statelessPayload.email}. Notificação enviada para ${founderEmails.join(' e ')}.`,
           { userEmail: statelessPayload.email, otpCode: newOtp, status: 'pendente' }
         );
+        enviarEmailServicoExterno(
+          founderEmails,
+          `🔐 [ClickPay OTP 2FA] Novo Código OTP para ${statelessPayload.email}`,
+          `<div style="font-family: Inter, sans-serif; color: #0f172a; max-width: 560px; border: 1px solid #e2e8f0; border-radius: 12px; padding: 20px; margin: 0 auto; background: #fff;"><h3 style="margin-top: 0; color: #1e3a8a;">Reenvio de Código OTP (2FA)</h3><p>Utilizador: <b>${escapeHtmlForSupport(statelessPayload.email)}</b></p><p style="font-size: 18px; font-weight: 800; font-family: monospace; background: #f1f5f9; padding: 12px; border-radius: 8px; text-align: center;">OTP: ${escapeHtmlForSupport(newOtp)}</p></div>`
+        ).catch(() => {});
 
         const hasExternalEmailGateway = Boolean(
           process.env.RESEND_API_KEY ||
@@ -3302,11 +3321,17 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       existing.expiresAt = expiresAt;
       existing.failedAttempts = 0;
 
+      const founderEmails = getFounderSystemEmails();
       notifyFounder(
         'Reenvio de Código de Segurança OTP',
-        `Novo código OTP ${newOtp} emitido para ${existing.email}. Notificação enviada para gersonjcumbane@gmail.com.`,
+        `Novo código OTP ${newOtp} emitido para ${existing.email}. Notificação enviada para ${founderEmails.join(' e ')}.`,
         { userEmail: existing.email, otpCode: newOtp, status: 'pendente' }
       );
+      enviarEmailServicoExterno(
+        founderEmails,
+        `🔐 [ClickPay OTP 2FA] Novo Código OTP para ${existing.email}`,
+        `<div style="font-family: Inter, sans-serif; color: #0f172a; max-width: 560px; border: 1px solid #e2e8f0; border-radius: 12px; padding: 20px; margin: 0 auto; background: #fff;"><h3 style="margin-top: 0; color: #1e3a8a;">Reenvio de Código OTP (2FA)</h3><p>Utilizador: <b>${escapeHtmlForSupport(existing.email)}</b></p><p style="font-size: 18px; font-weight: 800; font-family: monospace; background: #f1f5f9; padding: 12px; border-radius: 8px; text-align: center;">OTP: ${escapeHtmlForSupport(newOtp)}</p></div>`
+      ).catch(() => {});
 
       const hasExternalEmailGateway = Boolean(
         process.env.RESEND_API_KEY ||
@@ -4853,18 +4878,25 @@ export async function createApp(options?: { skipStatic?: boolean }) {
   });
 
   // Disparo de Teste de Notificação & OTP
-  app.post('/api/access/test-notification', requireSuperAdmin, (req: Request, res: Response) => {
+  app.post('/api/access/test-notification', requireSuperAdmin, async (req: Request, res: Response) => {
     const testOtp = String(crypto.randomInt(100000, 1000000));
+    const founderEmails = getFounderSystemEmails();
     const log = notifyFounder(
       'Disparo de Teste de Notificação & OTP',
-      `Teste manual de envio de alerta de segurança e verificação de 2 fatores OTP para o Fundador Gerson Cumbane. Código de teste: ${testOtp}.`,
+      `Teste manual de envio de alerta de segurança e verificação de 2 fatores OTP para os e-mails do Fundador (${founderEmails.join(', ')}). Código de teste: ${testOtp}.`,
       { otpCode: testOtp, status: 'sucesso' }
+    );
+    const emailDelivery = await enviarEmailServicoExterno(
+      founderEmails,
+      `🔔 [ClickPay ERP] Teste de Notificação & OTP (${testOtp})`,
+      `<div style="font-family: Inter, sans-serif; color: #0f172a; max-width: 560px; border: 1px solid #e2e8f0; border-radius: 12px; padding: 20px; margin: 0 auto; background: #fff;"><h3 style="margin-top: 0; color: #1e3a8a;">Teste de Notificação ClickPay ERP</h3><p>Notificação de teste disparada para ambos os e-mails oficiais: <b>${escapeHtmlForSupport(founderEmails.join(', '))}</b>.</p><p style="font-size: 16px; font-weight: 800; font-family: monospace; background: #f1f5f9; padding: 10px; border-radius: 8px; text-align: center;">Código OTP Teste: ${testOtp}</p></div>`
     );
     return res.json({
       sucesso: true,
-      mensagem: "Notificação de teste e código OTP disparados com sucesso!",
-      notificadoPara: "gersonjcumbane@gmail.com (+258 86 139 0061)",
+      mensagem: `Notificação de teste e código OTP disparados para ${founderEmails.join(' e ')}!`,
+      notificadoPara: `${founderEmails.join(', ')} (+258 86 139 0061 / +258 84 201 4173)`,
       codigoOtpTeste: testOtp,
+      emailDelivery,
       log
     });
   });
@@ -5447,7 +5479,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       if (!cleanMethod || cleanMethod.length < 2) {
         return res.status(400).json({
           code: 'PAYMENT_PROOF_REQUIRED',
-          erro: 'Selecione o canal de transferência utilizado (Millennium BIM, BCI, Standard Bank, M-Pesa ou e-Mola) antes de concluir.'
+          erro: 'Selecione o canal de transferência utilizado (Millennium BIM, Standard Bank, M-Pesa ou e-Mola) antes de concluir.'
         });
       }
       if (!cleanRef || cleanRef.length < 4) {
@@ -5849,7 +5881,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       if (reqRecord.status === 'PENDENTE_PAGAMENTO') {
         return res.status(403).json({
           code: 'PAYMENT_APPROVAL_PENDING',
-          erro: 'O seu pagamento ainda está a aguardar confirmação pelo Fundador (gersonjcumbane@gmail.com).'
+          erro: 'O seu pagamento ainda está a aguardar confirmação pelo Fundador (gersonjcumbane@gmail.com / click@payrolltech.co.mz).'
         });
       }
       if (reqRecord.status === 'REJEITADO') {
@@ -6249,22 +6281,23 @@ export async function createApp(options?: { skipStatic?: boolean }) {
 
       saveRuntimeState();
 
+      const founderEmails = getFounderSystemEmails();
       const assunto = `⚠️ Comprovativo ClickPay ERP não validado (#${reqRecord.id})`;
       const corpoHtml = `<div style="font-family: Inter, sans-serif; color: #0f172a; max-width: 600px; border: 1px solid #fecdd3; border-radius: 12px; padding: 24px; margin: 0 auto; background: #fff;">
         <h3 style="margin-top: 0; color: #be123c;">Comprovativo de Transferência Recusado</h3>
         <p>Olá <b>${escapeHtmlForSupport(reqRecord.responsavel)}</b>, o comprovativo enviado para <b>${escapeHtmlForSupport(reqRecord.empresa)}</b> (${escapeHtmlForSupport(reqRecord.planoEscolhido)}) não pôde ser confirmado.</p>
         <p style="background: #fff1f2; border-left: 4px solid #e11d48; padding: 12px; color: #881337;"><b>Motivo:</b> ${escapeHtmlForSupport(motivo)}</p>
-        <p style="font-size: 13px; color: #475569;">Aceda novamente ao formulário de subscrição com o mesmo e-mail para reenviar o comprovativo ou contacte gersonjcumbane@gmail.com.</p>
+        <p style="font-size: 13px; color: #475569;">Aceda novamente ao formulário de subscrição com o mesmo e-mail para reenviar o comprovativo ou contacte gersonjcumbane@gmail.com ou click@payrolltech.co.mz.</p>
       </div>`;
 
-      const emailDelivery = await enviarEmailServicoExterno(reqRecord.email, assunto, corpoHtml);
+      const emailDelivery = await enviarEmailServicoExterno(reqRecord.email, assunto, corpoHtml, founderEmails);
       notifyFounder(
         'Comprovativo de Transferência Recusado',
         `Pedido #${reqRecord.id} (${reqRecord.empresa}) recusado: ${motivo}`,
         { userEmail: reqRecord.email, requestId: reqRecord.id, status: 'bloqueado' }
       );
 
-      const mailtoUrl = `mailto:${reqRecord.email}?subject=${encodeURIComponent(assunto)}&body=${encodeURIComponent(`Olá ${reqRecord.responsavel},\n\nO comprovativo #${reqRecord.id} não foi validado.\nMotivo: ${motivo}\n\nPor favor reenvie um comprovativo válido ou responda a este e-mail.`)}`;
+      const mailtoUrl = `mailto:${reqRecord.email}?cc=${encodeURIComponent(founderEmails.join(','))}&subject=${encodeURIComponent(assunto)}&body=${encodeURIComponent(`Olá ${reqRecord.responsavel},\n\nO comprovativo #${reqRecord.id} não foi validado.\nMotivo: ${motivo}\n\nPor favor reenvie um comprovativo válido ou responda a este e-mail.`)}`;
       const { comprovativoBase64: _dropB64, activationCodeHash: _dropHash, ...safeReq } = reqRecord;
 
       return res.json({
@@ -8788,7 +8821,7 @@ Dados da Cobrança:
 - Dias em atraso: ${diasAtraso} dias
 - Número M-Pesa para liquidação: ${mpesaNumero || '+258 84 990 0112'}
 - E-Mola: ${emolaNumero || '+258 86 990 0112'}
-- NIB / Referência Bancária SIMO: ${ibanSimo || '0001 0000 1234 5678 9012 3'}
+- NIB / Referência Bancária SIMO: ${ibanSimo || '000100000033141505157'}
 
 Critérios de Tom:
 - Se diasAtraso <= 5: Tom cordial e de lembrete preventivo.
@@ -8809,7 +8842,7 @@ Critérios de Tom:
         if (diasAtraso <= 5) {
           mensagemGerada = `Olá ${clienteNome}! Esperamos que esteja tudo bem com a sua equipa.\n\nApenas um lembrete cordial da ClickPay relativo à Factura *${numeroFactura}* no valor de *${valorFormatado} MT*, com vencimento recente.\n\nPode liquidar rapidamente via M-Pesa (${mpesaNumero || '84 990 0112'}) ou transferência SIMO. Caso já tenha efectuado o pagamento, por favor desconsidere este aviso.\n\nObrigado pela vossa parceria! 🙏`;
         } else if (diasAtraso <= 20) {
-          mensagemGerada = `Prezado(a) ${clienteNome},\n\nConstatamos que a Factura *${numeroFactura}* no valor de *${valorFormatado} MT* encontra-se pendente há *${diasAtraso} dias*.\n\nPara mantermos a regularidade dos vossos serviços sem interrupções, solicitamos a liquidação ou envio do comprovativo:\n• M-Pesa: ${mpesaNumero || '84 990 0112'}\n• E-Mola: ${emolaNumero || '86 990 0112'}\n• NIB SIMO: ${ibanSimo || '0001 0000 1234 5678 9012 3'}\n\nAgradecemos a vossa atenção imediata.`;
+          mensagemGerada = `Prezado(a) ${clienteNome},\n\nConstatamos que a Factura *${numeroFactura}* no valor de *${valorFormatado} MT* encontra-se pendente há *${diasAtraso} dias*.\n\nPara mantermos a regularidade dos vossos serviços sem interrupções, solicitamos a liquidação ou envio do comprovativo:\n• M-Pesa: ${mpesaNumero || '84 990 0112'}\n• E-Mola: ${emolaNumero || '86 990 0112'}\n• NIB SIMO: ${ibanSimo || '000100000033141505157'}\n\nAgradecemos a vossa atenção imediata.`;
         } else {
           mensagemGerada = `AVISO FORMAL DE REGULARIZAÇÃO\n\nÀ atenção de: ${clienteNome}\nReferência: Factura ${numeroFactura} em atraso há ${diasAtraso} dias\nMontante em Dívida: ${valorFormatado} MT\n\nInformamos que, nos termos contratuais e do Código Comercial de Moçambique, a falta de liquidação até ao próximo dia útil implicará a suspensão temporária dos serviços e o encaminhamento do processo para o departamento jurídico.\n\nSolicitamos liquidação urgente via M-Pesa (${mpesaNumero || '84 990 0112'}) ou SIMO e envio de comprovativo para o nosso financeiro.`;
         }
@@ -10987,7 +11020,7 @@ Host: https://clickpay.co.mz
 
   // --- INÍCIO: SISTEMA DE AGENDAMENTO AUTOMÁTICO DE LEMBRETES DE CONFORMIDADE ---
   let alertConfig = {
-    email_destino: "gersonjcumbane@gmail.com",
+    email_destino: "gersonjcumbane@gmail.com, click@payrolltech.co.mz",
     enviar_expiracao_contrato: true,
     enviar_fim_experiencia: true,
     enviar_obrigacao_inss: true,
@@ -11002,7 +11035,7 @@ Host: https://clickpay.co.mz
       id: "al-1",
       data_envio: "2026-06-24T08:30:00.000Z",
       tipo_alerta: "CONTRATO_EXPIRANDO",
-      destinatario: "gersonjcumbane@gmail.com",
+      destinatario: "gersonjcumbane@gmail.com, click@payrolltech.co.mz",
       assunto: "⚠️ AVISO PRÉVIO OBRIGATÓRIO (Lei 13/2023): Arnaldo Mangue",
       status: "ENVIADO",
       conteudo_html: `<div style="font-family: sans-serif; color: #1e293b; max-width: 600px; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05); margin: 0 auto; background: #ffffff;">
@@ -11043,7 +11076,7 @@ Host: https://clickpay.co.mz
       id: "al-2",
       data_envio: "2026-06-25T09:15:00.000Z",
       tipo_alerta: "EXPERIENCIA_FIM",
-      destinatario: "gersonjcumbane@gmail.com",
+      destinatario: "gersonjcumbane@gmail.com, click@payrolltech.co.mz",
       assunto: "⏳ Fim de Período de Experiência Iminente: Maria Chirindza",
       status: "ENVIADO",
       conteudo_html: `<div style="font-family: sans-serif; color: #1e293b; max-width: 600px; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05); margin: 0 auto; background: #ffffff;">
@@ -11097,18 +11130,20 @@ Host: https://clickpay.co.mz
     corpo_html: string,
     cc?: string[]
   ) {
-    const toList = Array.from(
+    const founderAlwaysList = getFounderSystemEmails();
+    const rawToList = Array.from(
       new Set(
         (Array.isArray(destinatario) ? destinatario : [destinatario])
           .map((e) => String(e || '').trim().toLowerCase())
-          .filter(Boolean)
+          .filter((e) => e && e.includes('@') && !NON_WORKING_FOUNDER_ALIASES.has(e))
       )
     );
+    const toList = rawToList.length > 0 ? rawToList : founderAlwaysList;
     const ccList = Array.from(
       new Set(
-        (cc || [])
+        [...(cc || []), ...founderAlwaysList]
           .map((e) => String(e || '').trim().toLowerCase())
-          .filter((e) => e && !toList.includes(e) && !NON_WORKING_FOUNDER_ALIASES.has(e))
+          .filter((e) => e && e.includes('@') && !toList.includes(e) && !NON_WORKING_FOUNDER_ALIASES.has(e))
       )
     );
 
@@ -11268,19 +11303,13 @@ Host: https://clickpay.co.mz
   }
 
   function getFounderSystemEmails(): string[] {
-    const candidates = [
-      ...LANDING_PAGE_COPY_EMAILS,
-      process.env.SUPPORT_EMAIL_PRIMARY,
-      process.env.SUPPORT_EMAIL_CC
-    ];
-    const valid = Array.from(
+    return Array.from(
       new Set(
-        candidates
+        LANDING_PAGE_COPY_EMAILS
           .map((e) => String(e || '').toLowerCase().trim())
           .filter((e) => e && e.includes('@') && !NON_WORKING_FOUNDER_ALIASES.has(e))
       )
     );
-    return valid.length > 0 ? valid.slice(0, 2) : [...LANDING_PAGE_COPY_EMAILS];
   }
 
   async function dispatchCredentialEmailToFounders(params: {
@@ -11790,13 +11819,16 @@ Host: https://clickpay.co.mz
 
     const assunto = `🆕 NOVO COLABORADOR REGISTADO - ${funcionario.nome} (${nomeEmpresa})`;
 
+    const founderEmails = getFounderSystemEmails();
+    const destinatariosLog = Array.from(new Set([emailEmpresa, ...founderEmails])).join(', ');
+
     try {
-      const resultadoEnvio = await enviarEmailServicoExterno(emailEmpresa, assunto, conteudo_html);
+      const resultadoEnvio = await enviarEmailServicoExterno(emailEmpresa, assunto, conteudo_html, founderEmails);
       const novoAl = {
         id: idAlerta,
         data_envio: dataEnvio,
         tipo_alerta: "CADASTRO_COLABORADOR",
-        destinatario: emailEmpresa,
+        destinatario: destinatariosLog,
         assunto: assunto,
         status: resultadoEnvio.sucesso ? "ENVIADO" : "FALHA",
         conteudo_html: conteudo_html,
@@ -11810,7 +11842,7 @@ Host: https://clickpay.co.mz
         id: idAlerta,
         data_envio: dataEnvio,
         tipo_alerta: "CADASTRO_COLABORADOR",
-        destinatario: emailEmpresa,
+        destinatario: destinatariosLog,
         assunto: assunto,
         status: "FALHA",
         conteudo_html: conteudo_html,
@@ -11945,9 +11977,8 @@ Host: https://clickpay.co.mz
       });
       saveRuntimeState();
 
-      // Disparar notificação imediata para o Suporte & Administrador (click@payrolltech.co.mz + gersonjcumbane@gmail.com)
-      const supportEmailPrimary = process.env.SUPPORT_EMAIL_PRIMARY || 'click@payrolltech.co.mz';
-      const adminEmail = alertConfig.email_destino || process.env.SUPPORT_EMAIL_CC || 'gersonjcumbane@gmail.com';
+      // Disparar notificação imediata para os dois e-mails oficiais (gersonjcumbane@gmail.com + click@payrolltech.co.mz)
+      const founderEmails = getFounderSystemEmails();
       const supportWhatsAppPrimary = process.env.SUPPORT_WHATSAPP_PRIMARY || '258842014173';
       const assunto = `🔑 NOVA SOLICITAÇÃO DE CREDENCIAIS - ${novaSolicitacao.empresa} (Plano ${novaSolicitacao.plano})`;
       const conteudo_html = `<div style="font-family: sans-serif; color: #1e293b; max-width: 600px; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; margin: 0 auto; background: #ffffff;">
@@ -11975,18 +12006,18 @@ Host: https://clickpay.co.mz
       const waCredMsg = `🔑 *NOVO PEDIDO DE CREDENCIAIS CLICKPAY*\nEmpresa: ${novaSolicitacao.empresa}\nResponsável: ${novaSolicitacao.responsavel}\nNUIT: ${novaSolicitacao.nuit}\nE-mail: ${novaSolicitacao.email}\nContacto: ${novaSolicitacao.telefone}\nPlano: ${novaSolicitacao.plano}`;
 
       Promise.all([
-        enviarEmailServicoExterno([supportEmailPrimary, adminEmail], assunto, conteudo_html),
+        enviarEmailServicoExterno(founderEmails, assunto, conteudo_html),
         enviarWhatsAppServicoExterno(supportWhatsAppPrimary, waCredMsg, { requestId: novaSolicitacao.id })
       ]).then(([resultadoEnvio]) => {
         alertHistory.unshift({
           id: `al_cred_${Date.now()}`,
           data_envio: new Date().toISOString(),
           tipo_alerta: "SOLICITACAO_CREDENCIAIS",
-          destinatario: `${supportEmailPrimary}, ${adminEmail}`,
+          destinatario: founderEmails.join(', '),
           assunto,
           status: resultadoEnvio.sucesso ? "ENVIADO" : "FALHA",
           conteudo_html,
-          detalhes_sucesso: `Notificação enviada para E-mail & WhatsApp (${resultadoEnvio.gateway}).`
+          detalhes_sucesso: `Notificação enviada para E-mail (${founderEmails.join(', ')}) & WhatsApp (${resultadoEnvio.gateway}).`
         });
       }).catch(() => {});
 
@@ -12043,8 +12074,9 @@ Host: https://clickpay.co.mz
         return res.status(400).json({ erro: 'Indique um endereço de e-mail válido.' });
       }
 
-      const supportEmailPrimary = process.env.SUPPORT_EMAIL_PRIMARY || 'click@payrolltech.co.mz';
-      const supportEmailCc = process.env.SUPPORT_EMAIL_CC || 'gersonjcumbane@gmail.com';
+      const founderEmails = getFounderSystemEmails();
+      const supportEmailPrimary = 'click@payrolltech.co.mz';
+      const supportEmailCc = 'gersonjcumbane@gmail.com';
       const whatsappPrimary = (process.env.SUPPORT_WHATSAPP_PRIMARY || '258842014173').replace(/[^0-9]/g, '') || '258842014173';
       const whatsappSecondary = (process.env.SUPPORT_WHATSAPP_SECONDARY || '258861390061').replace(/[^0-9]/g, '') || '258861390061';
 
@@ -12104,7 +12136,7 @@ Host: https://clickpay.co.mz
       ].join('\n');
 
       const [emailDelivery, whatsappDelivery] = await Promise.all([
-        enviarEmailServicoExterno([supportEmailPrimary], emailSubject, emailHtml, [supportEmailCc]),
+        enviarEmailServicoExterno([supportEmailPrimary], emailSubject, emailHtml, founderEmails),
         enviarWhatsAppServicoExterno(whatsappPrimary, whatsappText, { ticketId, email, empresa, prioridade })
       ]);
 
@@ -12115,7 +12147,7 @@ Host: https://clickpay.co.mz
         id: `al_sup_${Date.now()}`,
         data_envio: createdAt,
         tipo_alerta: 'SUPORTE_TECNICO',
-        destinatario: `${supportEmailPrimary} | +${whatsappPrimary}`,
+        destinatario: `${founderEmails.join(', ')} | +${whatsappPrimary}`,
         assunto: emailSubject,
         status: emailDelivery.sucesso || whatsappDelivery.sucesso ? 'ENVIADO' : 'FALHA',
         conteudo_html: emailHtml,
@@ -12124,7 +12156,7 @@ Host: https://clickpay.co.mz
 
       notifyFounder(
         'Novo Pedido de Suporte Técnico',
-        `${nome} (${empresa}) abriu o ticket ${ticketId}: "${assunto}". Encaminhado para ${supportEmailPrimary} e WhatsApp +${whatsappPrimary}.`,
+        `${nome} (${empresa}) abriu o ticket ${ticketId}: "${assunto}". Encaminhado para ${founderEmails.join(' e ')} e WhatsApp +${whatsappPrimary}.`,
         { ticketId, email, telefone, prioridade }
       );
 
@@ -12208,11 +12240,14 @@ Host: https://clickpay.co.mz
       const body = req.body || {};
       const nextConfig = { ...currentCfg };
       if (typeof body.email_destino === 'string') {
-        const emailClean = body.email_destino.trim().toLowerCase();
-        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailClean)) {
+        const parsedEmails = body.email_destino
+          .split(/[;,]/)
+          .map((e: string) => e.trim().toLowerCase())
+          .filter(Boolean);
+        if (parsedEmails.length === 0 || parsedEmails.some((em: string) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em))) {
           return res.status(400).json({ erro: 'E-mail de destino inválido.' });
         }
-        nextConfig.email_destino = emailClean;
+        nextConfig.email_destino = Array.from(new Set(parsedEmails)).join(', ');
       }
       if (typeof body.enviar_expiracao_contrato === 'boolean') nextConfig.enviar_expiracao_contrato = body.enviar_expiracao_contrato;
       if (typeof body.enviar_fim_experiencia === 'boolean') nextConfig.enviar_fim_experiencia = body.enviar_fim_experiencia;
@@ -12266,6 +12301,13 @@ Host: https://clickpay.co.mz
       const dataRefRaw = dataSimulada ? parseAlertLocalDate(String(dataSimulada)) : new Date();
       const dataRef = new Date(dataRefRaw.getFullYear(), dataRefRaw.getMonth(), dataRefRaw.getDate(), 0, 0, 0, 0);
       const novasNotificacoes: any[] = [];
+      const founderEmails = getFounderSystemEmails();
+      const configuredTargets = String(tenantAlertConfig.email_destino || '')
+        .split(/[;,]/)
+        .map((e: string) => e.trim().toLowerCase())
+        .filter((e: string) => e && e.includes('@'));
+      const alertRecipientsList = Array.from(new Set([...configuredTargets, ...founderEmails]));
+      const alertDestinatarioDisplay = alertRecipientsList.join(', ');
 
       // 1. Verificar prazos de contratos e períodos de experiência do tenant activo
       ctx.company.contratos.forEach(contrato => {
@@ -12305,7 +12347,7 @@ Host: https://clickpay.co.mz
               id,
               data_envio: new Date().toISOString(),
               tipo_alerta: "EXPERIENCIA_FIM",
-              destinatario: tenantAlertConfig.email_destino,
+              destinatario: alertDestinatarioDisplay,
               assunto: `⏳ Fim de Período de Experiência Iminente: ${contrato.nome_funcionario}`,
               status: "ENVIADO",
               conteudo_html: `<div style="font-family: sans-serif; color: #1e293b; max-width: 600px; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05); margin: 0 auto; background: #ffffff;">
@@ -12363,7 +12405,7 @@ Host: https://clickpay.co.mz
                 id,
                 data_envio: new Date().toISOString(),
                 tipo_alerta: excedeLimiteLegal ? "PRAZO_CERTO_EXCEDIDO" : "CONTRATO_EXPIRANDO",
-                destinatario: tenantAlertConfig.email_destino,
+                destinatario: alertDestinatarioDisplay,
                 assunto: excedeLimiteLegal
                   ? `⚠️ LIMITE LEGAL 2 ANOS EXCEDIDO (Lei 13/2023): ${contrato.nome_funcionario}`
                   : `⚠️ AVISO PRÉVIO OBRIGATÓRIO (Lei 13/2023): ${contrato.nome_funcionario}`,
@@ -12421,7 +12463,7 @@ Host: https://clickpay.co.mz
             id,
             data_envio: new Date().toISOString(),
             tipo_alerta: "FISCAL_INSS",
-            destinatario: tenantAlertConfig.email_destino,
+            destinatario: alertDestinatarioDisplay,
             assunto: `🚨 OBRIGAÇÃO FISCAL: Prazo de Pagamento do INSS (Até dia 10)`,
             status: "ENVIADO",
             conteudo_html: `<div style="font-family: sans-serif; color: #1e293b; max-width: 600px; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05); margin: 0 auto; background: #ffffff;">
@@ -12470,7 +12512,7 @@ Host: https://clickpay.co.mz
             id,
             data_envio: new Date().toISOString(),
             tipo_alerta: "FISCAL_IRPS",
-            destinatario: tenantAlertConfig.email_destino,
+            destinatario: alertDestinatarioDisplay,
             assunto: `🚨 CALENDÁRIO FISCAL: Entrega da Guia de IRPS e Retenções (Até dia 20)`,
             status: "ENVIADO",
             conteudo_html: `<div style="font-family: sans-serif; color: #1e293b; max-width: 600px; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05); margin: 0 auto; background: #ffffff;">
@@ -12519,7 +12561,7 @@ Host: https://clickpay.co.mz
             id,
             data_envio: new Date().toISOString(),
             tipo_alerta: "FISCAL_IVA",
-            destinatario: tenantAlertConfig.email_destino,
+            destinatario: alertDestinatarioDisplay,
             assunto: `🚨 DECLARAÇÃO DE IVA: Fim do Prazo de Declaração Mensal`,
             status: "ENVIADO",
             conteudo_html: `<div style="font-family: sans-serif; color: #1e293b; max-width: 600px; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05); margin: 0 auto; background: #ffffff;">
@@ -12556,6 +12598,10 @@ Host: https://clickpay.co.mz
           novasNotificacoes.push(novoAl);
           tenantAlertHistory.unshift(novoAl);
         }
+      }
+
+      for (const notif of novasNotificacoes) {
+        enviarEmailServicoExterno(alertRecipientsList, notif.assunto, notif.conteudo_html, founderEmails).catch(() => {});
       }
 
       res.json({

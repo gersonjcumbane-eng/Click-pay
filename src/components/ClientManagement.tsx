@@ -1765,7 +1765,7 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
           </div>
         ) : paymentProofs.length === 0 ? (
           <div className="py-6 px-4 bg-slate-50 border border-dashed border-slate-200 rounded-xl text-center text-xs text-slate-500">
-            Ainda não existem pedidos pendentes de validação de transferência. Quando um cliente submeter um comprovativo no registo, aparecerá aqui e será enviado para <b>gersonjcumbane@gmail.com</b>.
+            Ainda não existem pedidos pendentes de validação de transferência. Quando um cliente submeter um comprovativo no registo, aparecerá aqui e será enviado para <b>gersonjcumbane@gmail.com</b> e <b>click@payrolltech.co.mz</b>.
           </div>
         ) : (
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
@@ -3035,14 +3035,10 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
                       <span className="font-bold text-slate-950 block uppercase tracking-wide">
                         Coordenadas Bancárias &amp; Carteiras Móveis (ClickPay Moçambique, Lda)
                       </span>
-                      <div className="grid grid-cols-3 gap-2 pt-0.5 font-mono tabular-nums text-[8.5px] text-slate-800">
+                      <div className="grid grid-cols-2 gap-2 pt-0.5 font-mono tabular-nums text-[8.5px] text-slate-800">
                         <div className="p-1.5 bg-white border border-slate-200">
                           <b className="text-slate-950 block">MILLENNIUM BIM</b>
-                          Conta: 9944-8833-MZ · NIB: 0001 0000 9944 8833 01
-                        </div>
-                        <div className="p-1.5 bg-white border border-slate-200">
-                          <b className="text-slate-950 block">BCI FOMENTO</b>
-                          Conta: 1122-3344-MZ · NIB: 0008 0000 1122 3344 02
+                          NIB: 000100000033141505157 · Titular: ClickPay Moçambique, Lda
                         </div>
                         <div className="p-1.5 bg-white border border-slate-200">
                           <b className="text-slate-950 block">PAGAMENTOS ONLINE</b>

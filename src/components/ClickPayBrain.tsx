@@ -112,7 +112,7 @@ export const ClickPayBrain: React.FC<ClickPayBrainProps> = ({ company, onNavigat
           canal: selectedDebt.canal,
           mpesaNumero: company.telefone || '+258 84 990 0112',
           emolaNumero: '+258 86 990 0112',
-          ibanSimo: '0001 0000 1234 5678 9012 3'
+          ibanSimo: '000100000033141505157'
         })
       });
       if (!(res.headers.get('content-type') || '').includes('application/json')) return;
