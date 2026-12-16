@@ -60,6 +60,17 @@ if (typeof window !== 'undefined') {
     }
   });
 }
+export async function ensureFreshFirebaseToken(): Promise<string> {
+  if (typeof window === 'undefined' || !auth.currentUser) return '';
+  try {
+    const idTok = await auth.currentUser.getIdToken();
+    setMemoryFirebaseToken(idTok);
+    return idTok;
+  } catch {
+    return '';
+  }
+}
+
 export { doc, getDocFromServer, setDoc, getDocs, collection, deleteDoc, onSnapshot, query, where, limit };
 
 export enum OperationType {
@@ -972,6 +983,45 @@ export async function authenticateClientInFirebase(
     }
   } catch (err) {
     console.warn('Firestore saas_clients auth lookup warning:', err);
+  }
+
+  try {
+    const qErp = query(collection(db, 'erp_clients'), where('email', '==', emailNorm));
+    const snapErp = await getDocs(qErp);
+    for (const d of snapErp.docs) {
+      const data: any = d.data();
+      const docIdStr = String(data.id || d.id || '');
+      const isAutoProvisionedDoc =
+        docIdStr.startsWith('cli_google_') ||
+        docIdStr.startsWith('cli_fb_') ||
+        docIdStr.startsWith('cli_pending_');
+      const storedPass = String(data.passwordHash || '');
+      const passMatches =
+        firebaseAuthOk ||
+        (await verifyPassword(passTrim, storedPass)) ||
+        (await verifyPassword(passRaw, storedPass));
+      if (passMatches) {
+        const rawSt = String(data.subscription_status || 'pendente').toLowerCase();
+        const normSt: 'ativo' | 'suspenso' | 'pendente' =
+          rawSt === 'ativo' ? 'ativo' : rawSt === 'suspenso' ? 'suspenso' : 'pendente';
+        if (normSt !== 'ativo' || isAutoProvisionedDoc) {
+          return { ok: false, pendingApproval: true };
+        }
+        return {
+          ok: true,
+          client: {
+            id: data.id || d.id,
+            email: emailNorm,
+            companyName: data.nome || 'Empresa ClickPay',
+            plan: mapPlan(data.subscription_plan),
+            status: normSt,
+            nuit: data.nuit || ''
+          }
+        };
+      }
+    }
+  } catch (err) {
+    console.warn('Firestore erp_clients auth lookup warning:', err);
   }
 
   if (firebaseAuthOk) {

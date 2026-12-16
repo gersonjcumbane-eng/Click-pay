@@ -51,7 +51,8 @@ import {
   purgeUnauthorizedAndNamedEntitiesFromFirestore,
   authorizeGmailSender,
   signInWithGoogleAccount,
-  sendFirebasePasswordResetEmail
+  sendFirebasePasswordResetEmail,
+  ensureFreshFirebaseToken
 } from '../lib/firebase';
 import { getDefaultNextBillingDate, baseDadosClientes } from '../db_tax';
 import { scanFileForMalware } from '../lib/security';
@@ -772,9 +773,14 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
       showError('Por favor, defina o e-mail e a palavra-passe do utilizador.');
       return;
     }
+    if (newFbPassword.trim().length < 6) {
+      showError('A palavra-passe deve ter no mínimo 6 caracteres.');
+      return;
+    }
     const emailNorm = newFbEmail.toLowerCase().trim();
     const targetCompanyId = newFbCompanyId || (clients[0]?.id || 'cli_bronze');
     try {
+      await ensureFreshFirebaseToken();
       const res = await fetch('/api/firebase-auth/users', {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
@@ -831,12 +837,13 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
   };
 
   const handleUpdateFbUser = async (email: string) => {
-    if (!editingUserPassword) {
-      showError('Defina a nova palavra-passe de acesso.');
+    if (!editingUserPassword || editingUserPassword.trim().length < 6) {
+      showError('Defina uma nova palavra-passe com pelo menos 6 caracteres.');
       return;
     }
     const emailNorm = String(email || '').toLowerCase().trim();
     try {
+      await ensureFreshFirebaseToken();
       const res = await fetch('/api/firebase-auth/users', {
         method: 'PUT',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
@@ -1134,6 +1141,7 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
 
     try {
       setAddingClient(true);
+      await ensureFreshFirebaseToken();
       const res = await fetch('/api/clients', {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
@@ -1269,6 +1277,7 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
     }
     try {
       setUpdatingSubscription(true);
+      await ensureFreshFirebaseToken();
       const res = await fetch('/api/clients/update-subscription', {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
@@ -1414,6 +1423,7 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
 
     try {
       setConfirmingProofId(proof.id);
+      await ensureFreshFirebaseToken();
       const res = await fetch(`/api/admin/payment-proofs/${encodeURIComponent(proof.id)}/confirm`, {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),

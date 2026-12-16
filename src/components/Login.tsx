@@ -214,9 +214,11 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
     };
 
     try {
-      const firebaseIdToken = auth.currentUser
-        ? await auth.currentUser.getIdToken().catch(() => undefined)
-        : undefined;
+      const currentAuthEmail = String(auth.currentUser?.email || '').toLowerCase().trim();
+      const firebaseIdToken =
+        auth.currentUser && currentAuthEmail === cleanEmail
+          ? await auth.currentUser.getIdToken().catch(() => undefined)
+          : undefined;
       const response = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -265,7 +267,8 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
           if (typeof data.firebaseIdToken === 'string' && data.firebaseIdToken.length >= 20) {
             setMemoryFirebaseToken(data.firebaseIdToken);
           }
-          if (!auth.currentUser && cleanPassword) {
+          const currentAuthEmail = String(auth.currentUser?.email || '').toLowerCase().trim();
+          if ((!auth.currentUser || currentAuthEmail !== cleanEmail) && cleanPassword) {
             signInWithEmailAndPassword(auth, cleanEmail, cleanPassword).catch(() => {});
           }
           persistUserSession(data.token, data.usuario, cleanEmail);
@@ -355,7 +358,8 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
           if (typeof data.firebaseIdToken === 'string' && data.firebaseIdToken.length >= 20) {
             setMemoryFirebaseToken(data.firebaseIdToken);
           }
-          if (!auth.currentUser && cleanEmail && cleanPassword) {
+          const currentAuthEmail = String(auth.currentUser?.email || '').toLowerCase().trim();
+          if ((!auth.currentUser || currentAuthEmail !== cleanEmail) && cleanEmail && cleanPassword) {
             signInWithEmailAndPassword(auth, cleanEmail, cleanPassword).catch(() => {});
           }
           persistUserSession(data.token, data.usuario, cleanEmail);

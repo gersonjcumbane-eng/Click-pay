@@ -7,5 +7,6 @@
   "messagingSenderId": "492655395269",
   "measurementId": "",
   "oAuthClientId": "492655395269-uei4qr097d7fvbier7mqj2df9ini2v4r.apps.googleusercontent.com",
-  "recaptchaSiteKey": ""
+  "recaptchaSiteKey": "",
+  "firestoreDatabaseId": "ai-studio-payrolltechmz-673532dd-d855-41df-b5e3-8559e94940a5"
 }

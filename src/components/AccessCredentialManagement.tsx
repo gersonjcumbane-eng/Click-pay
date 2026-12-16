@@ -42,6 +42,7 @@ import { useToast, useConfirm } from '../context/ToastContext';
 import { getAuthHeaders, isFounderUser, hasGmailAuthorization } from '../lib/authSession';
 import {
   auth,
+  ensureFreshFirebaseToken,
   updateLocalVaultPassword,
   syncUpdatedCredentialsToFirestore,
   purgeEntityFromFirestore,
@@ -131,12 +132,14 @@ export default function AccessCredentialManagement({
   const [loading, setLoading] = useState<boolean>(true);
 
   // 4. Modal de Geração Automática de Credenciais
+  const [clientsPortfolio, setClientsPortfolio] = useState<Array<{ id: string; nome: string; nuit?: string; subscription_plan?: string; email?: string }>>([]);
   const [showGenModal, setShowGenModal] = useState<boolean>(false);
   const [genNome, setGenNome] = useState<string>('');
   const [genEmail, setGenEmail] = useState<string>('');
-  const [genRole, setGenRole] = useState<string>('GESTOR_RH');
+  const [genRole, setGenRole] = useState<string>('CLIENTE_EMPRESA');
   const [genPlan, setGenPlan] = useState<string>('Silver');
   const [genPhone, setGenPhone] = useState<string>('+258 84 ');
+  const [genCompanyId, setGenCompanyId] = useState<string>('');
   const [generating, setGenerating] = useState<boolean>(false);
   const [generatedResult, setGeneratedResult] = useState<any | null>(null);
 
@@ -262,6 +265,15 @@ export default function AccessCredentialManagement({
       } else {
         const errData = await res.json().catch(() => ({}));
         showError(errData.erro || 'Não foi possível carregar os dados de acesso.');
+      }
+      const clientsRes = await fetch('/api/clients', { headers: getAuthHeaders() }).catch(() => null);
+      if (clientsRes && clientsRes.ok) {
+        const cList = await clientsRes.json().catch(() => []);
+        if (Array.isArray(cList)) {
+          setClientsPortfolio(
+            cList.filter((c: any) => c && c.id && c.nome)
+          );
+        }
       }
     } catch (err) {
       console.warn('Erro ao carregar visão geral de acessos:', err);
@@ -563,6 +575,8 @@ export default function AccessCredentialManagement({
     }
     setGenerating(true);
     try {
+      await ensureFreshFirebaseToken();
+      const selectedCompany = clientsPortfolio.find((c) => c.id === genCompanyId);
       const res = await fetch('/api/access/auto-generate-credential', {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
@@ -572,7 +586,8 @@ export default function AccessCredentialManagement({
           role: genRole,
           plan: genPlan,
           phone: genPhone.trim(),
-          companyName: company.nome
+          companyId: genCompanyId || undefined,
+          companyName: selectedCompany?.nome || genNome.trim()
         })
       });
       const data = await res.json();
@@ -630,6 +645,7 @@ export default function AccessCredentialManagement({
         }
         setGenNome('');
         setGenEmail('');
+        setGenCompanyId('');
         loadData();
       } else {
         showError(data.erro || 'Erro ao gerar credenciais.');
@@ -761,6 +777,7 @@ export default function AccessCredentialManagement({
 
     setRotatingUserId(u.id);
     try {
+      await ensureFreshFirebaseToken();
       const res = await fetch(`/api/access/users/${u.id}/rotate-password`, {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' })
@@ -863,6 +880,7 @@ export default function AccessCredentialManagement({
 
     setProvisioningPackages(true);
     try {
+      await ensureFreshFirebaseToken();
       const res = await fetch('/api/access/provision-package-credentials', {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' })
@@ -959,6 +977,7 @@ export default function AccessCredentialManagement({
 
     setUpdatingCreds(true);
     try {
+      await ensureFreshFirebaseToken();
       if (editingUser) {
         const patchRes = await fetch(`/api/access/users/${editingUser.id}`, {
           method: 'PATCH',
@@ -2062,16 +2081,37 @@ Os e-mails do Fundador (gersonjcumbane@gmail.com e click@payrolltech.co.mz) são
                       type="text"
                       required
                       value={genNome}
-                      onChange={(e) => {
-                        setGenNome(e.target.value);
-                        if (!genEmail) {
-                          const clean = e.target.value.toLowerCase().replace(/[^a-z0-9]/g, '.');
-                          if (clean) setGenEmail(`${clean}@clickpay.co.mz`);
-                        }
-                      }}
-                      placeholder="Ex: Marta Manjate"
+                      onChange={(e) => setGenNome(e.target.value)}
+                      placeholder="Ex: Protótipo, Lda. ou Marta Manjate"
                       className="w-full px-3.5 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-blue-900"
                     />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold text-slate-800">Empresa Cliente / Contexto (Opcional)</label>
+                    <select
+                      value={genCompanyId}
+                      onChange={(e) => {
+                        const nextCid = e.target.value;
+                        setGenCompanyId(nextCid);
+                        const chosen = clientsPortfolio.find((c) => c.id === nextCid);
+                        if (chosen) {
+                          if (!genNome.trim()) setGenNome(chosen.nome);
+                          if (!genEmail.trim() && chosen.email && chosen.id !== 'cli_founders') {
+                            setGenEmail(chosen.email);
+                          }
+                          if (chosen.subscription_plan) setGenPlan(chosen.subscription_plan);
+                        }
+                      }}
+                      className="w-full px-3.5 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-blue-900"
+                    >
+                      <option value="">-- Criar / Associar automaticamente pelo E-mail --</option>
+                      {clientsPortfolio.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.nome} {c.nuit ? `(NUIT ${c.nuit})` : ''}
+                        </option>
+                      ))}
+                    </select>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -2082,7 +2122,7 @@ Os e-mails do Fundador (gersonjcumbane@gmail.com e click@payrolltech.co.mz) são
                         required
                         value={genEmail}
                         onChange={(e) => setGenEmail(e.target.value)}
-                        placeholder="Ex: marta.manjate@clickpay.co.mz"
+                        placeholder="Ex: cliente@empresa.co.mz"
                         className="w-full px-3.5 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-blue-900"
                       />
                     </div>
@@ -2107,10 +2147,10 @@ Os e-mails do Fundador (gersonjcumbane@gmail.com e click@payrolltech.co.mz) são
                         onChange={(e) => setGenRole(e.target.value)}
                         className="w-full px-3.5 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-blue-900"
                       >
+                        <option value="CLIENTE_EMPRESA">Cliente Empresa (Portal Completo)</option>
                         <option value="GESTOR_RH">Gestor de Recursos Humanos & Folha</option>
                         <option value="CONTABILISTA">Contabilista Certificado (PGC & Impostos)</option>
                         <option value="OPERADOR_VENDAS">Operador de Facturação & Vendas</option>
-                        <option value="CLIENTE_EMPRESA">Cliente Empresa (Portal Completo)</option>
                       </select>
                     </div>
 
