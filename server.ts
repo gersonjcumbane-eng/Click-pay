@@ -9772,37 +9772,89 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
 
       let parsedData: any = null;
 
-      if (cleanBase64 === 'demo_base64_invoice') {
-        parsedData = {
-          naturezaOperacao: 'COMPRA',
-          tipoDocumentoCodigo: 'FR',
-          tipoDocumentoNome: 'Factura-Recibo (Pronto Pagamento)',
-          documentoLiquidado: true,
-          emitenteNome: 'TotalEnergies Marketing Moçambique SA',
-          emitenteNuit: '400012938',
-          adquirenteNome: tenantInfo.nome,
-          adquirenteNuit: tenantInfo.nuit || '400991122',
-          contraparteNome: 'TotalEnergies Marketing Moçambique SA',
-          contraparteNuit: '400012938',
-          fornecedor: 'TotalEnergies Marketing Moçambique SA',
-          nuit: '400012938',
-          numeroFactura: `FR-MZ-${Math.floor(100000 + Math.random() * 900000)}`,
-          numeroFacturaReferencia: '',
-          dataEmissao: new Date().toISOString().split('T')[0],
-          descricaoResumo: 'Abastecimento de combustíveis e lubrificantes de frota',
-          categoria: 'Transporte',
-          subtotalMzn: 4500.0,
-          taxaIva: 16,
-          valorIvaMzn: 720.0,
-          retencaoFonteMzn: 0,
-          valorTotalMzn: 5220.0,
-          moeda: 'MZN',
-          metodoPagamento: 'Transferencia_Bancaria',
-          confiancaLeitura: 98,
-          motivoClassificacao: `Emitente "TotalEnergies" difere da sua empresa (${tenantInfo.nome}); classificado como COMPRA paga (Factura-Recibo).`,
-          validoAutoridadeTributaria: true,
-          observacoesFiscais: 'Documento em conformidade com o Artigo 28 do Código do IVA de Moçambique. NUIT de 9 dígitos válido e IVA destacado a 16%.'
-        };
+      if (cleanBase64 === 'demo_base64_invoice' || cleanBase64 === 'demo_base64_venda') {
+        const isVendaDemo = cleanBase64 === 'demo_base64_venda';
+        parsedData = isVendaDemo
+          ? {
+              naturezaOperacao: 'VENDA',
+              tipoDocumentoCodigo: 'FT',
+              tipoDocumentoNome: 'Factura Comercial (A Prazo)',
+              documentoLiquidado: false,
+              emitenteNome: tenantInfo.nome,
+              emitenteNuit: tenantInfo.nuit || '400991122',
+              adquirenteNome: 'MozLog Transportes & Carga Lda',
+              adquirenteNuit: '400445566',
+              contraparteNome: 'MozLog Transportes & Carga Lda',
+              contraparteNuit: '400445566',
+              fornecedor: 'MozLog Transportes & Carga Lda',
+              nuit: '400445566',
+              numeroFactura: `FT-2026/${Math.floor(1000 + Math.random() * 8999)}`,
+              numeroFacturaReferencia: '',
+              dataEmissao: new Date().toISOString().split('T')[0],
+              descricaoResumo: 'Implementação e licenciamento anual de módulo ERP & Contabilidade',
+              categoria: 'Servicos',
+              subtotalMzn: 25000.0,
+              taxaIva: 16,
+              valorIvaMzn: 4000.0,
+              retencaoFonteMzn: 0,
+              taxaRetencao: 0,
+              valorTotalMzn: 29000.0,
+              moeda: 'MZN',
+              metodoPagamento: 'Transferencia_Bancaria',
+              itens: [
+                { descricao: 'Licença Anual Software ERP Empresarial', quantidade: 1, precoUnitarioMzn: 18000.0, taxaIva: 16, totalLinhaMzn: 18000.0 },
+                { descricao: 'Formação e Parametrização PGC-NIRF', quantidade: 1, precoUnitarioMzn: 7000.0, taxaIva: 16, totalLinhaMzn: 7000.0 }
+              ],
+              somaConferida: true,
+              diferencaMatematicaMzn: 0,
+              elegivelIvaDedutivel: true,
+              alertaIvaDedutivel: '',
+              contaPgcSugerida: 'Débito 4.1.1 Clientes ↔ Crédito 7.2 Prestações de Serviços + 4.4.3.3 IVA Liquidado',
+              confiancaLeitura: 99,
+              motivoClassificacao: `Emitente "${tenantInfo.nome}" coincide com a sua empresa; classificado automaticamente como VENDA a prazo (Factura FT).`,
+              validoAutoridadeTributaria: true,
+              observacoesFiscais: 'Factura de venda conforme CIVA Moçambique. NUIT do cliente (400445566) presente e IVA liquidado a 16%.'
+            }
+          : {
+              naturezaOperacao: 'COMPRA',
+              tipoDocumentoCodigo: 'FR',
+              tipoDocumentoNome: 'Factura-Recibo (Pronto Pagamento)',
+              documentoLiquidado: true,
+              emitenteNome: 'TotalEnergies Marketing Moçambique SA',
+              emitenteNuit: '400012938',
+              adquirenteNome: tenantInfo.nome,
+              adquirenteNuit: tenantInfo.nuit || '400991122',
+              contraparteNome: 'TotalEnergies Marketing Moçambique SA',
+              contraparteNuit: '400012938',
+              fornecedor: 'TotalEnergies Marketing Moçambique SA',
+              nuit: '400012938',
+              numeroFactura: `FR-MZ-${Math.floor(100000 + Math.random() * 900000)}`,
+              numeroFacturaReferencia: '',
+              dataEmissao: new Date().toISOString().split('T')[0],
+              descricaoResumo: 'Abastecimento de combustíveis e lubrificantes de frota',
+              categoria: 'Transporte',
+              subtotalMzn: 4500.0,
+              taxaIva: 16,
+              valorIvaMzn: 720.0,
+              retencaoFonteMzn: 0,
+              taxaRetencao: 0,
+              valorTotalMzn: 5220.0,
+              moeda: 'MZN',
+              metodoPagamento: 'Transferencia_Bancaria',
+              itens: [
+                { descricao: 'Gasóleo Aditivado (42 Litros)', quantidade: 42, precoUnitarioMzn: 85.0, taxaIva: 16, totalLinhaMzn: 3570.0 },
+                { descricao: 'Lubrificante Quartz 5W30 (1L)', quantidade: 1, precoUnitarioMzn: 930.0, taxaIva: 16, totalLinhaMzn: 930.0 }
+              ],
+              somaConferida: true,
+              diferencaMatematicaMzn: 0,
+              elegivelIvaDedutivel: true,
+              alertaIvaDedutivel: '',
+              contaPgcSugerida: 'Débito 6.3 FST (Combustível) + 4.4.3.2 IVA Dedutível ↔ Crédito 1.2 Bancos / 4.2.1 Fornecedores',
+              confiancaLeitura: 98,
+              motivoClassificacao: `Emitente "TotalEnergies" difere da sua empresa (${tenantInfo.nome}) e NUIT adquirente coincide; classificado como COMPRA paga (Factura-Recibo).`,
+              validoAutoridadeTributaria: true,
+              observacoesFiscais: 'Documento em conformidade com o Artigo 28 do Código do IVA de Moçambique. NUIT do fornecedor e do adquirente válidos.'
+            };
       } else {
         if (!process.env.DOC_OCR_API_KEY && !process.env.GEMINI_API_KEY) {
           return res.status(503).json({
@@ -9816,7 +9868,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
 - NUIT da Empresa Utilizadora: "${tenantInfo.nuit || 'Não informado'}"
 - Regime Fiscal: "${tenantInfo.regime}"
 
-REGRAS DE CLASSIFICAÇÃO AUTOMÁTICA (CRÍTICAS):
+REGRAS DE CLASSIFICAÇÃO E AUDITORIA AUTOMÁTICA (MOÇAMBIQUE):
 1. Identifique o EMITENTE (cabeçalho/logótipo no topo do documento, quem prestou o serviço ou vendeu) e o ADQUIRENTE/CLIENTE (bloco "Exmo(s) Sr(s)" / "Cliente" / "Para").
 2. Compare com a Empresa Utilizadora ("${tenantInfo.nome}", NUIT "${tenantInfo.nuit || '—'}"):
    - Se a Empresa Utilizadora for o EMITENTE (vendedor/prestador): naturezaOperacao = "VENDA", e a contraparte é o Adquirente/Cliente.
@@ -9828,8 +9880,9 @@ REGRAS DE CLASSIFICAÇÃO AUTOMÁTICA (CRÍTICAS):
    - RC = Recibo de Liquidação / Comprovativo de Pagamento (liquida uma factura, documentoLiquidado = true; extraia numeroFacturaReferencia se mencionar a factura liquidada)
    - NC = Nota de Crédito
    - PF = Factura Pró-Forma / Cotação / Orçamento (não fiscal)
-4. Extraia com rigor datas no formato YYYY-MM-DD, valores numéricos em MZN (converta vírgulas decimais correctamente; 1.500,00 -> 1500), taxa de IVA (0, 5 ou 16), NUIT com 9 dígitos quando presente e a categoria contábil mais adequada.
-5. Atribua uma confiança de 0 a 100 e explique em "motivoClassificacao" por que motivo o documento foi classificado como COMPRA ou VENDA e Fatura ou Recibo.`;
+4. Extraia linhas de itens ("itens": descrição, quantidade, preço unitário, taxa IVA, total linha sem IVA) até 12 linhas principais.
+5. Extraia com rigor datas no formato YYYY-MM-DD, valores numéricos em MZN (converta vírgulas decimais correctamente; 1.500,00 -> 1500), taxa de IVA (0, 5 ou 16), eventual retenção na fonte IRPS/IRPC (20% ou outro valor visível), NUIT com 9 dígitos quando presente e a categoria contábil mais adequada.
+6. Atribua uma confiança de 0 a 100 e explique em "motivoClassificacao" por que motivo o documento foi classificado como COMPRA ou VENDA e Fatura ou Recibo.`;
 
         const inputBlock =
           normalizedMime === 'application/pdf'
@@ -9870,9 +9923,23 @@ REGRAS DE CLASSIFICAÇÃO AUTOMÁTICA (CRÍTICAS):
                     taxaIva: { type: 'number' },
                     valorIvaMzn: { type: 'number' },
                     retencaoFonteMzn: { type: 'number' },
+                    taxaRetencao: { type: 'number' },
                     valorTotalMzn: { type: 'number' },
                     moeda: { type: 'string' },
                     metodoPagamento: { type: 'string' },
+                    itens: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        properties: {
+                          descricao: { type: 'string' },
+                          quantidade: { type: 'number' },
+                          precoUnitarioMzn: { type: 'number' },
+                          taxaIva: { type: 'number' },
+                          totalLinhaMzn: { type: 'number' }
+                        }
+                      }
+                    },
                     confiancaLeitura: { type: 'number' },
                     motivoClassificacao: { type: 'string' },
                     validoAutoridadeTributaria: { type: 'boolean' },
@@ -9956,18 +10023,54 @@ REGRAS DE CLASSIFICAÇÃO AUTOMÁTICA (CRÍTICAS):
             : emitenteNuitClean || String(aiRaw.emitenteNuit || '').trim();
 
         const taxaIva = Number.isFinite(Number(aiRaw.taxaIva)) ? Math.max(0, Number(aiRaw.taxaIva)) : 16;
-        const totalMzn = Math.max(0, Number(aiRaw.valorTotalMzn) || 0);
+        const retencaoMzn = Math.max(0, Number(aiRaw.retencaoFonteMzn) || 0);
+        const rawTotal = Math.max(0, Number(aiRaw.valorTotalMzn) || 0);
         let subtotalMzn = Math.max(0, Number(aiRaw.subtotalMzn) || 0);
         let valorIvaMzn = Math.max(0, Number(aiRaw.valorIvaMzn) || 0);
-        if (subtotalMzn <= 0 && totalMzn > 0) {
-          subtotalMzn = Number((totalMzn / (1 + taxaIva / 100)).toFixed(2));
+        if (subtotalMzn <= 0 && rawTotal > 0) {
+          subtotalMzn = Number(((rawTotal + retencaoMzn) / (1 + taxaIva / 100)).toFixed(2));
         }
-        if (valorIvaMzn <= 0 && totalMzn > subtotalMzn) {
-          valorIvaMzn = Number((totalMzn - subtotalMzn).toFixed(2));
+        if (valorIvaMzn <= 0 && rawTotal > subtotalMzn) {
+          valorIvaMzn = Number((rawTotal + retencaoMzn - subtotalMzn).toFixed(2));
         }
+
+        const totalMzn = rawTotal > 0 ? rawTotal : Number((subtotalMzn + valorIvaMzn - retencaoMzn).toFixed(2));
+        const expectedTotal = Number((subtotalMzn + valorIvaMzn - retencaoMzn).toFixed(2));
+        const diferencaMatematicaMzn = Number(Math.abs(totalMzn - expectedTotal).toFixed(2));
+        const somaConferida = diferencaMatematicaMzn <= 1.5;
 
         const tipoCodigoRaw = String(aiRaw.tipoDocumentoCodigo || 'FT').toUpperCase().trim();
         const tipoDocumentoCodigo = ['FT', 'FR', 'VD', 'RC', 'NC', 'PF'].includes(tipoCodigoRaw) ? tipoCodigoRaw : 'FT';
+
+        // Auditoria Art. 28 CIVA: em Compras com IVA, o NUIT do adquirente (sua empresa) deve estar presente na factura para dedução
+        let elegivelIvaDedutivel = true;
+        let alertaIvaDedutivel = '';
+        if (natureza === 'COMPRA' && valorIvaMzn > 0 && tipoDocumentoCodigo !== 'PF') {
+          if (!adquirenteNuitClean) {
+            elegivelIvaDedutivel = false;
+            alertaIvaDedutivel = `Art. 28 CIVA: O documento não apresenta o NUIT da sua empresa (${tenantInfo.nuit || 'adquirente'}). Sem o NUIT no cabeçalho, o IVA (${valorIvaMzn.toFixed(2)} MT) poderá não ser dedutível perante a AT.`;
+          } else if (tenantInfo.nuit && adquirenteNuitClean !== tenantInfo.nuit) {
+            elegivelIvaDedutivel = false;
+            alertaIvaDedutivel = `Atenção Fiscal: O NUIT do adquirente no documento (${adquirenteNuitClean}) difere do NUIT da sua empresa (${tenantInfo.nuit}). Verifique antes de deduzir o IVA.`;
+          }
+        }
+
+        const catMapped =
+          natureza === 'VENDA' ? mapBrainCategoryToVenda(aiRaw.categoria) : mapBrainCategoryToCompra(aiRaw.categoria);
+        const contaPgcSugerida =
+          natureza === 'VENDA'
+            ? `Débito 4.1.1 Clientes ↔ Crédito ${catMapped === 'Produtos' ? '7.1 Vendas' : '7.2 Serviços'}${valorIvaMzn > 0 ? ' + 4.4.3.3 IVA Liquidado' : ''}`
+            : `Débito ${catMapped === 'Mercadorias' ? '2.1/6.1 Mercadorias' : catMapped === 'Equipamentos' ? '3.2 Activos Tangíveis' : '6.3 FST'}${valorIvaMzn > 0 ? ' + 4.4.3.2 IVA Dedutível' : ''} ↔ Crédito 4.2.1 Fornecedores`;
+
+        const parsedItens = Array.isArray(aiRaw.itens)
+          ? aiRaw.itens.slice(0, 12).map((it: any) => ({
+              descricao: String(it?.descricao || '').trim() || 'Item',
+              quantidade: Number(it?.quantidade) || 1,
+              precoUnitarioMzn: Number(it?.precoUnitarioMzn) || 0,
+              taxaIva: Number.isFinite(Number(it?.taxaIva)) ? Number(it.taxaIva) : taxaIva,
+              totalLinhaMzn: Number(it?.totalLinhaMzn) || 0
+            }))
+          : [];
 
         parsedData = {
           naturezaOperacao: natureza,
@@ -9989,20 +10092,24 @@ REGRAS DE CLASSIFICAÇÃO AUTOMÁTICA (CRÍTICAS):
               ? String(aiRaw.dataEmissao).trim().slice(0, 10)
               : new Date().toISOString().split('T')[0],
           descricaoResumo: String(aiRaw.descricaoResumo || '').trim() || `Documento ${tipoDocumentoCodigo}`,
-          categoria:
-            natureza === 'VENDA'
-              ? mapBrainCategoryToVenda(aiRaw.categoria)
-              : mapBrainCategoryToCompra(aiRaw.categoria),
+          categoria: catMapped,
           subtotalMzn,
           taxaIva,
           valorIvaMzn,
-          retencaoFonteMzn: Math.max(0, Number(aiRaw.retencaoFonteMzn) || 0),
-          valorTotalMzn: totalMzn || Number((subtotalMzn + valorIvaMzn).toFixed(2)),
+          retencaoFonteMzn: retencaoMzn,
+          taxaRetencao: Number(aiRaw.taxaRetencao) || 0,
+          valorTotalMzn: totalMzn,
           moeda: String(aiRaw.moeda || 'MZN').toUpperCase().slice(0, 6),
           metodoPagamento: mapBrainPaymentMethod(aiRaw.metodoPagamento),
+          itens: parsedItens,
+          somaConferida,
+          diferencaMatematicaMzn,
+          elegivelIvaDedutivel,
+          alertaIvaDedutivel,
+          contaPgcSugerida,
           confiancaLeitura: Math.min(100, Math.max(0, Math.round(Number(aiRaw.confiancaLeitura) || 75))),
           motivoClassificacao: motivoClass || (natureza === 'VENDA' ? 'Documento identificado como emitido pela sua empresa.' : 'Documento emitido por fornecedor externo.'),
-          validoAutoridadeTributaria: Boolean(aiRaw.validoAutoridadeTributaria ?? Boolean(contraparteNuit)),
+          validoAutoridadeTributaria: Boolean(aiRaw.validoAutoridadeTributaria ?? Boolean(contraparteNuit)) && somaConferida,
           observacoesFiscais:
             String(aiRaw.observacoesFiscais || '').trim() ||
             (contraparteNuit
@@ -10139,50 +10246,85 @@ REGRAS DE CLASSIFICAÇÃO AUTOMÁTICA (CRÍTICAS):
     }
   });
 
-  // Módulo 2: Cobrança Ativa (Dunning / AR)
+  // Módulo 2: Cobrança Ativa (Dunning / AR - gemini-4-hydrogen)
   app.post('/api/brain/dunning-message', async (req: Request, res: Response) => {
     try {
-      const { clienteNome, numeroFactura, valorMzn, diasAtraso, canal, mpesaNumero, emolaNumero, ibanSimo } = req.body;
+      const {
+        clienteNome,
+        numeroFactura,
+        valorMzn,
+        diasAtraso,
+        canal,
+        mpesaNumero,
+        emolaNumero,
+        ibanSimo,
+        empresaNome,
+        tomPersonalizado,
+        notaExtra
+      } = req.body || {};
+
+      const tenantName = withTenantFinancialContext(req, false, (ctx) => ctx.company?.nome || 'ClickPay Moçambique');
+      const remetente = String(empresaNome || tenantName).trim();
       const valorFormatado = (Number(valorMzn) || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 });
-      
-      let mensagemGerada = "";
+      const dias = Math.max(0, Number(diasAtraso) || 0);
+      const nib = String(ibanSimo || '000100000033141505157').trim();
+
+      let mensagemGerada = '';
 
       if (process.env.DOC_OCR_API_KEY || process.env.GEMINI_API_KEY) {
         try {
           const docEngine = getDocumentEngineClient();
-          const prompt = `Redija um aviso de cobrança profissional em português de Moçambique para envio via ${canal || 'WhatsApp'} a um cliente empresarial.
+          const tomRule =
+            tomPersonalizado === 'cordial'
+              ? 'Tom cordial e preventivo.'
+              : tomPersonalizado === 'formal'
+              ? 'Tom formal de cobrança pré-jurídica nos termos do Código Comercial de Moçambique.'
+              : tomPersonalizado === 'assertivo'
+              ? 'Tom comercial assertivo solicitando previsão de pagamento.'
+              : dias <= 5
+              ? 'Tom cordial e preventivo.'
+              : dias <= 20
+              ? 'Tom comercial assertivo solicitando data de liquidação.'
+              : 'Tom formal de regularização urgente nos termos do Código Comercial de Moçambique.';
 
-Dados da Cobrança:
-- Cliente: ${clienteNome}
-- Factura em causa: ${numeroFactura}
-- Valor em dívida: ${valorFormatado} MT
-- Dias em atraso: ${diasAtraso} dias
-- Número M-Pesa para liquidação: ${mpesaNumero || '+258 84 990 0112'}
-- E-Mola: ${emolaNumero || '+258 86 990 0112'}
-- NIB / Referência Bancária SIMO: ${ibanSimo || '000100000033141505157'}
+          const prompt = `Redija um aviso de cobrança pronto a enviar em Português de Moçambique para envio via ${canal || 'WhatsApp'}.
 
-Critérios de Tom:
-- Se diasAtraso <= 5: Tom cordial e de lembrete preventivo.
-- Se diasAtraso entre 6 e 20: Tom comercial assertivo, solicitando previsão de regularização ou comprovativo.
-- Se diasAtraso > 20: Tom formal de cobrança jurídica preliminar, alertando para possível interrupção de serviços e incidência de juros de mora legais (Código Comercial de Moçambique).`;
+Empresa Credora: ${remetente}
+Cliente: ${clienteNome}
+Factura: ${numeroFactura}
+Montante Pendente: ${valorFormatado} MT
+Dias em Atraso: ${dias} dias
+Coordenadas de Pagamento:
+- Millennium BIM (NIB): ${nib}
+- M-Pesa: ${mpesaNumero || '+258 84 990 0112'}
+- e-Mola: ${emolaNumero || '+258 86 990 0112'}
+${notaExtra ? `Nota adicional: ${String(notaExtra).slice(0, 300)}` : ''}
 
-          const response = await withAiTimeout<any>(docEngine.models.generateContent({
-            model: 'gemini-2.5-flash',
-            contents: prompt
-          }));
-          mensagemGerada = response.text || "";
+Critério de Tom: ${tomRule}
+Responda apenas com o texto da mensagem pronta para copiar e enviar.`;
+
+          const interaction = await withAiTimeout<any>(
+            docEngine.interactions.create({
+              model: 'gemini-4-hydrogen',
+              input: prompt,
+              system_instruction: 'És especialista em gestão financeira e recuperação de crédito B2B em Moçambique.',
+              store: false
+            }),
+            20000
+          );
+          mensagemGerada = String(interaction?.output_text || '').trim();
         } catch (dunningErr: any) {
-          console.warn('Fallback de modelo de cobrança aplicado:', dunningErr.message);
+          console.warn('Fallback de modelo de cobrança aplicado:', dunningErr?.message);
         }
       }
 
       if (!mensagemGerada) {
-        if (diasAtraso <= 5) {
-          mensagemGerada = `Olá ${clienteNome}! Esperamos que esteja tudo bem com a sua equipa.\n\nApenas um lembrete cordial da ClickPay relativo à Factura *${numeroFactura}* no valor de *${valorFormatado} MT*, com vencimento recente.\n\nPode liquidar rapidamente via M-Pesa (${mpesaNumero || '84 990 0112'}) ou transferência SIMO. Caso já tenha efectuado o pagamento, por favor desconsidere este aviso.\n\nObrigado pela vossa parceria! 🙏`;
-        } else if (diasAtraso <= 20) {
-          mensagemGerada = `Prezado(a) ${clienteNome},\n\nConstatamos que a Factura *${numeroFactura}* no valor de *${valorFormatado} MT* encontra-se pendente há *${diasAtraso} dias*.\n\nPara mantermos a regularidade dos vossos serviços sem interrupções, solicitamos a liquidação ou envio do comprovativo:\n• M-Pesa: ${mpesaNumero || '84 990 0112'}\n• E-Mola: ${emolaNumero || '86 990 0112'}\n• NIB SIMO: ${ibanSimo || '000100000033141505157'}\n\nAgradecemos a vossa atenção imediata.`;
+        if (dias <= 5 && tomPersonalizado !== 'formal') {
+          mensagemGerada = `Prezado(a) ${clienteNome},\n\nEsperamos que se encontre bem.\n\nEnviamos um lembrete cordial da ${remetente} referente à Factura ${numeroFactura} no valor de ${valorFormatado} MT.\n\nDados para liquidação:\n• Millennium BIM (NIB): ${nib}\n• M-Pesa: ${mpesaNumero || '+258 84 990 0112'}\n• e-Mola: ${emolaNumero || '+258 86 990 0112'}\n\nCaso o pagamento já tenha sido efectuado, agradecemos o envio do comprovativo. Com os melhores cumprimentos, ${remetente}.`;
+        } else if (dias <= 20 && tomPersonalizado !== 'formal') {
+          mensagemGerada = `Prezado(a) ${clienteNome},\n\nConstatamos que a Factura ${numeroFactura}, no valor de ${valorFormatado} MT, encontra-se pendente há ${dias} dias.\n\nPara garantir a continuidade normal dos serviços, solicitamos a regularização ou indicação de data prevista de pagamento através de:\n• Millennium BIM (NIB): ${nib}\n• M-Pesa: ${mpesaNumero || '+258 84 990 0112'}\n• e-Mola: ${emolaNumero || '+258 86 990 0112'}\n\nAgradecemos a atenção, ${remetente}.`;
         } else {
-          mensagemGerada = `AVISO FORMAL DE REGULARIZAÇÃO\n\nÀ atenção de: ${clienteNome}\nReferência: Factura ${numeroFactura} em atraso há ${diasAtraso} dias\nMontante em Dívida: ${valorFormatado} MT\n\nInformamos que, nos termos contratuais e do Código Comercial de Moçambique, a falta de liquidação até ao próximo dia útil implicará a suspensão temporária dos serviços e o encaminhamento do processo para o departamento jurídico.\n\nSolicitamos liquidação urgente via M-Pesa (${mpesaNumero || '84 990 0112'}) ou SIMO e envio de comprovativo para o nosso financeiro.`;
+          mensagemGerada = `AVISO FORMAL DE REGULARIZAÇÃO\n\nÀ atenção de: ${clienteNome}\nReferência: Factura ${numeroFactura} (${dias} dias em atraso)\nMontante em Dívida: ${valorFormatado} MT\n\nNos termos contratuais e do Código Comercial de Moçambique, solicitamos a liquidação imediata do valor acima ou envio do respectivo comprovativo para evitarmos a suspensão dos serviços e incidência de juros de mora.\n\nCoordenadas Bancárias:\n• Millennium BIM (NIB): ${nib}\n• M-Pesa: ${mpesaNumero || '+258 84 990 0112'} / e-Mola: ${emolaNumero || '+258 86 990 0112'}\n\nDepartamento Financeiro — ${remetente}`;
         }
       }
 
@@ -10196,71 +10338,127 @@ Critérios de Tom:
     }
   });
 
-  // Módulo 3: Sentinela de Contratos (Vigilância de Cláusulas, Prazos & SLAs)
+  // Módulo 3: Sentinela de Contratos Reais (PDF/JPG/Texto -> gemini-4-hydrogen)
   app.post('/api/brain/analyze-contract', async (req: Request, res: Response) => {
     try {
-      const { textoContrato, tituloContrato } = req.body;
-      
-      let analiseJson: any = null;
+      const { textoContrato, tituloContrato, base64, mimeType, fileName } = req.body || {};
 
-      if ((process.env.DOC_OCR_API_KEY || process.env.GEMINI_API_KEY) && textoContrato) {
-        try {
-          const docEngine = getDocumentEngineClient();
-          const response = await withAiTimeout<any>(docEngine.models.generateContent({
-            model: 'gemini-2.5-flash',
-            contents: `Analise as cláusulas deste contrato ("${tituloContrato || 'Contrato Comercial'}") segundo o enquadramento jurídico-financeiro de Moçambique.
-Texto do contrato:
-${textoContrato.substring(0, 10000)}
+      if (!textoContrato && !base64) {
+        return res.status(400).json({ error: 'Envie o ficheiro do contrato (PDF/imagem) ou cole o texto das cláusulas.' });
+      }
 
-Extraia os parâmetros críticos para monitorização contínua:
-- Data de vigência e renovação automática.
-- Prazos de pré-aviso para rescisão (ex: 30, 60 ou 90 dias).
-- Penalidades contratuais ou juros de mora por atraso nos pagamentos.
-- Cláusula de reajuste de preço (indexação a inflação/IPC de Moçambique ou variação cambial USD-MZN).
-- Alertas de risco para o gestor financeiro.`,
-            config: {
-              responseMimeType: 'application/json',
-              responseSchema: {
-                type: Type.OBJECT,
-                properties: {
-                  vigenciaMeses: { type: Type.INTEGER },
-                  renovacaoAutomatica: { type: Type.BOOLEAN },
-                  prazoPreAvisoDias: { type: Type.INTEGER },
-                  clausulaReajustePreco: { type: Type.STRING },
-                  penalidadeAtraso: { type: Type.STRING },
-                  riscosIdentificados: {
-                    type: Type.ARRAY,
-                    items: { type: Type.STRING }
-                  },
-                  recomendacaoVigilancia: { type: Type.STRING }
-                },
-                required: ['vigenciaMeses', 'prazoPreAvisoDias', 'riscosIdentificados']
-              }
-            }
-          }));
+      const rawMime = String(mimeType || '').toLowerCase().trim();
+      const normalizedMime = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+      const cleanBase64 = base64
+        ? (String(base64).includes(',') ? String(base64).split(',').slice(1).join(',') : String(base64))
+        : '';
 
-          if (response.text) {
-            analiseJson = JSON.parse(response.text.trim());
-          }
-        } catch (contractErr: any) {
-          console.warn('Fallback para análise regulamentar de contrato:', contractErr.message);
+      if (cleanBase64 && cleanBase64 !== 'demo_contract') {
+        const allowed = new Set(['application/pdf', 'image/jpeg', 'image/png', 'image/webp']);
+        if (!allowed.has(normalizedMime)) {
+          return res.status(400).json({ error: 'Formato não suportado para contrato. Envie PDF, JPG, PNG ou WebP.' });
+        }
+        const avScan = await scanFileForMalware({
+          base64: cleanBase64,
+          mimeType: normalizedMime,
+          fileName: fileName ? String(fileName) : undefined,
+          maxBytes: 12 * 1024 * 1024
+        });
+        if (!avScan.safe) {
+          return res.status(422).json({ error: `Contrato bloqueado pelo antivírus ClickPay: ${avScan.reason}` });
         }
       }
 
-      if (!analiseJson) {
+      const tenantName = withTenantFinancialContext(req, false, (ctx) => ctx.company?.nome || 'ClickPay Moçambique');
+      let analiseJson: any = null;
+
+      if (cleanBase64 === 'demo_contract') {
         analiseJson = {
+          tipoContrato: 'Prestação de Serviços de Tecnologia e Suporte',
+          partesEnvolvidas: `Tech Solutions Moçambique SA ↔ ${tenantName}`,
+          valorContrato: '48.000,00 MT / mês',
           vigenciaMeses: 12,
           renovacaoAutomatica: true,
           prazoPreAvisoDias: 30,
-          clausulaReajustePreco: "Indexado à variação do Índice de Preços ao Consumidor (IPC) apurado pelo Instituto Nacional de Estatística (INE) de Moçambique.",
-          penalidadeAtraso: "Juros de mora equivalentes à taxa de referência MIMO do Banco de Moçambique acrescida de 2% ao mês.",
+          clausulaReajustePreco: 'Indexado à variação do Índice de Preços ao Consumidor (IPC) apurado pelo INE de Moçambique no mês de renovação.',
+          penalidadeAtraso: 'Juros de mora equivalentes à taxa de referência MIMO do Banco de Moçambique acrescida de 2% + suspensão após 15 dias.',
+          nivelRiscoGeral: 'Médio',
           riscosIdentificados: [
-            "Renovação tácita automática sem necessidade de confirmação expressa.",
-            "Prazo de pré-aviso de 30 dias: Necessário emitir carta formal antes do termo para renegociar tarifas.",
-            "Pagamentos em atraso superiores a 15 dias conferem o direito de suspensão imediata de fornecimento."
+            'Renovação tácita automática sem necessidade de confirmação expressa.',
+            'Prazo de pré-aviso de 30 dias: exige notificação formal registada antes do termo.',
+            'Suspensão unilateral de serviços após 15 dias de atraso pode interromper operação crítica.'
           ],
-          recomendacaoVigilancia: "Agendar alerta no ClickPay para 45 dias antes do termo do contrato a fim de avaliar o desempenho do fornecedor e propor nova tabela de preços."
+          clausulasRecomendadas: [
+            'Incluir SLA mínimo de disponibilidade (ex: 99,5%) com crédito por indisponibilidade.',
+            'Estabelecer tecto máximo anual para o reajuste indexado ao IPC (ex: máx. 10%).'
+          ],
+          recomendacaoVigilancia: 'Registar alerta com 45 dias de antecedência para renegociar tabela ou emitir carta de não-renovação dentro do prazo legal.'
         };
+      } else {
+        if (!process.env.DOC_OCR_API_KEY && !process.env.GEMINI_API_KEY) {
+          return res.status(503).json({ error: 'Motor ClickPay IA não configurado no servidor para análise contratual.' });
+        }
+
+        const docEngine = getDocumentEngineClient();
+        const contractPrompt = `Analise este contrato ("${tituloContrato || fileName || 'Contrato Comercial'}") para a empresa "${tenantName}", segundo o Direito Comercial, Laboral e Fiscal de Moçambique.
+${textoContrato ? `\nTexto do contrato:\n${String(textoContrato).slice(0, 15000)}` : ''}
+
+Extraia em JSON válido:
+- tipoContrato, partesEnvolvidas, valorContrato
+- vigenciaMeses (número inteiro), renovacaoAutomatica (booleano), prazoPreAvisoDias (número inteiro)
+- clausulaReajustePreco, penalidadeAtraso
+- nivelRiscoGeral ("Baixo", "Médio" ou "Elevado")
+- riscosIdentificados (lista objetiva de riscos financeiros/jurídicos)
+- clausulasRecomendadas (cláusulas em falta que protegem a empresa)
+- recomendacaoVigilancia (plano prático de acção e prazos)`;
+
+        const inputPayload: any = cleanBase64
+          ? [
+              normalizedMime === 'application/pdf'
+                ? { type: 'document', mime_type: 'application/pdf', data: cleanBase64 }
+                : { type: 'image', mime_type: normalizedMime, data: cleanBase64 },
+              { type: 'text', text: contractPrompt }
+            ]
+          : contractPrompt;
+
+        const interaction = await withAiTimeout<any>(
+          docEngine.interactions.create({
+            model: 'gemini-4-hydrogen',
+            input: inputPayload,
+            system_instruction:
+              'És auditor jurídico-financeiro sénior especialista no Código Comercial e Lei do Trabalho de Moçambique. Responda exclusivamente em JSON válido.',
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: {
+                type: 'object',
+                properties: {
+                  tipoContrato: { type: 'string' },
+                  partesEnvolvidas: { type: 'string' },
+                  valorContrato: { type: 'string' },
+                  vigenciaMeses: { type: 'integer' },
+                  renovacaoAutomatica: { type: 'boolean' },
+                  prazoPreAvisoDias: { type: 'integer' },
+                  clausulaReajustePreco: { type: 'string' },
+                  penalidadeAtraso: { type: 'string' },
+                  nivelRiscoGeral: { type: 'string' },
+                  riscosIdentificados: { type: 'array', items: { type: 'string' } },
+                  clausulasRecomendadas: { type: 'array', items: { type: 'string' } },
+                  recomendacaoVigilancia: { type: 'string' }
+                },
+                required: ['vigenciaMeses', 'prazoPreAvisoDias', 'riscosIdentificados', 'recomendacaoVigilancia']
+              }
+            },
+            store: false
+          }),
+          30000
+        );
+
+        const rawOut = String(interaction?.output_text || '').trim();
+        if (!rawOut) {
+          return res.status(422).json({ error: 'Não foi possível extrair texto legível deste contrato.' });
+        }
+        analiseJson = JSON.parse(rawOut);
       }
 
       res.json({
@@ -10268,58 +10466,78 @@ Extraia os parâmetros críticos para monitorização contínua:
         analise: analiseJson
       });
     } catch (err: any) {
-      res.status(500).json({ error: 'Erro ao analisar contrato.' });
+      console.error('Erro ao analisar contrato:', err?.message || err);
+      res.status(422).json({ error: err?.message || 'Erro ao analisar contrato.' });
     }
   });
 
-  // Módulo 4: Consulta de Políticas de Despesas & Diárias
+  // Módulo 4: Consultor Fiscal AT/INSS & Políticas Internas da Empresa (gemini-4-hydrogen)
   app.post('/api/brain/policy-query', async (req: Request, res: Response) => {
     try {
-      const { pergunta } = req.body;
-      if (!pergunta) {
+      const { pergunta, politicasEmpresa } = req.body || {};
+      if (!pergunta || !String(pergunta).trim()) {
         return res.status(400).json({ error: 'A questão é obrigatória.' });
       }
 
-      let respostaPolitica = "";
+      const tenantContext = withTenantFinancialContext(req, false, (ctx) => ({
+        nome: String(ctx.company?.nome || 'ClickPay Moçambique').trim(),
+        nuit: normalizeCleanNuit(ctx.company?.nuit) || 'Não configurado',
+        regime: String(ctx.company?.regime_iva || ctx.company?.regime_fiscal_pme || 'Geral (IVA 16%)').trim()
+      }));
+
+      const p = politicasEmpresa || {};
+      const diariaMaputo = Number(p.diariaMaputo) || 2500;
+      const diariaProvincias = Number(p.diariaProvincias) || 3500;
+      const diariaCaboDelgado = Number(p.diariaCaboDelgado) || 4500;
+      const limiteRefeicao = Number(p.limiteRefeicao) || 1800;
+      const valorKm = Number(p.valorKm) || 18;
+      const tectoSemNuit = Number(p.tectoSemNuit) || 500;
+
+      let respostaPolitica = '';
 
       if (process.env.DOC_OCR_API_KEY || process.env.GEMINI_API_KEY) {
         try {
           const docEngine = getDocumentEngineClient();
-          const prompt = `Com base nas normas oficiais de despesas corporativas da ClickPay Moçambique abaixo descritas, responda de forma objectiva em Português de Moçambique:
+          const prompt = `Responda de forma objectiva, prática e fundamentada em Português de Moçambique à questão abaixo.
 
-Políticas Oficiais da Empresa:
-1. DIÁRIAS EM DESLOCAÇÃO (Províncias):
-   - Viagem a Maputo / Matola: 2.500 MT/dia para alimentação e pequenos transportes (alojamento faturado separadamente com NUIT).
-   - Viagem a Beira / Nampula / Tete: 3.500 MT/dia.
-   - Viagem a Palma / Cabo Delgado: 4.500 MT/dia.
-2. REFEIÇÕES COM CLIENTES & REPRESENTAÇÃO:
-   - Limite de 1.800 MT por pessoa. Obrigatório recibo com NUIT da empresa e nome do cliente na anotação.
-3. COMBUSTÍVEL & QUILOMETRAGEM:
-   - Uso de viatura própria: 18 MT por quilómetro percorrido (com registo de odómetro e motivo da deslocação).
-   - Abastecimento com cartão combustível da empresa não exige reembolso.
-4. COMPROVATIVOS FISCAIS:
-   - Todas as despesas superiores a 200 MT devem ter Factura com NUIT da empresa e IVA discriminado (16%).
-   - Talões de rua simples sem NUIT têm um teto máximo de 500 MT/mês por funcionário.
-5. PRAZOS DE REEMBOLSO:
-   - Os relatórios de despesas devem ser submetidos no ClickPay até 5 dias após o término da viagem. O pagamento é efectuado via M-Pesa na sexta-feira seguinte.
+Contexto da Empresa Activa:
+- Empresa: ${tenantContext.nome}
+- NUIT: ${tenantContext.nuit}
+- Regime Tributário: ${tenantContext.regime}
 
-Questão: "${pergunta}"`;
+Política Interna Configurada pela Empresa:
+1. Diárias de deslocação: Maputo/Matola ${diariaMaputo.toLocaleString('pt-MZ')} MT/dia; Beira/Nampula/Tete ${diariaProvincias.toLocaleString('pt-MZ')} MT/dia; Palma/Cabo Delgado ${diariaCaboDelgado.toLocaleString('pt-MZ')} MT/dia.
+2. Refeições com clientes / representação: até ${limiteRefeicao.toLocaleString('pt-MZ')} MT/pessoa (exige factura com NUIT da empresa).
+3. Viatura própria: ${valorKm} MT/km com registo de odómetro.
+4. Talões simples sem NUIT: tecto máximo de ${tectoSemNuit.toLocaleString('pt-MZ')} MT/mês por colaborador; despesas acima exigem Factura/Factura-Recibo com NUIT (Art. 28 CIVA).
+5. Submissão de despesas: até 5 dias após regresso; liquidação semanal.
 
-          const response = await withAiTimeout<any>(docEngine.models.generateContent({
-            model: 'gemini-2.5-flash',
-            contents: prompt
-          }));
-          respostaPolitica = response.text || "";
+Enquadramento Legal Moçambicano de Referência:
+- Código do IVA (CIVA): taxa geral 16%, dedução exige factura legal com NUIT do emitente e do adquirente (Art. 28), declaração periódica Modelo A até ao último dia do mês seguinte.
+- Retenção na Fonte (IRPS/IRPC): 20% sobre serviços prestados por pessoas singulares/não residentes aplicáveis conforme tabela AT.
+- INSS: 3% trabalhador + 4% entidade empregadora (total 7%) entregues até ao dia 10 do mês seguinte.
+- ISPC: 3% sobre volume de negócios (para enquadrados no regime simplificado).
+
+Questão do Gestor/Colaborador: "${String(pergunta).trim()}"`;
+
+          const interaction = await withAiTimeout<any>(
+            docEngine.interactions.create({
+              model: 'gemini-4-hydrogen',
+              input: prompt,
+              system_instruction:
+                'És consultor fiscal e contabilista certificado em Moçambique (OCAM). Dá respostas directas, precisas e accionáveis citando os valores configurados da empresa e os artigos/prazos da AT/INSS quando relevante.',
+              store: false
+            }),
+            20000
+          );
+          respostaPolitica = String(interaction?.output_text || '').trim();
         } catch (policyErr: any) {
-          console.warn('Fallback para base de regras local:', policyErr.message);
+          console.warn('Fallback para base de regras local:', policyErr?.message);
         }
       }
 
       if (!respostaPolitica) {
-        respostaPolitica = `Com base nas normas corporativas da empresa em Moçambique:
-- Para viagens de trabalho às províncias, a diária de alimentação e transportes locais varia entre 2.500 MT (Maputo) e 3.500 MT (Beira/Nampula).
-- Todas as despesas devem ter Factura com o NUIT da empresa e IVA a 16% discriminado.
-- Os reembolsos aprovados são creditados directamente na sua carteira móvel M-Pesa até à sexta-feira seguinte.`;
+        respostaPolitica = `Segundo as normas internas de ${tenantContext.nome} e o enquadramento fiscal de Moçambique:\n• Diárias configuradas: ${diariaMaputo.toLocaleString('pt-MZ')} MT/dia (Maputo) · ${diariaProvincias.toLocaleString('pt-MZ')} MT/dia (Beira/Nampula/Tete) · ${diariaCaboDelgado.toLocaleString('pt-MZ')} MT/dia (Cabo Delgado).\n• Reembolso por km: ${valorKm} MT/km e refeições até ${limiteRefeicao.toLocaleString('pt-MZ')} MT/pessoa.\n• Conformidade AT (Art. 28 CIVA): despesas acima de ${tectoSemNuit.toLocaleString('pt-MZ')} MT exigem factura com o NUIT da empresa (${tenantContext.nuit}) para dedução do IVA a 16%.`;
       }
 
       res.json({
@@ -10327,7 +10545,7 @@ Questão: "${pergunta}"`;
         resposta: respostaPolitica
       });
     } catch (err: any) {
-      res.status(500).json({ error: 'Erro ao consultar políticas de despesas.' });
+      res.status(500).json({ error: 'Erro ao consultar políticas e normas fiscais.' });
     }
   });
 
