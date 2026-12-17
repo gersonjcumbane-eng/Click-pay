@@ -594,14 +594,14 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     if (!docEngineClient) {
       const key = process.env.DOC_OCR_API_KEY || process.env.GEMINI_API_KEY;
       if (!key) {
-        throw new Error('A variável de ambiente DOC_OCR_API_KEY é necessária para habilitar a leitura óptica avançada de documentos.');
+        throw new Error('A variável de ambiente GEMINI_API_KEY / DOC_OCR_API_KEY é necessária para habilitar a leitura óptica avançada de documentos.');
       }
       docEngineClient = new GoogleGenAI({
         apiKey: key,
         httpOptions: {
-          timeout: 5500,
+          timeout: 30000,
           headers: {
-            'User-Agent': 'clickpay-erp-server',
+            'User-Agent': 'aistudio-build',
           }
         }
       });
@@ -609,11 +609,11 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     return docEngineClient;
   }
 
-  function withAiTimeout<T>(promise: Promise<T>, ms = 6000): Promise<T> {
+  function withAiTimeout<T>(promise: Promise<T>, ms = 30000): Promise<T> {
     return Promise.race([
       promise,
       new Promise<T>((_, reject) =>
-        setTimeout(() => reject(new Error('Document engine timeout')), ms)
+        setTimeout(() => reject(new Error('Tempo limite excedido ao processar documento no motor IA.')), ms)
       )
     ]);
   }
@@ -9426,18 +9426,328 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
   // CLICKPAY AUTOMAÇÃO - MÓDULOS DE CONTROLO & AUDITORIA FINANCEIRA
   // =========================================================================
 
-  // Módulo 1: Leitura & Auditoria Fiscal de Facturas (AP)
+  const MESES_PERIODO_PT = [
+    'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
+    'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'
+  ];
+
+  function formatPeriodPtFromDate(dateStr?: string): string {
+    if (dateStr && /^\d{4}-\d{2}-\d{2}/.test(dateStr.trim())) {
+      const [yStr, mStr] = dateStr.trim().split('-');
+      const year = Number(yStr);
+      const monthIdx = Number(mStr) - 1;
+      if (year >= 2000 && monthIdx >= 0 && monthIdx < 12) {
+        return `${MESES_PERIODO_PT[monthIdx]} ${year}`;
+      }
+    }
+    return getCurrentPeriod();
+  }
+
+  function normalizeCleanNuit(raw?: string): string {
+    const digits = String(raw || '').replace(/\D/g, '');
+    return digits.length === 9 ? digits : '';
+  }
+
+  function mapBrainCategoryToCompra(rawCat?: string): 'Mercadorias' | 'Insumos' | 'Equipamentos' | 'Servicos' | 'Renda' | 'Transporte' | 'Outros' {
+    const c = String(rawCat || '').toLowerCase();
+    if (c.includes('mercador') || c.includes('stock') || c.includes('revenda') || c.includes('produto')) return 'Mercadorias';
+    if (c.includes('insumo') || c.includes('materia') || c.includes('matéria')) return 'Insumos';
+    if (c.includes('equip') || c.includes('inform') || c.includes('comput') || c.includes('maquin')) return 'Equipamentos';
+    if (c.includes('rend') || c.includes('alug')) return 'Renda';
+    if (c.includes('transp') || c.includes('combust') || c.includes('viag') || c.includes('diesel') || c.includes('gasol')) return 'Transporte';
+    if (c.includes('outro')) return 'Outros';
+    return 'Servicos';
+  }
+
+  function mapBrainCategoryToVenda(rawCat?: string): 'Produtos' | 'Servicos' | 'Consultoria' | 'Assinatura' | 'Outros' {
+    const c = String(rawCat || '').toLowerCase();
+    if (c.includes('produt') || c.includes('mercador') || c.includes('venda de bens')) return 'Produtos';
+    if (c.includes('consult')) return 'Consultoria';
+    if (c.includes('assin') || c.includes('subsc') || c.includes('mensal')) return 'Assinatura';
+    if (c.includes('outro')) return 'Outros';
+    return 'Servicos';
+  }
+
+  function mapBrainPaymentMethod(rawMethod?: string): 'Caixa' | 'M-Pesa' | 'E-Mola' | 'Transferencia_Bancaria' | 'Outro' {
+    const m = String(rawMethod || '').toLowerCase();
+    if (m.includes('mpesa') || m.includes('m-pesa')) return 'M-Pesa';
+    if (m.includes('emola') || m.includes('e-mola')) return 'E-Mola';
+    if (m.includes('caixa') || m.includes('numer') || m.includes('dinheiro') || m.includes('cash')) return 'Caixa';
+    if (m.includes('outro')) return 'Outro';
+    return 'Transferencia_Bancaria';
+  }
+
+  function findDuplicateAndPendingMatch(
+    req: Request,
+    opts: {
+      naturezaOperacao: 'COMPRA' | 'VENDA';
+      numeroDocumento: string;
+      numeroFacturaReferencia?: string;
+      contraparteNuit?: string;
+      contraparteNome?: string;
+      valorTotalMzn: number;
+    }
+  ) {
+    return withTenantFinancialContext(req, false, () => {
+      const numNorm = String(opts.numeroDocumento || '').trim().toLowerCase();
+      const refNorm = String(opts.numeroFacturaReferencia || '').trim().toLowerCase();
+      const nuitNorm = normalizeCleanNuit(opts.contraparteNuit);
+      const nomeNorm = String(opts.contraparteNome || '').trim().toLowerCase();
+      const totalTarget = Number(opts.valorTotalMzn) || 0;
+
+      if (opts.naturezaOperacao === 'COMPRA') {
+        const dup = comprasStore.find((c) => {
+          if (c.estado === 'Cancelado') return false;
+          const cNum = String(c.numero_factura || '').trim().toLowerCase();
+          if (!cNum || !numNorm || cNum !== numNorm) return false;
+          const sameNuit = nuitNorm && normalizeCleanNuit(c.nuit_fornecedor) === nuitNorm;
+          const sameTotal = totalTarget > 0 && Math.abs((Number(c.total_com_iva) || 0) - totalTarget) < 0.05;
+          return sameNuit || sameTotal || String(c.fornecedor || '').trim().toLowerCase() === nomeNorm;
+        });
+
+        const pendingMatch = comprasStore.find((c) => {
+          if (c.estado !== 'Pendente') return false;
+          const cNum = String(c.numero_factura || '').trim().toLowerCase();
+          if (refNorm && cNum === refNorm) return true;
+          const sameNuit = nuitNorm && normalizeCleanNuit(c.nuit_fornecedor) === nuitNorm;
+          const sameName = nomeNorm && String(c.fornecedor || '').trim().toLowerCase().includes(nomeNorm.slice(0, 8));
+          const sameTotal = totalTarget > 0 && Math.abs((Number(c.total_com_iva) || 0) - totalTarget) < 0.5;
+          return Boolean((sameNuit || sameName) && sameTotal);
+        });
+
+        return {
+          duplicado: dup ? { id: dup.id, numero_factura: dup.numero_factura, entidade: dup.fornecedor, total_com_iva: dup.total_com_iva, data: dup.data } : null,
+          pendenteParaLiquidar: pendingMatch
+            ? { id: pendingMatch.id, numero_factura: pendingMatch.numero_factura, entidade: pendingMatch.fornecedor, total_com_iva: pendingMatch.total_com_iva, data: pendingMatch.data }
+            : null
+        };
+      }
+
+      const dup = vendasStore.find((v) => {
+        if (v.estado === 'Anulado') return false;
+        const vNum = String(v.numero_factura || '').trim().toLowerCase();
+        if (!vNum || !numNorm || vNum !== numNorm) return false;
+        const sameNuit = nuitNorm && normalizeCleanNuit(v.nuit_cliente) === nuitNorm;
+        const sameTotal = totalTarget > 0 && Math.abs((Number(v.total_com_iva) || 0) - totalTarget) < 0.05;
+        return sameNuit || sameTotal || String(v.cliente || '').trim().toLowerCase() === nomeNorm;
+      });
+
+      const pendingMatch = vendasStore.find((v) => {
+        if (v.estado !== 'Pendente') return false;
+        const vNum = String(v.numero_factura || '').trim().toLowerCase();
+        if (refNorm && vNum === refNorm) return true;
+        const sameNuit = nuitNorm && normalizeCleanNuit(v.nuit_cliente) === nuitNorm;
+        const sameName = nomeNorm && String(v.cliente || '').trim().toLowerCase().includes(nomeNorm.slice(0, 8));
+        const sameTotal = totalTarget > 0 && Math.abs((Number(v.total_com_iva) || 0) - totalTarget) < 0.5;
+        return Boolean((sameNuit || sameName) && sameTotal);
+      });
+
+      return {
+        duplicado: dup ? { id: dup.id, numero_factura: dup.numero_factura, entidade: dup.cliente, total_com_iva: dup.total_com_iva, data: dup.data } : null,
+        pendenteParaLiquidar: pendingMatch
+          ? { id: pendingMatch.id, numero_factura: pendingMatch.numero_factura, entidade: pendingMatch.cliente, total_com_iva: pendingMatch.total_com_iva, data: pendingMatch.data }
+          : null
+      };
+    });
+  }
+
+  function commitDocumentEntryToLedger(
+    req: Request,
+    input: {
+      naturezaOperacao: 'COMPRA' | 'VENDA';
+      tipoDocumentoCodigo?: string;
+      contraparteNome: string;
+      contraparteNuit?: string;
+      numeroDocumento: string;
+      dataEmissao?: string;
+      descricao?: string;
+      categoria?: string;
+      subtotalMzn?: number;
+      taxaIva?: number;
+      valorIvaMzn?: number;
+      valorTotalMzn?: number;
+      estado?: string;
+      metodoPagamento?: string;
+      forcarDuplicado?: boolean;
+      liquidarMatchId?: string;
+    }
+  ): {
+    compraAdicionada: any;
+    vendaAdicionada: any;
+    liquidadoExistente: any;
+    duplicadoIgnorado: any;
+    avisoEstado?: string;
+  } {
+    const natureza = input.naturezaOperacao === 'VENDA' ? 'VENDA' : 'COMPRA';
+    const dataIso =
+      input.dataEmissao && /^\d{4}-\d{2}-\d{2}/.test(input.dataEmissao.trim())
+        ? input.dataEmissao.trim().slice(0, 10)
+        : new Date().toISOString().split('T')[0];
+    const periodoMes = formatPeriodPtFromDate(dataIso);
+    const metodo = mapBrainPaymentMethod(input.metodoPagamento);
+    const tipoRaw = String(input.tipoDocumentoCodigo || 'FT').toUpperCase().trim();
+    const isReciboOuLiquidado = tipoRaw === 'RC' || tipoRaw === 'FR' || tipoRaw === 'VD';
+
+    if (input.liquidarMatchId) {
+      if (PAYMENTS_MODULE_LOCKED) {
+        throw new Error('Liquidações directas de recibos estão bloqueadas porque o módulo de pagamentos encontra-se desactivado.');
+      }
+      const settled = withTenantFinancialContext(req, true, () => {
+        if (isPeriodoFechado(periodoMes)) {
+          throw new Error(`O período "${periodoMes}" está fechado na contabilidade. Reabra o período antes de liquidar.`);
+        }
+        return natureza === 'VENDA'
+          ? liquidarVenda(input.liquidarMatchId!, metodo, dataIso)
+          : liquidarCompra(input.liquidarMatchId!, metodo, dataIso);
+      });
+      if (!settled) {
+        throw new Error('A factura pendente selecionada para liquidação não foi encontrada.');
+      }
+      return {
+        compraAdicionada: natureza === 'COMPRA' ? (settled as any).compra : null,
+        vendaAdicionada: natureza === 'VENDA' ? (settled as any).venda : null,
+        liquidadoExistente: settled,
+        duplicadoIgnorado: null
+      };
+    }
+
+    const taxaIva = Number.isFinite(Number(input.taxaIva)) ? Math.max(0, Number(input.taxaIva)) : 16;
+    const rawTotal = Math.max(0, Number(input.valorTotalMzn) || 0);
+    let valorBase = Number(input.subtotalMzn) || 0;
+    if (valorBase <= 0 && rawTotal > 0) {
+      valorBase = Number((rawTotal / (1 + taxaIva / 100)).toFixed(2));
+    }
+    if (valorBase <= 0) {
+      throw new Error('O valor base extraído é inválido ou igual a zero. Edite os valores antes de lançar.');
+    }
+    const valorIva = Number(((valorBase * taxaIva) / 100).toFixed(2));
+    const totalComIva = rawTotal > 0 ? Number(rawTotal.toFixed(2)) : Number((valorBase + valorIva).toFixed(2));
+
+    const contraparte = String(input.contraparteNome || '').trim() || (natureza === 'VENDA' ? 'Cliente Diversos' : 'Fornecedor Diversos');
+    const cleanNuit = normalizeCleanNuit(input.contraparteNuit) || String(input.contraparteNuit || '').trim();
+    const numDoc = String(input.numeroDocumento || '').trim() || `${tipoRaw === 'RC' ? 'FR' : tipoRaw}-${Date.now().toString().slice(-6)}`;
+
+    if (!input.forcarDuplicado) {
+      const check = findDuplicateAndPendingMatch(req, {
+        naturezaOperacao: natureza,
+        numeroDocumento: numDoc,
+        contraparteNuit: cleanNuit,
+        contraparteNome: contraparte,
+        valorTotalMzn: totalComIva
+      });
+      if (check.duplicado) {
+        return {
+          compraAdicionada: null,
+          vendaAdicionada: null,
+          liquidadoExistente: null,
+          duplicadoIgnorado: check.duplicado
+        };
+      }
+    }
+
+    let avisoEstado: string | undefined;
+    if (natureza === 'COMPRA') {
+      const compraTipoDoc: 'FT' | 'FR' | 'VD' | 'NC' =
+        tipoRaw === 'NC' ? 'NC' : tipoRaw === 'VD' ? 'VD' : tipoRaw === 'FR' || tipoRaw === 'RC' ? 'FR' : 'FT';
+      let desiredEstado: 'Pago' | 'Pendente' =
+        input.estado === 'Pago' || (!input.estado && isReciboOuLiquidado) ? 'Pago' : 'Pendente';
+      if (PAYMENTS_MODULE_LOCKED && desiredEstado === 'Pago') {
+        desiredEstado = 'Pendente';
+        avisoEstado = 'Módulo de pagamentos bloqueado: documento lançado no estado Pendente.';
+      }
+      const categoria = mapBrainCategoryToCompra(input.categoria);
+      const compra = withTenantFinancialContext(req, true, () => {
+        if (isPeriodoFechado(periodoMes)) {
+          throw new Error(`O período "${periodoMes}" está fechado na contabilidade. Reabra o período no Dossier Fiscal para lançar compras.`);
+        }
+        return addCompra({
+          data: dataIso,
+          fornecedor: contraparte,
+          nuit_fornecedor: cleanNuit,
+          numero_factura: numDoc,
+          tipo_documento: compraTipoDoc,
+          descricao: String(input.descricao || '').trim() || `[ClickPay IA] ${categoria} · ${numDoc}`,
+          categoria,
+          valor_base: Number(valorBase.toFixed(2)),
+          taxa_iva: taxaIva,
+          valor_iva: valorIva,
+          total_com_iva: totalComIva,
+          estado: desiredEstado,
+          metodo_pagamento: metodo,
+          periodo: periodoMes
+        });
+      });
+      return {
+        compraAdicionada: compra,
+        vendaAdicionada: null,
+        liquidadoExistente: null,
+        duplicadoIgnorado: null,
+        ...(avisoEstado ? { avisoEstado } : {})
+      };
+    }
+
+    const vendaTipoDoc: 'FT' | 'FR' | 'VD' | 'NC' | 'PF' =
+      tipoRaw === 'NC' ? 'NC' : tipoRaw === 'PF' ? 'PF' : tipoRaw === 'VD' ? 'VD' : tipoRaw === 'FR' || tipoRaw === 'RC' ? 'FR' : 'FT';
+    let desiredVendaEstado: 'Cobrado' | 'Pendente' =
+      input.estado === 'Cobrado' || input.estado === 'Pago' || (!input.estado && isReciboOuLiquidado) ? 'Cobrado' : 'Pendente';
+    if (vendaTipoDoc === 'PF') desiredVendaEstado = 'Pendente';
+    if (PAYMENTS_MODULE_LOCKED && desiredVendaEstado === 'Cobrado') {
+      desiredVendaEstado = 'Pendente';
+      avisoEstado = 'Módulo de pagamentos bloqueado: venda lançada no estado Pendente.';
+    }
+    const categoriaVenda = mapBrainCategoryToVenda(input.categoria);
+    const venda = withTenantFinancialContext(req, true, () => {
+      if (isPeriodoFechado(periodoMes)) {
+        throw new Error(`O período "${periodoMes}" está fechado na contabilidade. Reabra o período no Dossier Fiscal para lançar vendas.`);
+      }
+      return addVenda({
+        data: dataIso,
+        cliente: contraparte,
+        nuit_cliente: cleanNuit || 'Consumidor Final',
+        numero_factura: numDoc,
+        tipo_documento: vendaTipoDoc,
+        descricao: String(input.descricao || '').trim() || `[ClickPay IA] ${categoriaVenda} · ${numDoc}`,
+        categoria: categoriaVenda,
+        valor_base: Number(valorBase.toFixed(2)),
+        taxa_iva: taxaIva,
+        valor_iva: valorIva,
+        total_com_iva: totalComIva,
+        estado: desiredVendaEstado,
+        metodo_recebimento: metodo,
+        periodo: periodoMes
+      });
+    });
+
+    return {
+      compraAdicionada: null,
+      vendaAdicionada: venda,
+      liquidadoExistente: null,
+      duplicadoIgnorado: null,
+      ...(avisoEstado ? { avisoEstado } : {})
+    };
+  }
+
+  // Módulo 1: Leitura Multimodal & Auditoria Fiscal Inteligente (PDF/JPG/PNG -> Compra vs Venda & Fatura vs Recibo)
   app.post('/api/brain/invoice-ocr', async (req: Request, res: Response) => {
     try {
-      const { base64, mimeType, fileName, autoSave } = req.body;
+      const { base64, mimeType, fileName, autoSave, forcarDuplicado } = req.body || {};
       if (!base64 || !mimeType) {
         return res.status(400).json({ error: 'Ficheiro (base64) e tipo MIME são obrigatórios.' });
       }
 
-      if (base64 !== 'demo_base64_invoice') {
+      const rawMime = String(mimeType).toLowerCase().trim();
+      const normalizedMime = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+      const allowedMimes = new Set(['application/pdf', 'image/jpeg', 'image/png', 'image/webp']);
+      if (base64 !== 'demo_base64_invoice' && !allowedMimes.has(normalizedMime)) {
+        return res.status(400).json({ error: 'Formato não suportado. Envie apenas PDF, JPG, PNG ou WebP.' });
+      }
+
+      const cleanBase64 = String(base64).includes(',') ? String(base64).split(',').slice(1).join(',') : String(base64);
+
+      if (cleanBase64 !== 'demo_base64_invoice') {
         const avScan = await scanFileForMalware({
-          base64: String(base64),
-          mimeType: String(mimeType),
+          base64: cleanBase64,
+          mimeType: normalizedMime,
           fileName: fileName ? String(fileName) : undefined,
           maxBytes: 12 * 1024 * 1024
         });
@@ -9454,112 +9764,378 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
         }
       }
 
+      const tenantInfo = withTenantFinancialContext(req, false, (ctx) => ({
+        nome: String(ctx.company?.nome || 'ClickPay Moçambique').trim(),
+        nuit: normalizeCleanNuit(ctx.company?.nuit),
+        regime: String(ctx.company?.regime_iva || ctx.company?.regime_fiscal_pme || 'Geral (16%)').trim()
+      }));
+
       let parsedData: any = null;
 
-      if (process.env.DOC_OCR_API_KEY || process.env.GEMINI_API_KEY) {
+      if (cleanBase64 === 'demo_base64_invoice') {
+        parsedData = {
+          naturezaOperacao: 'COMPRA',
+          tipoDocumentoCodigo: 'FR',
+          tipoDocumentoNome: 'Factura-Recibo (Pronto Pagamento)',
+          documentoLiquidado: true,
+          emitenteNome: 'TotalEnergies Marketing Moçambique SA',
+          emitenteNuit: '400012938',
+          adquirenteNome: tenantInfo.nome,
+          adquirenteNuit: tenantInfo.nuit || '400991122',
+          contraparteNome: 'TotalEnergies Marketing Moçambique SA',
+          contraparteNuit: '400012938',
+          fornecedor: 'TotalEnergies Marketing Moçambique SA',
+          nuit: '400012938',
+          numeroFactura: `FR-MZ-${Math.floor(100000 + Math.random() * 900000)}`,
+          numeroFacturaReferencia: '',
+          dataEmissao: new Date().toISOString().split('T')[0],
+          descricaoResumo: 'Abastecimento de combustíveis e lubrificantes de frota',
+          categoria: 'Transporte',
+          subtotalMzn: 4500.0,
+          taxaIva: 16,
+          valorIvaMzn: 720.0,
+          retencaoFonteMzn: 0,
+          valorTotalMzn: 5220.0,
+          moeda: 'MZN',
+          metodoPagamento: 'Transferencia_Bancaria',
+          confiancaLeitura: 98,
+          motivoClassificacao: `Emitente "TotalEnergies" difere da sua empresa (${tenantInfo.nome}); classificado como COMPRA paga (Factura-Recibo).`,
+          validoAutoridadeTributaria: true,
+          observacoesFiscais: 'Documento em conformidade com o Artigo 28 do Código do IVA de Moçambique. NUIT de 9 dígitos válido e IVA destacado a 16%.'
+        };
+      } else {
+        if (!process.env.DOC_OCR_API_KEY && !process.env.GEMINI_API_KEY) {
+          return res.status(503).json({
+            error: 'Motor ClickPay IA não configurado no servidor. Verifique a chave de API do Gemini nas definições de ambiente.'
+          });
+        }
+
+        const docEngine = getDocumentEngineClient();
+        const promptText = `Analise este documento financeiro (PDF ou imagem) no contexto da empresa utilizadora do ERP:
+- Empresa Utilizadora: "${tenantInfo.nome}"
+- NUIT da Empresa Utilizadora: "${tenantInfo.nuit || 'Não informado'}"
+- Regime Fiscal: "${tenantInfo.regime}"
+
+REGRAS DE CLASSIFICAÇÃO AUTOMÁTICA (CRÍTICAS):
+1. Identifique o EMITENTE (cabeçalho/logótipo no topo do documento, quem prestou o serviço ou vendeu) e o ADQUIRENTE/CLIENTE (bloco "Exmo(s) Sr(s)" / "Cliente" / "Para").
+2. Compare com a Empresa Utilizadora ("${tenantInfo.nome}", NUIT "${tenantInfo.nuit || '—'}"):
+   - Se a Empresa Utilizadora for o EMITENTE (vendedor/prestador): naturezaOperacao = "VENDA", e a contraparte é o Adquirente/Cliente.
+   - Caso contrário (emitido por terceiros, fornecedores, postos de combustível, lojas, EDM, FIPAG, operadoras, bancos): naturezaOperacao = "COMPRA", e a contraparte é o Emitente/Fornecedor.
+3. Identifique o tipo exacto do documento em Moçambique:
+   - FT = Factura (geralmente a prazo / pendente de liquidação, documentoLiquidado = false)
+   - FR = Factura-Recibo (emitida e paga no acto, documentoLiquidado = true)
+   - VD = Venda a Dinheiro / Talão de Caixa POS (paga no acto, documentoLiquidado = true)
+   - RC = Recibo de Liquidação / Comprovativo de Pagamento (liquida uma factura, documentoLiquidado = true; extraia numeroFacturaReferencia se mencionar a factura liquidada)
+   - NC = Nota de Crédito
+   - PF = Factura Pró-Forma / Cotação / Orçamento (não fiscal)
+4. Extraia com rigor datas no formato YYYY-MM-DD, valores numéricos em MZN (converta vírgulas decimais correctamente; 1.500,00 -> 1500), taxa de IVA (0, 5 ou 16), NUIT com 9 dígitos quando presente e a categoria contábil mais adequada.
+5. Atribua uma confiança de 0 a 100 e explique em "motivoClassificacao" por que motivo o documento foi classificado como COMPRA ou VENDA e Fatura ou Recibo.`;
+
+        const inputBlock =
+          normalizedMime === 'application/pdf'
+            ? { type: 'document' as const, mime_type: 'application/pdf', data: cleanBase64 }
+            : { type: 'image' as const, mime_type: normalizedMime, data: cleanBase64 };
+
+        let interaction: any;
         try {
-          const docEngine = getDocumentEngineClient();
-          const response = await withAiTimeout<any>(docEngine.models.generateContent({
-            model: 'gemini-2.5-flash',
-            contents: [
-              {
-                inlineData: {
-                  data: base64,
-                  mimeType: mimeType
+          interaction = await withAiTimeout<any>(
+            docEngine.interactions.create({
+              model: 'gemini-4-hydrogen',
+              input: [
+                inputBlock,
+                { type: 'text', text: promptText }
+              ],
+              system_instruction:
+                'Actue como auditor fiscal sénior e contabilista certificado moçambicano (OCAM / PGC-NIRF / Autoridade Tributária). Extraia exclusivamente dados visíveis no documento enviado e responda apenas em JSON válido conforme o esquema.',
+              response_format: {
+                type: 'text',
+                mime_type: 'application/json',
+                schema: {
+                  type: 'object',
+                  properties: {
+                    naturezaOperacao: { type: 'string', description: 'COMPRA ou VENDA' },
+                    tipoDocumentoCodigo: { type: 'string', description: 'FT, FR, VD, RC, NC ou PF' },
+                    tipoDocumentoNome: { type: 'string' },
+                    documentoLiquidado: { type: 'boolean' },
+                    emitenteNome: { type: 'string' },
+                    emitenteNuit: { type: 'string' },
+                    adquirenteNome: { type: 'string' },
+                    adquirenteNuit: { type: 'string' },
+                    numeroFactura: { type: 'string' },
+                    numeroFacturaReferencia: { type: 'string' },
+                    dataEmissao: { type: 'string', description: 'Data YYYY-MM-DD' },
+                    descricaoResumo: { type: 'string' },
+                    categoria: { type: 'string' },
+                    subtotalMzn: { type: 'number' },
+                    taxaIva: { type: 'number' },
+                    valorIvaMzn: { type: 'number' },
+                    retencaoFonteMzn: { type: 'number' },
+                    valorTotalMzn: { type: 'number' },
+                    moeda: { type: 'string' },
+                    metodoPagamento: { type: 'string' },
+                    confiancaLeitura: { type: 'number' },
+                    motivoClassificacao: { type: 'string' },
+                    validoAutoridadeTributaria: { type: 'boolean' },
+                    observacoesFiscais: { type: 'string' }
+                  },
+                  required: [
+                    'naturezaOperacao',
+                    'tipoDocumentoCodigo',
+                    'emitenteNome',
+                    'numeroFactura',
+                    'valorTotalMzn',
+                    'confiancaLeitura'
+                  ]
                 }
               },
-              `Actue como auditor fiscal sénior moçambicano. Analise esta factura/recibo comercial emitido em Moçambique.
-              Extraia com exactidão:
-              - Nome comercial e NUIT do fornecedor (9 dígitos).
-              - Número da factura e data de emissão.
-              - Valor bruto (Subtotal) em Meticais (MT).
-              - Taxa de IVA aplicada (ex: 16% regime geral, 3% ISPC ou Isento).
-              - Montante de IVA em Meticais.
-              - Se incide retenção na fonte (IRPS ou IRPC) e respectivo valor.
-              - Valor total a pagar em Meticais.
-              - Categoria da despesa (ex: "Serviços Prestados", "Combustível", "Material de Escritório", "Rendas", "Comunicações", "Outros").
-              - Avaliação de conformidade com os requisitos do Código do IVA de Moçambique.`
-            ],
-            config: {
-              responseMimeType: 'application/json',
-              responseSchema: {
-                type: Type.OBJECT,
-                properties: {
-                  fornecedor: { type: Type.STRING },
-                  nuit: { type: Type.STRING },
-                  numeroFactura: { type: Type.STRING },
-                  dataEmissao: { type: Type.STRING },
-                  categoria: { type: Type.STRING },
-                  subtotalMzn: { type: Type.NUMBER },
-                  taxaIva: { type: Type.NUMBER },
-                  valorIvaMzn: { type: Type.NUMBER },
-                  retencaoFonteMzn: { type: Type.NUMBER },
-                  valorTotalMzn: { type: Type.NUMBER },
-                  validoAutoridadeTributaria: { type: Type.BOOLEAN },
-                  observacoesFiscais: { type: Type.STRING }
-                },
-                required: ['fornecedor', 'numeroFactura', 'valorTotalMzn']
-              }
-            }
-          }));
-
-          if (response.text) {
-            parsedData = JSON.parse(response.text.trim());
+              store: false
+            }),
+            30000
+          );
+        } catch (aiErr: any) {
+          console.error('[ClickPay IA OCR Error]:', aiErr?.message || aiErr);
+          const msg = String(aiErr?.message || '');
+          if (msg.includes('API_KEY') || msg.includes('PERMISSION_DENIED') || msg.includes('403')) {
+            return res.status(503).json({
+              error: 'A chave do motor ClickPay IA no servidor foi recusada ou não tem permissão.'
+            });
           }
-        } catch (ocrErr: any) {
-          console.warn('Fallback do motor OCR, aplicando parser local:', ocrErr.message);
+          if (msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED')) {
+            return res.status(429).json({
+              error: 'Limite de leitura do motor IA temporariamente atingido. Aguarde alguns segundos e tente novamente.'
+            });
+          }
+          return res.status(422).json({
+            error: `Não foi possível interpretar este documento automaticamente (${msg || 'imagem pouco legível ou PDF protegido'}).`
+          });
         }
-      }
 
-      if (!parsedData) {
+        const rawJson = String(interaction?.output_text || '').trim();
+        if (!rawJson) {
+          return res.status(422).json({
+            error: 'O motor IA não conseguiu extrair texto legível deste documento. Tente um PDF digital ou foto com melhor foco e iluminação.'
+          });
+        }
+
+        let aiRaw: any;
+        try {
+          aiRaw = JSON.parse(rawJson);
+        } catch {
+          return res.status(422).json({
+            error: 'A resposta estruturada do leitor IA veio incompleta. Tente reenviar o documento.'
+          });
+        }
+
+        const emitenteNuitClean = normalizeCleanNuit(aiRaw.emitenteNuit);
+        const adquirenteNuitClean = normalizeCleanNuit(aiRaw.adquirenteNuit);
+        const emitenteNomeLower = String(aiRaw.emitenteNome || '').toLowerCase();
+        const tenantPrefix = tenantInfo.nome.toLowerCase().replace(/\b(lda|sa|ei|moz|moçambique|mocambique)\b/g, '').trim().slice(0, 10);
+
+        let natureza: 'COMPRA' | 'VENDA' =
+          String(aiRaw.naturezaOperacao || '').toUpperCase().includes('VENDA') ? 'VENDA' : 'COMPRA';
+        let motivoClass = String(aiRaw.motivoClassificacao || '').trim();
+
+        // Verificação determinística de NUIT para evitar inversão Compra/Venda
+        if (tenantInfo.nuit && emitenteNuitClean === tenantInfo.nuit && adquirenteNuitClean !== tenantInfo.nuit) {
+          natureza = 'VENDA';
+          if (!motivoClass) motivoClass = `NUIT do emitente (${emitenteNuitClean}) coincide com a sua empresa (${tenantInfo.nome}).`;
+        } else if (tenantInfo.nuit && adquirenteNuitClean === tenantInfo.nuit && emitenteNuitClean !== tenantInfo.nuit) {
+          natureza = 'COMPRA';
+          if (!motivoClass) motivoClass = `NUIT do adquirente (${adquirenteNuitClean}) coincide com a sua empresa; fornecedor externo identificado.`;
+        } else if (tenantPrefix.length >= 5 && emitenteNomeLower.includes(tenantPrefix) && natureza !== 'VENDA') {
+          natureza = 'VENDA';
+        }
+
+        const contraparteNome =
+          natureza === 'VENDA'
+            ? String(aiRaw.adquirenteNome || '').trim() || 'Cliente Diversos'
+            : String(aiRaw.emitenteNome || '').trim() || 'Fornecedor Diversos';
+        const contraparteNuit =
+          natureza === 'VENDA'
+            ? adquirenteNuitClean || String(aiRaw.adquirenteNuit || '').trim()
+            : emitenteNuitClean || String(aiRaw.emitenteNuit || '').trim();
+
+        const taxaIva = Number.isFinite(Number(aiRaw.taxaIva)) ? Math.max(0, Number(aiRaw.taxaIva)) : 16;
+        const totalMzn = Math.max(0, Number(aiRaw.valorTotalMzn) || 0);
+        let subtotalMzn = Math.max(0, Number(aiRaw.subtotalMzn) || 0);
+        let valorIvaMzn = Math.max(0, Number(aiRaw.valorIvaMzn) || 0);
+        if (subtotalMzn <= 0 && totalMzn > 0) {
+          subtotalMzn = Number((totalMzn / (1 + taxaIva / 100)).toFixed(2));
+        }
+        if (valorIvaMzn <= 0 && totalMzn > subtotalMzn) {
+          valorIvaMzn = Number((totalMzn - subtotalMzn).toFixed(2));
+        }
+
+        const tipoCodigoRaw = String(aiRaw.tipoDocumentoCodigo || 'FT').toUpperCase().trim();
+        const tipoDocumentoCodigo = ['FT', 'FR', 'VD', 'RC', 'NC', 'PF'].includes(tipoCodigoRaw) ? tipoCodigoRaw : 'FT';
+
         parsedData = {
-          fornecedor: "TotalEnergies Marketing Moçambique SA",
-          nuit: "400012938",
-          numeroFactura: `FT-MZ-${Math.floor(100000 + Math.random() * 900000)}`,
-          dataEmissao: new Date().toISOString().split('T')[0],
-          categoria: "Combustível & Transporte",
-          subtotalMzn: 4500.00,
-          taxaIva: 16,
-          valorIvaMzn: 720.00,
-          retencaoFonteMzn: 0,
-          valorTotalMzn: 5220.00,
-          validoAutoridadeTributaria: true,
-          observacoesFiscais: "Factura em conformidade com o Artigo 28 do Código do IVA de Moçambique. NUIT válido e IVA destacado a 16%."
+          naturezaOperacao: natureza,
+          tipoDocumentoCodigo,
+          tipoDocumentoNome: String(aiRaw.tipoDocumentoNome || '').trim() || tipoDocumentoCodigo,
+          documentoLiquidado: Boolean(aiRaw.documentoLiquidado ?? ['FR', 'VD', 'RC'].includes(tipoDocumentoCodigo)),
+          emitenteNome: String(aiRaw.emitenteNome || '').trim(),
+          emitenteNuit: emitenteNuitClean || String(aiRaw.emitenteNuit || '').trim(),
+          adquirenteNome: String(aiRaw.adquirenteNome || '').trim(),
+          adquirenteNuit: adquirenteNuitClean || String(aiRaw.adquirenteNuit || '').trim(),
+          contraparteNome,
+          contraparteNuit,
+          fornecedor: contraparteNome,
+          nuit: contraparteNuit,
+          numeroFactura: String(aiRaw.numeroFactura || '').trim() || `${tipoDocumentoCodigo}-${Date.now().toString().slice(-6)}`,
+          numeroFacturaReferencia: String(aiRaw.numeroFacturaReferencia || '').trim(),
+          dataEmissao:
+            aiRaw.dataEmissao && /^\d{4}-\d{2}-\d{2}/.test(String(aiRaw.dataEmissao).trim())
+              ? String(aiRaw.dataEmissao).trim().slice(0, 10)
+              : new Date().toISOString().split('T')[0],
+          descricaoResumo: String(aiRaw.descricaoResumo || '').trim() || `Documento ${tipoDocumentoCodigo}`,
+          categoria:
+            natureza === 'VENDA'
+              ? mapBrainCategoryToVenda(aiRaw.categoria)
+              : mapBrainCategoryToCompra(aiRaw.categoria),
+          subtotalMzn,
+          taxaIva,
+          valorIvaMzn,
+          retencaoFonteMzn: Math.max(0, Number(aiRaw.retencaoFonteMzn) || 0),
+          valorTotalMzn: totalMzn || Number((subtotalMzn + valorIvaMzn).toFixed(2)),
+          moeda: String(aiRaw.moeda || 'MZN').toUpperCase().slice(0, 6),
+          metodoPagamento: mapBrainPaymentMethod(aiRaw.metodoPagamento),
+          confiancaLeitura: Math.min(100, Math.max(0, Math.round(Number(aiRaw.confiancaLeitura) || 75))),
+          motivoClassificacao: motivoClass || (natureza === 'VENDA' ? 'Documento identificado como emitido pela sua empresa.' : 'Documento emitido por fornecedor externo.'),
+          validoAutoridadeTributaria: Boolean(aiRaw.validoAutoridadeTributaria ?? Boolean(contraparteNuit)),
+          observacoesFiscais:
+            String(aiRaw.observacoesFiscais || '').trim() ||
+            (contraparteNuit
+              ? 'Dados principais e NUIT extraídos para conferência fiscal.'
+              : 'Atenção: NUIT não encontrado ou ilegível — verifique antes de fechar o IVA do período.')
         };
       }
 
-      let compraAdicionada = null;
-      if (autoSave) {
-        const periodoMes = new Date(parsedData.dataEmissao || Date.now()).toLocaleString('pt-MZ', { month: 'long', year: 'numeric' });
-        const categoriaMapeada = (['Insumos', 'Equipamentos', 'Servicos', 'Renda', 'Transporte'].includes(parsedData.categoria)
-          ? parsedData.categoria
-          : 'Servicos') as any;
+      const dupAndPending = findDuplicateAndPendingMatch(req, {
+        naturezaOperacao: parsedData.naturezaOperacao,
+        numeroDocumento: parsedData.numeroFactura,
+        numeroFacturaReferencia: parsedData.numeroFacturaReferencia,
+        contraparteNuit: parsedData.contraparteNuit,
+        contraparteNome: parsedData.contraparteNome,
+        valorTotalMzn: parsedData.valorTotalMzn
+      });
 
-        compraAdicionada = withTenantFinancialContext(req, true, () => addCompra({
-          data: parsedData.dataEmissao || new Date().toISOString().split('T')[0],
-          fornecedor: parsedData.fornecedor,
-          nuit_fornecedor: parsedData.nuit || '',
-          numero_factura: parsedData.numeroFactura,
-          descricao: `[AUDITORIA AP] ${parsedData.categoria || 'Despesa Geral'} - Factura ${parsedData.numeroFactura}`,
-          categoria: categoriaMapeada,
-          valor_base: parsedData.subtotalMzn || (parsedData.valorTotalMzn / 1.16),
-          taxa_iva: parsedData.taxaIva || 16,
-          valor_iva: parsedData.valorIvaMzn || (parsedData.valorTotalMzn - (parsedData.valorTotalMzn / 1.16)),
-          total_com_iva: parsedData.valorTotalMzn,
-          estado: 'Pendente',
-          metodo_pagamento: 'Transferencia_Bancaria',
-          periodo: periodoMes
-        }));
+      const periodoCalculado = formatPeriodPtFromDate(parsedData.dataEmissao);
+      const periodoFechado = withTenantFinancialContext(req, false, () => isPeriodoFechado(periodoCalculado));
+
+      let commitResult: ReturnType<typeof commitDocumentEntryToLedger> | null = null;
+      if (autoSave) {
+        if (periodoFechado) {
+          return res.status(409).json({
+            sucesso: false,
+            error: `Documento lido com sucesso, mas o período "${periodoCalculado}" encontra-se fechado na contabilidade.`,
+            dados: parsedData,
+            verificacao: { ...dupAndPending, periodo: periodoCalculado, periodoFechado: true }
+          });
+        }
+        commitResult = commitDocumentEntryToLedger(req, {
+          naturezaOperacao: parsedData.naturezaOperacao,
+          tipoDocumentoCodigo: parsedData.tipoDocumentoCodigo,
+          contraparteNome: parsedData.contraparteNome,
+          contraparteNuit: parsedData.contraparteNuit,
+          numeroDocumento: parsedData.numeroFactura,
+          dataEmissao: parsedData.dataEmissao,
+          descricao: parsedData.descricaoResumo,
+          categoria: parsedData.categoria,
+          subtotalMzn: parsedData.subtotalMzn,
+          taxaIva: parsedData.taxaIva,
+          valorIvaMzn: parsedData.valorIvaMzn,
+          valorTotalMzn: parsedData.valorTotalMzn,
+          estado: parsedData.documentoLiquidado
+            ? parsedData.naturezaOperacao === 'VENDA'
+              ? 'Cobrado'
+              : 'Pago'
+            : 'Pendente',
+          metodoPagamento: parsedData.metodoPagamento,
+          forcarDuplicado: Boolean(forcarDuplicado),
+          liquidarMatchId:
+            parsedData.tipoDocumentoCodigo === 'RC' && dupAndPending.pendenteParaLiquidar
+              ? dupAndPending.pendenteParaLiquidar.id
+              : undefined
+        });
       }
 
-      res.json({
+      return res.json({
         sucesso: true,
         dados: parsedData,
-        compraAdicionada
+        verificacao: {
+          ...dupAndPending,
+          periodo: periodoCalculado,
+          periodoFechado
+        },
+        compraAdicionada: commitResult?.compraAdicionada || null,
+        vendaAdicionada: commitResult?.vendaAdicionada || null,
+        liquidadoExistente: commitResult?.liquidadoExistente || null,
+        duplicadoIgnorado: commitResult?.duplicadoIgnorado || null,
+        avisoEstado: commitResult?.avisoEstado
       });
     } catch (err: any) {
       console.error('Erro no processamento da factura:', err);
-      res.status(500).json({ error: 'Erro ao processar documento de factura.' });
+      return res.status(400).json({ error: err?.message || 'Erro ao processar documento de factura/recibo.' });
+    }
+  });
+
+  // Confirmar & Lançar Documento Lido (Compra ou Venda + Liquidação de Recibo)
+  app.post('/api/brain/commit-document-entry', (req: Request, res: Response) => {
+    try {
+      const b = req.body || {};
+      const naturezaOperacao = String(b.naturezaOperacao || 'COMPRA').toUpperCase() === 'VENDA' ? 'VENDA' : 'COMPRA';
+      const contraparteNome = String(b.contraparteNome || b.fornecedor || b.cliente || '').trim();
+      const numeroDocumento = String(b.numeroDocumento || b.numeroFactura || '').trim();
+      if (!contraparteNome && !b.liquidarMatchId) {
+        return res.status(400).json({ error: 'Indique o nome do fornecedor ou cliente antes de lançar.' });
+      }
+      if (!numeroDocumento && !b.liquidarMatchId) {
+        return res.status(400).json({ error: 'Indique o número da factura ou recibo antes de lançar.' });
+      }
+
+      const result = commitDocumentEntryToLedger(req, {
+        naturezaOperacao,
+        tipoDocumentoCodigo: b.tipoDocumentoCodigo,
+        contraparteNome,
+        contraparteNuit: b.contraparteNuit ?? b.nuit,
+        numeroDocumento,
+        dataEmissao: b.dataEmissao,
+        descricao: b.descricao ?? b.descricaoResumo,
+        categoria: b.categoria,
+        subtotalMzn: b.subtotalMzn !== undefined ? Number(b.subtotalMzn) : undefined,
+        taxaIva: b.taxaIva !== undefined ? Number(b.taxaIva) : 16,
+        valorIvaMzn: b.valorIvaMzn !== undefined ? Number(b.valorIvaMzn) : undefined,
+        valorTotalMzn: b.valorTotalMzn !== undefined ? Number(b.valorTotalMzn) : undefined,
+        estado: b.estado,
+        metodoPagamento: b.metodoPagamento,
+        forcarDuplicado: Boolean(b.forcarDuplicado),
+        liquidarMatchId: typeof b.liquidarMatchId === 'string' && b.liquidarMatchId.trim() ? b.liquidarMatchId.trim() : undefined
+      });
+
+      if (result.duplicadoIgnorado) {
+        return res.status(409).json({
+          sucesso: false,
+          duplicado: result.duplicadoIgnorado,
+          error: `Já existe um documento registado com o número "${result.duplicadoIgnorado.numero_factura}" para "${result.duplicadoIgnorado.entidade}". Marque "Forçar Lançamento" se pretende registar mesmo assim.`
+        });
+      }
+
+      return res.json({
+        sucesso: true,
+        naturezaOperacao,
+        compraAdicionada: result.compraAdicionada,
+        vendaAdicionada: result.vendaAdicionada,
+        liquidadoExistente: result.liquidadoExistente,
+        avisoEstado: result.avisoEstado,
+        mensagem: result.liquidadoExistente
+          ? `Recibo aplicado: factura pendente liquidada em ${naturezaOperacao === 'VENDA' ? 'Vendas & Tesouraria' : 'Compras & Despesas'}!`
+          : naturezaOperacao === 'VENDA'
+          ? 'Documento lançado com sucesso em Vendas & Facturação (com reflexo automático no IVA e PGC)!'
+          : 'Documento lançado com sucesso em Compras & Despesas (com reflexo automático no IVA dedutível e PGC)!'
+      });
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || 'Erro ao gravar lançamento do documento.' });
     }
   });
 
