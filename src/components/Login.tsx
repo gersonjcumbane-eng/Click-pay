@@ -18,14 +18,14 @@ import {
   syncUpdatedCredentialsToFirestore,
   GoogleAuthResult
 } from '../lib/firebase';
-import { signInWithEmailAndPassword } from 'firebase/auth';
+import { signInWithEmailAndPassword, signOut } from 'firebase/auth';
 import SupportTicketModal, {
   buildSupportMailtoUrl,
   buildSupportWhatsAppUrl,
   CLICKPAY_SUPPORT
 } from './SupportTicketModal';
 import SystemQrModal from './SystemQrModal';
-import { isFounderEmail, isFounderUser, setMemoryFirebaseToken } from '../lib/authSession';
+import { isFounderEmail, isFounderUser, setMemoryFirebaseToken, setMemoryGoogleAccessToken } from '../lib/authSession';
 
 interface LoginProps {
   selectedPlan?: 'Bronze' | 'Silver' | 'Gold' | null;
@@ -150,6 +150,50 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
     localStorage.setItem('paytek_payments_locked', 'false');
   };
 
+  const syncClientFirebaseEmailSession = async (
+    cleanEmail: string,
+    cleanPassword: string,
+    serverFirebaseIdToken?: string
+  ) => {
+    const serverTok = typeof serverFirebaseIdToken === 'string' ? serverFirebaseIdToken.trim() : '';
+    if (serverTok.length >= 20) {
+      setMemoryFirebaseToken(serverTok);
+    } else {
+      setMemoryFirebaseToken('');
+    }
+    setMemoryGoogleAccessToken('');
+
+    const currentAuthEmail = String(auth.currentUser?.email || '').toLowerCase().trim();
+    if (auth.currentUser && currentAuthEmail !== cleanEmail) {
+      await signOut(auth).catch(() => {});
+      if (serverTok.length >= 20) {
+        setMemoryFirebaseToken(serverTok);
+      }
+    }
+
+    const updatedAuthEmail = String(auth.currentUser?.email || '').toLowerCase().trim();
+    if ((!auth.currentUser || updatedAuthEmail !== cleanEmail) && cleanEmail && cleanPassword) {
+      await Promise.race([
+        signInWithEmailAndPassword(auth, cleanEmail, cleanPassword)
+          .then(async (cred) => {
+            if (cred?.user) {
+              const idTok = await cred.user.getIdToken().catch(() => '');
+              if (idTok) setMemoryFirebaseToken(idTok);
+            }
+          })
+          .catch(() => {}),
+        new Promise<void>((resolve) => setTimeout(resolve, 2500))
+      ]);
+    } else if (auth.currentUser && updatedAuthEmail === cleanEmail) {
+      const idTok = await auth.currentUser.getIdToken().catch(() => '');
+      if (idTok) setMemoryFirebaseToken(idTok);
+    }
+
+    if (serverTok.length >= 20 && String(auth.currentUser?.email || '').toLowerCase().trim() !== cleanEmail) {
+      setMemoryFirebaseToken(serverTok);
+    }
+  };
+
   const isJsonResponse = (res: Response | null) =>
     !!res && (res.headers.get('content-type') || '').includes('application/json');
 
@@ -264,14 +308,8 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
 
         // 2. Login Direto se OTP não for exigido
         if (data.sucesso) {
-          if (typeof data.firebaseIdToken === 'string' && data.firebaseIdToken.length >= 20) {
-            setMemoryFirebaseToken(data.firebaseIdToken);
-          }
-          const currentAuthEmail = String(auth.currentUser?.email || '').toLowerCase().trim();
-          if ((!auth.currentUser || currentAuthEmail !== cleanEmail) && cleanPassword) {
-            signInWithEmailAndPassword(auth, cleanEmail, cleanPassword).catch(() => {});
-          }
           persistUserSession(data.token, data.usuario, cleanEmail);
+          await syncClientFirebaseEmailSession(cleanEmail, cleanPassword, data.firebaseIdToken);
           onLoginSuccess();
           return;
         } else {
@@ -355,14 +393,8 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
         if (data.sucesso) {
           const cleanEmail = email.replace(/[\u200B-\u200D\uFEFF]/g, '').toLowerCase().trim();
           const cleanPassword = password.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
-          if (typeof data.firebaseIdToken === 'string' && data.firebaseIdToken.length >= 20) {
-            setMemoryFirebaseToken(data.firebaseIdToken);
-          }
-          const currentAuthEmail = String(auth.currentUser?.email || '').toLowerCase().trim();
-          if ((!auth.currentUser || currentAuthEmail !== cleanEmail) && cleanEmail && cleanPassword) {
-            signInWithEmailAndPassword(auth, cleanEmail, cleanPassword).catch(() => {});
-          }
           persistUserSession(data.token, data.usuario, cleanEmail);
+          await syncClientFirebaseEmailSession(cleanEmail, cleanPassword, data.firebaseIdToken);
           onLoginSuccess();
           return;
         } else {

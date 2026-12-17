@@ -57,7 +57,13 @@ import {
 } from '../lib/firebase';
 import { getDefaultNextBillingDate, baseDadosClientes } from '../db_tax';
 import { scanFileForMalware } from '../lib/security';
-import { getAuthHeaders, isFounderUser, hasGmailAuthorization } from '../lib/authSession';
+import {
+  getAuthHeaders,
+  isFounderUser,
+  hasGmailAuthorization,
+  setMemoryFirebaseToken,
+  setMemoryGoogleAccessToken
+} from '../lib/authSession';
 import { GATEWAY_TRANSFER_FEE_MZN, formatMzn, getPlanExtraSlipFeeMzn, getPlanFeeMzn } from '../lib/pricing';
 import {
   computeDocumentHashCode,
@@ -354,6 +360,8 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
       if (!res.ok || !data?.sucesso || !data?.token || !data?.usuario) {
         throw new Error(data?.erro || data?.error || 'Não foi possível entrar nesta conta.');
       }
+      setMemoryFirebaseToken('');
+      setMemoryGoogleAccessToken('');
       localStorage.setItem('paytek_auth', 'true');
       localStorage.setItem('paytek_token', data.token);
       localStorage.setItem('paytek_role', data.usuario.funcao);

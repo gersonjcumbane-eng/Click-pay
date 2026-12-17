@@ -37,7 +37,10 @@ import { Employee, CompanyData, ConfigFiscal, PayrollSummary, PaymentLog } from 
 import {
   getAuthHeaders,
   getAuthToken,
+  getAuthUserEmail,
+  getMemoryFirebaseToken,
   setMemoryFirebaseToken,
+  setMemoryGoogleAccessToken,
   isFounderUser,
   isFounderEmail,
   PAYMENTS_MODULE_LOCKED,
@@ -280,12 +283,44 @@ export default function App() {
   const [company, setCompany] = useState<CompanyData>({ nome: '', nuit: '', endereco: '' });
   const [availableCompanies, setAvailableCompanies] = useState<any[]>([]);
 
+  const syncActiveFirebaseToken = async (forceRefresh = false): Promise<string> => {
+    try {
+      if (typeof (auth as any).authStateReady === 'function') {
+        await (auth as any).authStateReady().catch(() => {});
+      }
+      const activeUserEmail = getAuthUserEmail();
+      if (auth.currentUser) {
+        const fbEmail = String(auth.currentUser.email || '').toLowerCase().trim();
+        if (!activeUserEmail || fbEmail === activeUserEmail) {
+          const freshTok = await auth.currentUser.getIdToken(forceRefresh).catch(() => '');
+          if (freshTok) {
+            setMemoryFirebaseToken(freshTok);
+            return freshTok;
+          }
+        } else {
+          setMemoryFirebaseToken('');
+          setMemoryGoogleAccessToken('');
+          return '';
+        }
+      }
+      return getMemoryFirebaseToken();
+    } catch {
+      return getMemoryFirebaseToken();
+    }
+  };
+
   const handleSessionExpired = () => {
     localStorage.removeItem('paytek_auth');
     localStorage.removeItem('paytek_role');
     localStorage.removeItem('paytek_token');
     localStorage.removeItem('paytek_user');
     localStorage.removeItem('paytek_company_id');
+    localStorage.removeItem('paytek_company_name');
+    localStorage.removeItem('paytek_sub_plan');
+    localStorage.removeItem('paytek_sub_status');
+    localStorage.removeItem('paytek_sub_expire');
+    setMemoryFirebaseToken('');
+    setMemoryGoogleAccessToken('');
     setAvailableCompanies([]);
     setAuthenticated(false);
     setShowLogin(true);
@@ -298,13 +333,18 @@ export default function App() {
       return;
     }
     try {
-      if (auth.currentUser) {
-        const freshTok = await auth.currentUser.getIdToken().catch(() => '');
-        if (freshTok) setMemoryFirebaseToken(freshTok);
-      }
-      const res = await fetch('/api/clients', {
+      await syncActiveFirebaseToken(false);
+      let res = await fetch('/api/clients', {
         headers: getAuthHeaders()
       });
+      if (res.status === 401) {
+        const refreshed = await syncActiveFirebaseToken(true);
+        if (refreshed) {
+          res = await fetch('/api/clients', {
+            headers: getAuthHeaders()
+          });
+        }
+      }
       const currentTok = getAuthToken();
       const isStaticFallbackTok = currentTok.startsWith('token_google_') || currentTok.startsWith('token_cloud_');
       if (res.status === 401 && !isStaticFallbackTok) {
@@ -574,30 +614,50 @@ export default function App() {
   const loadData = async () => {
     try {
       const cid = resolveActiveTenantId();
-      if (auth.currentUser) {
-        const freshTok = await auth.currentUser.getIdToken().catch(() => '');
-        if (freshTok) setMemoryFirebaseToken(freshTok);
-      }
-      const authHeaders = getAuthHeaders();
-      const [empRes, configRes, summaryRes, logsRes, vendRes, compRes, cxRes, terRes, artRes, diarioRes, ativosRes, fechoRes, ccRes] = await Promise.all([
-        fetch('/api/employees', { headers: authHeaders }).catch(() => null),
-        fetch('/api/config', { headers: authHeaders }).catch(() => null),
-        fetch(`/api/dashboard/resumo-financeiro?periodo=${encodeURIComponent(selectedPeriod)}`, { headers: authHeaders }).catch(() => null),
-        fetch('/api/logs', { headers: authHeaders }).catch(() => null),
-        fetch('/api/vendas?periodo=todos', { headers: authHeaders }).catch(() => null),
-        fetch('/api/compras?periodo=todos', { headers: authHeaders }).catch(() => null),
-        fetch('/api/caixa?periodo=todos', { headers: authHeaders }).catch(() => null),
-        fetch('/api/terceiros', { headers: authHeaders }).catch(() => null),
-        fetch('/api/artigos', { headers: authHeaders }).catch(() => null),
-        fetch('/api/contabilidade/diario?periodo=todos', { headers: authHeaders }).catch(() => null),
-        fetch('/api/contabilidade/ativos', { headers: authHeaders }).catch(() => null),
-        fetch('/api/contabilidade/fecho-periodo', { headers: authHeaders }).catch(() => null),
-        fetch('/api/contabilidade/centros-custo', { headers: authHeaders }).catch(() => null)
-      ]);
+      await syncActiveFirebaseToken(false);
+
+      const fetchAllData = async () => {
+        const authHeaders = getAuthHeaders();
+        return Promise.all([
+          fetch('/api/employees', { headers: authHeaders }).catch(() => null),
+          fetch('/api/config', { headers: authHeaders }).catch(() => null),
+          fetch(`/api/dashboard/resumo-financeiro?periodo=${encodeURIComponent(selectedPeriod)}`, { headers: authHeaders }).catch(() => null),
+          fetch('/api/logs', { headers: authHeaders }).catch(() => null),
+          fetch('/api/vendas?periodo=todos', { headers: authHeaders }).catch(() => null),
+          fetch('/api/compras?periodo=todos', { headers: authHeaders }).catch(() => null),
+          fetch('/api/caixa?periodo=todos', { headers: authHeaders }).catch(() => null),
+          fetch('/api/terceiros', { headers: authHeaders }).catch(() => null),
+          fetch('/api/artigos', { headers: authHeaders }).catch(() => null),
+          fetch('/api/contabilidade/diario?periodo=todos', { headers: authHeaders }).catch(() => null),
+          fetch('/api/contabilidade/ativos', { headers: authHeaders }).catch(() => null),
+          fetch('/api/contabilidade/fecho-periodo', { headers: authHeaders }).catch(() => null),
+          fetch('/api/contabilidade/centros-custo', { headers: authHeaders }).catch(() => null)
+        ]);
+      };
+
+      let [empRes, configRes, summaryRes, logsRes, vendRes, compRes, cxRes, terRes, artRes, diarioRes, ativosRes, fechoRes, ccRes] = await fetchAllData();
+
+      const has401 =
+        empRes?.status === 401 ||
+        configRes?.status === 401 ||
+        summaryRes?.status === 401 ||
+        logsRes?.status === 401;
 
       const currentTok = getAuthToken();
       const isStaticFallbackTok = currentTok.startsWith('token_google_') || currentTok.startsWith('token_cloud_');
-      if (!isStaticFallbackTok && (empRes?.status === 401 || configRes?.status === 401 || summaryRes?.status === 401 || logsRes?.status === 401)) {
+
+      if (!isStaticFallbackTok && has401) {
+        const prevFb = getMemoryFirebaseToken();
+        const refreshed = await syncActiveFirebaseToken(true);
+        if (refreshed && refreshed !== prevFb) {
+          [empRes, configRes, summaryRes, logsRes, vendRes, compRes, cxRes, terRes, artRes, diarioRes, ativosRes, fechoRes, ccRes] = await fetchAllData();
+        }
+      }
+
+      if (
+        !isStaticFallbackTok &&
+        (empRes?.status === 401 || configRes?.status === 401 || summaryRes?.status === 401 || logsRes?.status === 401)
+      ) {
         handleSessionExpired();
         return;
       }
@@ -1131,7 +1191,7 @@ export default function App() {
               setShowLogin(false);
               setShowOnboarding(true);
             }}
-            onLoginSuccess={async () => {
+            onLoginSuccess={() => {
               try {
                 if (typeof window !== 'undefined') {
                   window.history.replaceState({}, document.title, window.location.pathname || '/');
@@ -1140,10 +1200,8 @@ export default function App() {
                 // ignore history errors
               }
               setUserRole(localStorage.getItem('paytek_role'));
-              setAuthenticated(true);
               setShowLogin(false);
-              await loadData();
-              await loadCompanies();
+              setAuthenticated(true);
             }} 
           />
         </div>

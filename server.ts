@@ -647,18 +647,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
   function loadOrCreateSessionSecret(): string {
     const fromEnv = (process.env.SESSION_SECRET || '').trim();
     if (fromEnv.length >= 16) return fromEnv;
-    const secretFile = path.join(tmpDir, 'clickpay-session.secret');
-    try {
-      if (fs.existsSync(secretFile)) {
-        const stored = fs.readFileSync(secretFile, 'utf8').trim();
-        if (stored.length >= 32) return stored;
-      }
-      const generated = crypto.randomBytes(32).toString('hex');
-      fs.writeFileSync(secretFile, generated, { encoding: 'utf8', mode: 0o600 });
-      return generated;
-    } catch {
-      return crypto.randomBytes(32).toString('hex');
-    }
+    return crypto.randomBytes(32).toString('hex');
   }
 
   const SESSION_SIGNING_SECRET = loadOrCreateSessionSecret();
@@ -716,9 +705,12 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     if (fbToken.length >= 20 && firebaseConfig && firebaseConfig.apiKey) {
       try {
         const verified = await verifyGoogleIdentityPayload({ idToken: fbToken });
-        if (verified.ok && verified.email && verified.emailVerified) {
+        if (verified.ok && verified.email) {
           const emailNorm = verified.email;
           if (isFounderEmail(emailNorm)) {
+            if (!verified.emailVerified) {
+              return null;
+            }
             return {
               email: emailNorm,
               role: 'SUPER_ADMIN_PAYROLL',
@@ -727,7 +719,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
             };
           }
           if (!isAccountPendingPayment(emailNorm)) {
-            const matchedComp = baseDadosClientes.find(
+            let matchedComp = baseDadosClientes.find(
               (c) => String(c.email || '').toLowerCase().trim() === emailNorm && c.subscription_status === 'ativo'
             );
             const sysUser = systemUsersList.find(
@@ -736,10 +728,84 @@ export async function createApp(options?: { skipStatic?: boolean }) {
             const regUser = clientesRegistadosPelosFounders.find(
               (u) => String(u.email || '').toLowerCase().trim() === emailNorm && u.status === 'ativo' && !u.pendingPaymentApproval
             );
+
+            // Cold-start / multi-instance Firestore lookup for active non-founder clients
+            if (!matchedComp && !sysUser && !regUser && firebaseConfig.projectId) {
+              try {
+                const dbId = firebaseConfig.firestoreDatabaseId || 'ai-studio-payrolltechmz-673532dd-d855-41df-b5e3-8559e94940a5';
+                const queryUrl = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${dbId}/documents:runQuery?key=${firebaseConfig.apiKey}`;
+                for (const colName of ['saas_clients', 'erp_clients']) {
+                  if (matchedComp) break;
+                  const fsRes = await fetchWithTimeout(queryUrl, {
+                    method: 'POST',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      Authorization: `Bearer ${fbToken}`
+                    },
+                    body: JSON.stringify({
+                      structuredQuery: {
+                        from: [{ collectionId: colName }],
+                        where: {
+                          fieldFilter: {
+                            field: { fieldPath: 'email' },
+                            op: 'EQUAL',
+                            value: { stringValue: emailNorm }
+                          }
+                        },
+                        limit: 1
+                      }
+                    })
+                  }, 4500);
+                  if (!fsRes || !fsRes.ok) continue;
+                  const fsRows: any = await fsRes.json().catch(() => []);
+                  const matchedDoc = Array.isArray(fsRows) ? fsRows.find((r: any) => r?.document?.fields) : null;
+                  if (!matchedDoc) continue;
+
+                  const f = matchedDoc.document.fields;
+                  const docId = f.id?.stringValue || matchedDoc.document.name?.split('/').pop() || '';
+                  if (
+                    !docId ||
+                    docId === 'cli_founders' ||
+                    docId.startsWith('cli_google_') ||
+                    docId.startsWith('cli_fb_') ||
+                    docId.startsWith('cli_pending_')
+                  ) {
+                    continue;
+                  }
+                  const rawStatus = String(f.status?.stringValue || f.subscription_status?.stringValue || 'pendente').toLowerCase();
+                  if (rawStatus !== 'ativo') continue;
+
+                  const docPlan = f.plan?.stringValue || f.subscription_plan?.stringValue || 'Bronze';
+                  const planMapped = normalizeSubscriptionPlan(docPlan);
+                  matchedComp = adicionarClienteEmpresa({
+                    id: docId,
+                    nome: f.companyName?.stringValue || f.tradeName?.stringValue || f.nome?.stringValue || 'Empresa ClickPay',
+                    nuit: f.nuit?.stringValue || '400000000',
+                    endereco: f.address?.stringValue || 'Maputo, Moçambique',
+                    provincia: 'Maputo Cidade',
+                    distrito: 'KaMpfumo',
+                    regime_iva: 'Geral (16%)',
+                    nuel: '100000000',
+                    email: emailNorm,
+                    telefone: f.phone?.stringValue || f.telefone?.stringValue || '+258 84 000 0000',
+                    logo: f.logo?.stringValue || '',
+                    subscription_status: 'ativo',
+                    subscription_plan: planMapped,
+                    next_billing_date: f.nextBillingDate?.stringValue || getDefaultNextBillingDate(),
+                    fee_base: Number(f.monthlyFee?.integerValue || f.monthlyFee?.doubleValue || f.fee_base?.integerValue || f.fee_base?.doubleValue || getPlanFeeMzn(docPlan)),
+                    fee_por_slip: getPlanExtraSlipFeeMzn(docPlan)
+                  });
+                  ensureTenantContainers(matchedComp.id);
+                }
+              } catch {
+                // Ignorar falha de lookup remoto e continuar validação local
+              }
+            }
+
             if (!matchedComp && !sysUser && !regUser) {
               return null;
             }
-            const resolvedCompId = matchedComp?.id || regUser?.empresa_id || '';
+            const resolvedCompId = matchedComp?.id || sysUser?.companyId || regUser?.empresa_id || '';
             if (
               !resolvedCompId ||
               resolvedCompId === 'cli_founders' ||
@@ -749,9 +815,11 @@ export async function createApp(options?: { skipStatic?: boolean }) {
             ) {
               return null;
             }
+            const rawRole = sysUser?.role || regUser?.funcao || 'CLIENTE_EMPRESA';
+            const safeRole = rawRole === 'SUPER_ADMIN_PAYROLL' ? 'CLIENTE_EMPRESA' : rawRole;
             return {
               email: emailNorm,
-              role: sysUser?.role || regUser?.funcao || 'CLIENTE_EMPRESA',
+              role: safeRole,
               empresa_id: resolvedCompId,
               exp: Date.now() + 60 * 60 * 1000
             };

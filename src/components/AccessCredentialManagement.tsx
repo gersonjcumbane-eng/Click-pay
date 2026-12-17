@@ -40,7 +40,13 @@ import {
 } from 'lucide-react';
 import { CompanyData } from '../types';
 import { useToast, useConfirm } from '../context/ToastContext';
-import { getAuthHeaders, isFounderUser, hasGmailAuthorization } from '../lib/authSession';
+import {
+  getAuthHeaders,
+  isFounderUser,
+  hasGmailAuthorization,
+  setMemoryFirebaseToken,
+  setMemoryGoogleAccessToken
+} from '../lib/authSession';
 import {
   auth,
   ensureFreshFirebaseToken,
@@ -782,6 +788,8 @@ export default function AccessCredentialManagement({
       if (!res.ok || !data?.sucesso || !data?.token || !data?.usuario) {
         throw new Error(data?.erro || data?.error || 'Não foi possível entrar nesta conta.');
       }
+      setMemoryFirebaseToken('');
+      setMemoryGoogleAccessToken('');
       localStorage.setItem('paytek_auth', 'true');
       localStorage.setItem('paytek_token', data.token);
       localStorage.setItem('paytek_role', data.usuario.funcao);

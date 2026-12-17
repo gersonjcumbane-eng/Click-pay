@@ -16,7 +16,7 @@ import { getFirestore, initializeFirestore, doc, getDocFromServer, setDoc, getDo
 import firebaseConfig from '../../firebase-applet-config.json';
 import { hashPassword, isHashedPassword, verifyPassword } from './security';
 import { getPlanFeeMzn } from './pricing';
-import { setMemoryFirebaseToken, setMemoryGoogleAccessToken } from './authSession';
+import { getAuthUserEmail, setMemoryFirebaseToken, setMemoryGoogleAccessToken } from './authSession';
 
 export const WORKSPACE_SCOPES = [
   'https://www.googleapis.com/auth/gmail.send'
@@ -47,9 +47,16 @@ export const db = (() => {
 export const auth = getAuth(app);
 if (typeof window !== 'undefined') {
   onIdTokenChanged(auth, async (user) => {
+    const activeEmail = getAuthUserEmail();
     if (!user) {
-      setMemoryFirebaseToken('');
-      setMemoryGoogleAccessToken('');
+      if (!activeEmail) {
+        setMemoryFirebaseToken('');
+        setMemoryGoogleAccessToken('');
+      }
+      return;
+    }
+    const fbEmail = String(user.email || '').toLowerCase().trim();
+    if (activeEmail && fbEmail !== activeEmail) {
       return;
     }
     try {
@@ -62,6 +69,11 @@ if (typeof window !== 'undefined') {
 }
 export async function ensureFreshFirebaseToken(): Promise<string> {
   if (typeof window === 'undefined' || !auth.currentUser) return '';
+  const activeEmail = getAuthUserEmail();
+  const fbEmail = String(auth.currentUser.email || '').toLowerCase().trim();
+  if (activeEmail && fbEmail !== activeEmail) {
+    return '';
+  }
   try {
     const idTok = await auth.currentUser.getIdToken();
     setMemoryFirebaseToken(idTok);
