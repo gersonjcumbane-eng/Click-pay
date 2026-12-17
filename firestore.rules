@@ -81,8 +81,9 @@ service cloud.firestore {
     // SaasClient validator (/saas_clients)
     function isValidSaasClient(data) {
       return data.keys().hasAll(['email', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'companyName', 'tradeName', 'nuit', 'email', 'phone', 'address', 'plan', 'monthlyFee', 'status', 'adminName', 'adminPassword', 'role', 'nextBillingDate', 'logo', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'companyId', 'companyName', 'tradeName', 'nuit', 'email', 'phone', 'address', 'plan', 'monthlyFee', 'status', 'adminName', 'adminPassword', 'role', 'nextBillingDate', 'logo', 'createdAt', 'updatedAt'])
         && (!('id' in data) || (data.id is string && data.id.size() <= 128))
+        && (!('companyId' in data) || (data.companyId is string && data.companyId.size() <= 128))
         && (!('companyName' in data) || (data.companyName is string && data.companyName.size() <= 256))
         && (!('tradeName' in data) || (data.tradeName is string && data.tradeName.size() <= 256))
         && (!('nuit' in data) || (data.nuit is string && data.nuit.size() <= 32))
@@ -289,7 +290,7 @@ service cloud.firestore {
       allow get: if isValidId(clientId) && (isSuperAdmin() || (isSignedIn() && resource.data.email == request.auth.token.email));
       allow list: if isVerifiedFounder() || (isSignedIn() && resource.data.email == request.auth.token.email);
       allow create: if isValidId(clientId) && isValidSaasClient(incoming())
-        && (isSuperAdmin() || (clientId != 'cli_founders' && (!('id' in incoming()) || incoming().id != 'cli_founders') && !isFounderTargetEmail(incoming().email) && !('role' in incoming()) && (!('status' in incoming()) || incoming().status in ['Pendente', 'pendente'])));
+        && (isSuperAdmin() || (clientId != 'cli_founders' && (!('id' in incoming()) || incoming().id != 'cli_founders') && (!('companyId' in incoming()) || incoming().companyId != 'cli_founders') && !isFounderTargetEmail(incoming().email) && !('role' in incoming()) && (!('status' in incoming()) || incoming().status in ['Pendente', 'pendente'])));
       allow update: if isValidId(clientId) && isValidSaasClient(incoming()) && (
         isSuperAdmin() ||
         (clientId != 'cli_founders' && isSignedIn() && existing().email == request.auth.token.email && incoming().status == existing().status && incoming().diff(existing()).affectedKeys().hasOnly(['companyName', 'tradeName', 'nuit', 'phone', 'address', 'adminName', 'adminPassword', 'logo', 'updatedAt']))

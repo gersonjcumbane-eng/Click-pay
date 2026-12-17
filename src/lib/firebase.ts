@@ -67,8 +67,39 @@ if (typeof window !== 'undefined') {
     }
   });
 }
+export function isVerifiedFounderGoogleConnected(): boolean {
+  if (typeof window === 'undefined' || !auth.currentUser) return false;
+  const fbEmail = String(auth.currentUser.email || '').toLowerCase().trim();
+  const isFounder =
+    fbEmail === 'gersonjcumbane@gmail.com' ||
+    fbEmail === 'admin@clickpay.co.mz' ||
+    fbEmail === 'admin@payrolltech.co.mz' ||
+    fbEmail === 'click@payrolltech.co.mz';
+  return Boolean(auth.currentUser.emailVerified && isFounder);
+}
+
+export async function waitForVerifiedFounderGoogle(): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
+  try {
+    if (typeof (auth as any).authStateReady === 'function') {
+      await (auth as any).authStateReady();
+    }
+  } catch {
+    // ignore authStateReady error
+  }
+  return isVerifiedFounderGoogleConnected();
+}
+
 export async function ensureFreshFirebaseToken(): Promise<string> {
-  if (typeof window === 'undefined' || !auth.currentUser) return '';
+  if (typeof window === 'undefined') return '';
+  try {
+    if (typeof (auth as any).authStateReady === 'function') {
+      await (auth as any).authStateReady();
+    }
+  } catch {
+    // ignore authStateReady error
+  }
+  if (!auth.currentUser) return '';
   const activeEmail = getAuthUserEmail();
   const fbEmail = String(auth.currentUser.email || '').toLowerCase().trim();
   if (activeEmail && fbEmail !== activeEmail) {
@@ -433,6 +464,8 @@ export async function syncUpdatedCredentialsToFirestore(params: {
   companyName?: string;
   plan?: string;
   clientId?: string;
+  companyId?: string;
+  isTeamUser?: boolean;
   name?: string;
   role?: string;
   phone?: string;
@@ -449,6 +482,13 @@ export async function syncUpdatedCredentialsToFirestore(params: {
   const nextEmail = params.newEmail ? String(params.newEmail).toLowerCase().trim() : emailNorm;
   if (!emailNorm) {
     return { ok: false, updatedDocs: 0, reason: 'FIRESTORE_ERROR', error: 'E-mail inválido.' };
+  }
+  try {
+    if (typeof (auth as any).authStateReady === 'function') {
+      await (auth as any).authStateReady();
+    }
+  } catch {
+    // ignore authStateReady error
   }
   if (!auth.currentUser) {
     return {
@@ -472,7 +512,21 @@ export async function syncUpdatedCredentialsToFirestore(params: {
   let updatedDocs = 0;
   const now = new Date().toISOString();
   const hashedPass = params.newPassword ? await hashPassword(String(params.newPassword).trim()) : '';
-  const targetId = getKnownTargetDocId(nextEmail, params.clientId);
+  const isFounderEmailTarget =
+    nextEmail === 'gersonjcumbane@gmail.com' ||
+    nextEmail === 'admin@clickpay.co.mz' ||
+    nextEmail === 'admin@payrolltech.co.mz' ||
+    nextEmail === 'click@payrolltech.co.mz';
+  const parentCompanyId = String(params.companyId || params.clientId || '').replace(/[^a-zA-Z0-9_-]/g, '_').substring(0, 128);
+  const isStaffRole = Boolean(params.role && params.role !== 'CLIENTE_EMPRESA' && params.role !== 'SUPER_ADMIN_PAYROLL');
+  const isSecondaryOnParentCompany =
+    Boolean(params.isTeamUser) ||
+    isStaffRole ||
+    (parentCompanyId === 'cli_founders' && !isFounderEmailTarget);
+  const saasDocId = isSecondaryOnParentCompany
+    ? getKnownTargetDocId(nextEmail)
+    : getKnownTargetDocId(nextEmail, parentCompanyId || undefined);
+  const targetCompanyDocId = parentCompanyId || saasDocId;
   const safePlan = String(params.plan || 'Bronze').substring(0, 64);
   const normErpPlan = normalizeFirebasePlan(params.plan);
   const saasStatus =
@@ -489,14 +543,20 @@ export async function syncUpdatedCredentialsToFirestore(params: {
       : 'ativo';
 
   try {
-    const qSaas = query(collection(db, 'saas_clients'), where('email', '==', emailNorm));
+    const qSaas = query(collection(db, 'saas_clients'), where('email', '==', emailNorm), limit(10));
     const snapSaas = await getDocs(qSaas);
     if (!snapSaas.empty) {
       for (const d of snapSaas.docs) {
+        const dData: any = d.data() || {};
+        const dId = String(dData.id || d.id || '');
+        if (dId.startsWith('cli_google_') || dId.startsWith('cli_fb_') || dId.startsWith('cli_pending_')) {
+          continue;
+        }
         const payload: Record<string, any> = {
           email: nextEmail,
           updatedAt: now
         };
+        if (targetCompanyDocId) payload.companyId = targetCompanyDocId;
         if (hashedPass) payload.adminPassword = hashedPass.substring(0, 256);
         if (params.status) payload.status = saasStatus;
         if (params.companyName) payload.companyName = String(params.companyName).substring(0, 256);
@@ -511,9 +571,11 @@ export async function syncUpdatedCredentialsToFirestore(params: {
         await setDoc(doc(db, 'saas_clients', d.id), payload, { merge: true });
         updatedDocs += 1;
       }
-    } else {
+    }
+    if (updatedDocs === 0) {
       const upsertSaas: Record<string, any> = {
-        id: targetId,
+        id: saasDocId,
+        ...(targetCompanyDocId ? { companyId: targetCompanyDocId } : {}),
         email: nextEmail,
         companyName: String(params.companyName || params.name || 'Empresa ClickPay').substring(0, 256),
         tradeName: String(params.companyName || params.name || 'Empresa ClickPay').substring(0, 256),
@@ -533,62 +595,72 @@ export async function syncUpdatedCredentialsToFirestore(params: {
         createdAt: now,
         updatedAt: now
       };
-      await setDoc(doc(db, 'saas_clients', targetId), upsertSaas, { merge: true });
+      await setDoc(doc(db, 'saas_clients', saasDocId), upsertSaas, { merge: true });
       updatedDocs += 1;
     }
 
-    const qErp = query(collection(db, 'erp_clients'), where('email', '==', emailNorm));
-    const snapErp = await getDocs(qErp);
-    if (!snapErp.empty) {
-      for (const d of snapErp.docs) {
-        const payload: Record<string, any> = {
+    if (!isSecondaryOnParentCompany) {
+      const qErp = query(collection(db, 'erp_clients'), where('email', '==', emailNorm), limit(10));
+      const snapErp = await getDocs(qErp);
+      let updatedErp = false;
+      if (!snapErp.empty) {
+        for (const d of snapErp.docs) {
+          const dData: any = d.data() || {};
+          const dId = String(dData.id || d.id || '');
+          if (dId.startsWith('cli_google_') || dId.startsWith('cli_fb_') || dId.startsWith('cli_pending_')) {
+            continue;
+          }
+          const payload: Record<string, any> = {
+            email: nextEmail,
+            updatedAt: now
+          };
+          if (hashedPass) payload.passwordHash = hashedPass.substring(0, 256);
+          if (params.status) payload.subscription_status = erpStatus;
+          if (params.companyName) payload.nome = String(params.companyName).substring(0, 256);
+          if (params.plan) payload.subscription_plan = normErpPlan;
+          if (params.phone) payload.telefone = String(params.phone).substring(0, 64);
+          if (params.feeBase !== undefined) payload.fee_base = Number(params.feeBase);
+          if (typeof params.logo === 'string') payload.logo = params.logo.substring(0, 145000);
+
+          await setDoc(doc(db, 'erp_clients', d.id), payload, { merge: true });
+          updatedDocs += 1;
+          updatedErp = true;
+        }
+      }
+      if (!updatedErp && targetCompanyDocId) {
+        const upsertErp: Record<string, any> = {
+          id: targetCompanyDocId,
+          nome: String(params.companyName || params.name || 'Empresa ClickPay').substring(0, 256),
+          nuit: String(params.nuit || '400000000').substring(0, 32),
           email: nextEmail,
+          telefone: String(params.phone || '+258 84 000 0000').substring(0, 64),
+          ...(hashedPass ? { passwordHash: hashedPass.substring(0, 256) } : {}),
+          subscription_plan: normErpPlan,
+          subscription_status: erpStatus,
+          fee_base: Number(params.feeBase ?? getPlanFeeMzn(normErpPlan)),
+          ...(typeof params.logo === 'string' ? { logo: params.logo.substring(0, 145000) } : {}),
           updatedAt: now
         };
-        if (hashedPass) payload.passwordHash = hashedPass.substring(0, 256);
-        if (params.status) payload.subscription_status = erpStatus;
-        if (params.companyName) payload.nome = String(params.companyName).substring(0, 256);
-        if (params.plan) payload.subscription_plan = normErpPlan;
-        if (params.phone) payload.telefone = String(params.phone).substring(0, 64);
-        if (params.feeBase !== undefined) payload.fee_base = Number(params.feeBase);
-        if (typeof params.logo === 'string') payload.logo = params.logo.substring(0, 145000);
-
-        await setDoc(doc(db, 'erp_clients', d.id), payload, { merge: true });
+        await setDoc(doc(db, 'erp_clients', targetCompanyDocId), upsertErp, { merge: true });
         updatedDocs += 1;
       }
-    } else if (!params.role || params.role === 'CLIENTE_EMPRESA' || params.clientId) {
-      const upsertErp: Record<string, any> = {
-        id: targetId,
-        nome: String(params.companyName || params.name || 'Empresa ClickPay').substring(0, 256),
-        nuit: String(params.nuit || '400000000').substring(0, 32),
-        email: nextEmail,
-        telefone: String(params.phone || '+258 84 000 0000').substring(0, 64),
-        ...(hashedPass ? { passwordHash: hashedPass.substring(0, 256) } : {}),
-        subscription_plan: normErpPlan,
-        subscription_status: erpStatus,
-        fee_base: Number(params.feeBase ?? getPlanFeeMzn(normErpPlan)),
-        ...(typeof params.logo === 'string' ? { logo: params.logo.substring(0, 145000) } : {}),
-        updatedAt: now
-      };
-      await setDoc(doc(db, 'erp_clients', targetId), upsertErp, { merge: true });
-      updatedDocs += 1;
-    }
 
-    if (!params.role || params.role === 'CLIENTE_EMPRESA' || params.clientId) {
-      const companyPatch: Record<string, any> = {
-        id: targetId,
-        nome: String(params.companyName || params.name || 'Empresa ClickPay').substring(0, 256),
-        nuit: String(params.nuit || '400000000').substring(0, 32),
-        email: nextEmail,
-        plano: safePlan,
-        status: erpStatus,
-        updatedAt: now
-      };
-      if (typeof params.logo === 'string') {
-        companyPatch.logo = params.logo.substring(0, 145000);
+      if (targetCompanyDocId) {
+        const companyPatch: Record<string, any> = {
+          id: targetCompanyDocId,
+          nome: String(params.companyName || params.name || 'Empresa ClickPay').substring(0, 256),
+          nuit: String(params.nuit || '400000000').substring(0, 32),
+          email: nextEmail,
+          plano: safePlan,
+          status: erpStatus,
+          updatedAt: now
+        };
+        if (typeof params.logo === 'string') {
+          companyPatch.logo = params.logo.substring(0, 145000);
+        }
+        await setDoc(doc(db, 'companies', targetCompanyDocId), companyPatch, { merge: true });
+        updatedDocs += 1;
       }
-      await setDoc(doc(db, 'companies', targetId), companyPatch, { merge: true });
-      updatedDocs += 1;
     }
 
     return { ok: true, updatedDocs };
@@ -950,8 +1022,9 @@ export async function authenticateClientInFirebase(
     // Continua para verificação na coleção saas_clients do Firestore
   }
 
+  let foundPendingCandidate = false;
   try {
-    const q = query(collection(db, 'saas_clients'), where('email', '==', emailNorm));
+    const q = query(collection(db, 'saas_clients'), where('email', '==', emailNorm), limit(10));
     const snap = await getDocs(q);
     for (const d of snap.docs) {
       const data: any = d.data();
@@ -977,12 +1050,13 @@ export async function authenticateClientInFirebase(
         const normSt: 'ativo' | 'suspenso' | 'pendente' =
           rawSt === 'ativo' ? 'ativo' : rawSt === 'suspenso' ? 'suspenso' : 'pendente';
         if (normSt !== 'ativo' || isAutoProvisionedDoc) {
-          return { ok: false, pendingApproval: true };
+          foundPendingCandidate = true;
+          continue;
         }
         return {
           ok: true,
           client: {
-            id: data.id || d.id,
+            id: String(data.companyId || data.id || d.id),
             email: emailNorm,
             companyName: data.companyName || data.tradeName || 'Empresa ClickPay',
             plan: mapPlan(data.plan),
@@ -998,7 +1072,7 @@ export async function authenticateClientInFirebase(
   }
 
   try {
-    const qErp = query(collection(db, 'erp_clients'), where('email', '==', emailNorm));
+    const qErp = query(collection(db, 'erp_clients'), where('email', '==', emailNorm), limit(10));
     const snapErp = await getDocs(qErp);
     for (const d of snapErp.docs) {
       const data: any = d.data();
@@ -1017,7 +1091,8 @@ export async function authenticateClientInFirebase(
         const normSt: 'ativo' | 'suspenso' | 'pendente' =
           rawSt === 'ativo' ? 'ativo' : rawSt === 'suspenso' ? 'suspenso' : 'pendente';
         if (normSt !== 'ativo' || isAutoProvisionedDoc) {
-          return { ok: false, pendingApproval: true };
+          foundPendingCandidate = true;
+          continue;
         }
         return {
           ok: true,
@@ -1036,7 +1111,7 @@ export async function authenticateClientInFirebase(
     console.warn('Firestore erp_clients auth lookup warning:', err);
   }
 
-  if (firebaseAuthOk) {
+  if (foundPendingCandidate || firebaseAuthOk) {
     // Nunca conceder acesso ativo apenas por existência no Firebase Auth sem conta aprovada
     return { ok: false, pendingApproval: true };
   }
@@ -1470,37 +1545,55 @@ export async function lookupClientByEmailInCloud(email: string): Promise<{
   };
 
   try {
-    const qSaas = query(collection(db, 'saas_clients'), where('email', '==', emailNorm));
+    const qSaas = query(collection(db, 'saas_clients'), where('email', '==', emailNorm), limit(10));
     const snapSaas = await getDocs(qSaas);
+    let fallbackPending: any = null;
     for (const d of snapSaas.docs) {
       const data: any = d.data();
-      return {
+      const docIdStr = String(data.id || d.id || '');
+      const isAuto =
+        docIdStr.startsWith('cli_google_') ||
+        docIdStr.startsWith('cli_fb_') ||
+        docIdStr.startsWith('cli_pending_');
+      const st = mapStatus(data.status);
+      const item = {
         found: true,
         client: {
-          id: data.id || d.id,
+          id: String(data.companyId || data.id || d.id),
           email: emailNorm,
           companyName: data.companyName || data.tradeName || 'Empresa ClickPay',
           plan: mapPlan(data.plan),
-          status: mapStatus(data.status)
+          status: st
         }
       };
+      if (st === 'ativo' && !isAuto) return item;
+      if (!fallbackPending) fallbackPending = item;
     }
 
-    const qErp = query(collection(db, 'erp_clients'), where('email', '==', emailNorm));
+    const qErp = query(collection(db, 'erp_clients'), where('email', '==', emailNorm), limit(10));
     const snapErp = await getDocs(qErp);
     for (const d of snapErp.docs) {
       const data: any = d.data();
-      return {
+      const docIdStr = String(data.id || d.id || '');
+      const isAuto =
+        docIdStr.startsWith('cli_google_') ||
+        docIdStr.startsWith('cli_fb_') ||
+        docIdStr.startsWith('cli_pending_');
+      const st = mapStatus(data.subscription_status);
+      const item = {
         found: true,
         client: {
           id: data.id || d.id,
           email: emailNorm,
           companyName: data.nome || 'Empresa ClickPay',
           plan: mapPlan(data.subscription_plan),
-          status: mapStatus(data.subscription_status)
+          status: st
         }
       };
+      if (st === 'ativo' && !isAuto) return item;
+      if (!fallbackPending) fallbackPending = item;
     }
+    if (fallbackPending) return fallbackPending;
     const localVaultAcc = getAccountFromLocalVault(emailNorm);
     if (localVaultAcc) {
       return {

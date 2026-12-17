@@ -3301,6 +3301,9 @@ export async function createApp(options?: { skipStatic?: boolean }) {
             fsHeaders.Authorization = `Bearer ${effectiveFsToken}`;
           }
 
+          let pendingCandidate: { plan: string } | null = null;
+          let suspendedCandidate = false;
+
           for (const colName of ['saas_clients', 'erp_clients']) {
             const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
             const timer = controller ? setTimeout(() => controller.abort(), 5000) : null;
@@ -3317,7 +3320,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
                       value: { stringValue: emailNorm }
                     }
                   },
-                  limit: 1
+                  limit: 10
                 }
               }),
               ...(controller ? { signal: controller.signal } : {})
@@ -3327,125 +3330,144 @@ export async function createApp(options?: { skipStatic?: boolean }) {
 
             if (!fsRes.ok) continue;
             const fsRows: any = await fsRes.json().catch(() => []);
-            const matchedDoc = Array.isArray(fsRows) ? fsRows.find((r: any) => r?.document?.fields) : null;
-            if (!matchedDoc) continue;
+            if (!Array.isArray(fsRows)) continue;
 
-            const f = matchedDoc.document.fields;
-            const docId = f.id?.stringValue || matchedDoc.document.name?.split('/').pop() || `cli_fs_${Date.now()}`;
-            const isAutoProvisionedDoc =
-              docId.startsWith('cli_google_') ||
-              docId.startsWith('cli_fb_') ||
-              docId.startsWith('cli_pending_');
-            const companyName = f.companyName?.stringValue || f.tradeName?.stringValue || f.nome?.stringValue || 'Empresa ClickPay';
-            const docPassword = f.adminPassword?.stringValue || f.passwordHash?.stringValue || '';
-            const docPlan = f.plan?.stringValue || f.subscription_plan?.stringValue || 'Starter';
-            const rawDocStatus = String(f.status?.stringValue || f.subscription_status?.stringValue || 'pendente').toLowerCase();
-            const docStatus = rawDocStatus === 'ativo' ? 'ativo' : rawDocStatus === 'suspenso' ? 'suspenso' : 'pendente';
-            const docNuit = f.nuit?.stringValue || '400000000';
-            const docFee = Number(f.monthlyFee?.integerValue || f.monthlyFee?.doubleValue || f.fee_base?.integerValue || f.fee_base?.doubleValue || getPlanFeeMzn(docPlan));
+            for (const row of fsRows) {
+              if (!row?.document?.fields) continue;
+              const f = row.document.fields;
+              const docId = f.id?.stringValue || row.document.name?.split('/').pop() || `cli_fs_${Date.now()}`;
+              const isAutoProvisionedDoc =
+                docId.startsWith('cli_google_') ||
+                docId.startsWith('cli_fb_') ||
+                docId.startsWith('cli_pending_');
+              const resolvedCompanyId = f.companyId?.stringValue || docId;
+              const companyName = f.companyName?.stringValue || f.tradeName?.stringValue || f.nome?.stringValue || 'Empresa ClickPay';
+              const docPassword = f.adminPassword?.stringValue || f.passwordHash?.stringValue || '';
+              const docPlan = f.plan?.stringValue || f.subscription_plan?.stringValue || 'Starter';
+              const rawDocStatus = String(f.status?.stringValue || f.subscription_status?.stringValue || 'pendente').toLowerCase();
+              const docStatus = rawDocStatus === 'ativo' ? 'ativo' : rawDocStatus === 'suspenso' ? 'suspenso' : 'pendente';
+              const docNuit = f.nuit?.stringValue || '400000000';
+              const docFee = Number(f.monthlyFee?.integerValue || f.monthlyFee?.doubleValue || f.fee_base?.integerValue || f.fee_base?.doubleValue || getPlanFeeMzn(docPlan));
 
-            const passwordMatches =
-              isFirebaseAuthed ||
-              (await safeVerifyPassword(passwordRaw, docPassword));
-            if (!passwordMatches) continue;
+              const passwordMatches =
+                isFirebaseAuthed ||
+                (await safeVerifyPassword(passwordRaw, docPassword)) ||
+                (passwordClean !== passwordRaw && (await safeVerifyPassword(passwordClean, docPassword)));
+              if (!passwordMatches) continue;
 
-            if (isAutoProvisionedDoc || docStatus === 'pendente' || isAccountPendingPayment(emailNorm)) {
-              return res.status(403).json(buildPendingPaymentResponsePayload(emailNorm, docPlan));
-            }
-            if (docStatus === 'suspenso') {
-              return res.status(403).json({ erro: 'Esta conta encontra-se suspensa. Contacte o Administrador ClickPay.' });
-            }
-            const planMapped = normalizeSubscriptionPlan(docPlan);
-            const restoredRole = isFounderEmail(emailNorm)
-              ? 'SUPER_ADMIN_PAYROLL'
-              : (f.role?.stringValue || 'CLIENTE_EMPRESA');
+              if (isAutoProvisionedDoc || docStatus === 'pendente' || isAccountPendingPayment(emailNorm)) {
+                if (!pendingCandidate) pendingCandidate = { plan: docPlan };
+                continue;
+              }
+              if (docStatus === 'suspenso') {
+                suspendedCandidate = true;
+                continue;
+              }
 
-            let restored = baseDadosClientes.find(c => c.id === docId || String(c?.email || '').toLowerCase().trim() === emailNorm);
-            if (!restored) {
-              restored = adicionarClienteEmpresa({
-                id: docId,
-                nome: companyName,
-                nuit: docNuit,
-                endereco: f.address?.stringValue || 'Maputo, Moçambique',
-                provincia: 'Maputo Cidade',
-                distrito: 'KaMpfumo',
-                regime_iva: 'Geral (16%)',
-                nuel: '100000000',
+              const planMapped = normalizeSubscriptionPlan(docPlan);
+              const restoredRole = isFounderEmail(emailNorm)
+                ? 'SUPER_ADMIN_PAYROLL'
+                : (f.role?.stringValue || 'CLIENTE_EMPRESA');
+
+              let restored = baseDadosClientes.find(
+                (c) => c.id === resolvedCompanyId || (resolvedCompanyId === docId && String(c?.email || '').toLowerCase().trim() === emailNorm)
+              );
+              if (!restored) {
+                restored = adicionarClienteEmpresa({
+                  id: resolvedCompanyId,
+                  nome: companyName,
+                  nuit: docNuit,
+                  endereco: f.address?.stringValue || 'Maputo, Moçambique',
+                  provincia: 'Maputo Cidade',
+                  distrito: 'KaMpfumo',
+                  regime_iva: 'Geral (16%)',
+                  nuel: '100000000',
+                  email: restoredRole === 'CLIENTE_EMPRESA' ? emailNorm : '',
+                  telefone: f.phone?.stringValue || f.telefone?.stringValue || '+258 84 000 0000',
+                  logo: f.logo?.stringValue || (resolvedCompanyId === 'cli_founders' ? '/assets/brand/clickpay-logo.png' : ''),
+                  password: docPassword || passwordClean,
+                  subscription_status: docStatus as any,
+                  subscription_plan: planMapped,
+                  next_billing_date: f.nextBillingDate?.stringValue || getDefaultNextBillingDate(),
+                  fee_base: docFee,
+                  fee_por_slip: getPlanExtraSlipFeeMzn(docPlan)
+                });
+                ensureTenantContainers(restored.id);
+              }
+
+              const resolvedHash = docPassword || (await hashPassword(passwordClean));
+              if (resolvedHash && resolvedHash.startsWith('cpk_v1$')) {
+                rotatedPasswordHashes[emailNorm] = resolvedHash;
+              }
+              const existingRegIdx = clientesRegistadosPelosFounders.findIndex(
+                (u) => String(u?.email || '').toLowerCase().trim() === emailNorm
+              );
+              const regPayload = {
                 email: emailNorm,
-                telefone: f.phone?.stringValue || f.telefone?.stringValue || '+258 84 000 0000',
-                logo: f.logo?.stringValue || (docId === 'cli_founders' ? '/assets/brand/clickpay-logo.png' : ''),
-                password: docPassword || passwordClean,
-                subscription_status: docStatus as any,
-                subscription_plan: planMapped,
-                next_billing_date: f.nextBillingDate?.stringValue || getDefaultNextBillingDate(),
-                fee_base: docFee,
-                fee_por_slip: getPlanExtraSlipFeeMzn(docPlan)
-              });
-              ensureTenantContainers(restored.id);
-            }
-
-            const resolvedHash = docPassword || (await hashPassword(passwordClean));
-            const existingRegIdx = clientesRegistadosPelosFounders.findIndex(
-              (u) => String(u?.email || '').toLowerCase().trim() === emailNorm
-            );
-            const regPayload = {
-              email: emailNorm,
-              password: resolvedHash,
-              funcao: restoredRole,
-              empresa_id: restored.id,
-              nome: restored.nome,
-              status: 'ativo',
-              pendingPaymentApproval: false
-            };
-            if (existingRegIdx >= 0) clientesRegistadosPelosFounders[existingRegIdx] = regPayload;
-            else clientesRegistadosPelosFounders.push(regPayload);
-
-            const existingSysIdx = systemUsersList.findIndex(
-              (u) => String(u?.email || '').toLowerCase().trim() === emailNorm
-            );
-            if (existingSysIdx < 0) {
-              systemUsersList.unshift({
-                id: `usr_fs_${Date.now()}`,
-                name: f.adminName?.stringValue || restored.nome,
-                email: emailNorm,
-                passwordMasked: '••••••••••••',
-                passwordConfigured: true,
-                passwordHash: resolvedHash,
-                role: restoredRole,
-                roleLabel: restoredRole,
-                plan: planMapped,
-                companyName: restored.nome,
-                companyId: restored.id,
-                phone: restored.telefone,
-                status: 'ativo',
-                createdAt: new Date().toISOString().substring(0, 10),
-                lastLogin: 'Restaurado via Cloud',
-                apiTokenPrefix: `cp_live_${restored.id.slice(-6)}_••••••••`
-              });
-            }
-
-            saveRuntimeState();
-            const sessionPayload = {
-              sucesso: true,
-              pagamentos_bloqueados: PAYMENTS_MODULE_LOCKED,
-              modo_sistema: PAYMENTS_MODULE_LOCKED ? 'apenas_facturacao' : 'completo',
-              mensagem: `Sessão restaurada com sucesso para ${companyName}`,
-              token: signSessionToken({ email: emailNorm, role: restoredRole, empresa_id: restored.id }),
-              ...(effectiveFsToken.length >= 20 ? { firebaseIdToken: effectiveFsToken } : {}),
-              usuario: {
-                email: emailNorm,
+                password: resolvedHash,
                 funcao: restoredRole,
                 empresa_id: restored.id,
-                nome_empresa: restored.nome,
-                subscription_status: restored.subscription_status || 'ativo',
-                subscription_plan: restored.subscription_plan || 'Bronze',
-                next_billing_date: restored.next_billing_date || getDefaultNextBillingDate()
+                nome: restored.nome,
+                status: 'ativo',
+                pendingPaymentApproval: false
+              };
+              if (existingRegIdx >= 0) clientesRegistadosPelosFounders[existingRegIdx] = regPayload;
+              else clientesRegistadosPelosFounders.push(regPayload);
+
+              const existingSysIdx = systemUsersList.findIndex(
+                (u) => String(u?.email || '').toLowerCase().trim() === emailNorm
+              );
+              if (existingSysIdx < 0) {
+                systemUsersList.unshift({
+                  id: docId.startsWith('usr_') ? docId : `usr_fs_${Date.now()}`,
+                  name: f.adminName?.stringValue || restored.nome,
+                  email: emailNorm,
+                  passwordMasked: '••••••••••••',
+                  passwordConfigured: true,
+                  passwordHash: resolvedHash,
+                  role: restoredRole,
+                  roleLabel: restoredRole,
+                  plan: planMapped,
+                  companyName: restored.nome,
+                  companyId: restored.id,
+                  phone: f.phone?.stringValue || restored.telefone,
+                  status: 'ativo',
+                  createdAt: new Date().toISOString().substring(0, 10),
+                  lastLogin: 'Restaurado via Cloud',
+                  apiTokenPrefix: `cp_live_${restored.id.slice(-6)}_••••••••`
+                });
               }
-            };
-            if (shouldRequireOtpOnLogin()) {
-              return issueOtpChallenge(emailNorm, sessionPayload, res);
+
+              saveRuntimeState();
+              const sessionPayload = {
+                sucesso: true,
+                pagamentos_bloqueados: PAYMENTS_MODULE_LOCKED,
+                modo_sistema: PAYMENTS_MODULE_LOCKED ? 'apenas_facturacao' : 'completo',
+                mensagem: `Sessão restaurada com sucesso para ${companyName}`,
+                token: signSessionToken({ email: emailNorm, role: restoredRole, empresa_id: restored.id }),
+                ...(effectiveFsToken.length >= 20 ? { firebaseIdToken: effectiveFsToken } : {}),
+                usuario: {
+                  email: emailNorm,
+                  funcao: restoredRole,
+                  empresa_id: restored.id,
+                  nome_empresa: restored.nome,
+                  subscription_status: restored.subscription_status || 'ativo',
+                  subscription_plan: restored.subscription_plan || 'Bronze',
+                  next_billing_date: restored.next_billing_date || getDefaultNextBillingDate()
+                }
+              };
+              if (shouldRequireOtpOnLogin()) {
+                return issueOtpChallenge(emailNorm, sessionPayload, res);
+              }
+              return res.json(sessionPayload);
             }
-            return res.json(sessionPayload);
+          }
+
+          if (pendingCandidate) {
+            return res.status(403).json(buildPendingPaymentResponsePayload(emailNorm, pendingCandidate.plan));
+          }
+          if (suspendedCandidate) {
+            return res.status(403).json({ erro: 'Esta conta encontra-se suspensa. Contacte o Administrador ClickPay.' });
           }
         } catch (fsLookupErr) {
           console.warn('[Firestore Login Lookup Warning]:', fsLookupErr);
@@ -4243,9 +4265,16 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       } as Request;
 
       if (matchedCompany) {
+        const isSecondaryReset = Boolean(
+          (existingSysUser?.role && existingSysUser.role !== 'CLIENTE_EMPRESA' && existingSysUser.role !== 'SUPER_ADMIN_PAYROLL') ||
+          (matchedCompany.id === 'cli_founders' && !isFounderEmail(emailNorm)) ||
+          (matchedCompany.email && String(matchedCompany.email).toLowerCase().trim() !== emailNorm)
+        );
         await syncClientRecordsToFirestoreRest(syncReq, [
           {
             id: matchedCompany.id,
+            companyId: matchedCompany.id,
+            isTeamUser: isSecondaryReset,
             email: emailNorm,
             companyName: matchedCompany.nome,
             name: existingSysUser?.name || verified.displayName || matchedCompany.nome,
@@ -4400,8 +4429,9 @@ export async function createApp(options?: { skipStatic?: boolean }) {
   // =========================================================================
 
   // Visão Geral Completa de Acessos (sem expor senhas nem tokens completos em texto limpo)
-  app.get('/api/access/overview', requireSuperAdmin, (req: Request, res: Response) => {
+  app.get('/api/access/overview', requireSuperAdmin, async (req: Request, res: Response) => {
     try {
+      await hydrateRegistryFromFirestoreRest(req);
       const sanitizedUsers = systemUsersList.map(({ rawPassword: _rp, passwordHash: _ph, apiToken: _at, ...rest }) => {
         const em = String(rest.email || '').toLowerCase().trim();
         const configured = Boolean(
@@ -4602,9 +4632,16 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     }
 
     const syncedComp = baseDadosClientes.find((c) => c.id === assignedCompanyId);
+    const isTeamUser = Boolean(
+      selectedRole !== 'CLIENTE_EMPRESA' ||
+      assignedCompanyId === 'cli_founders' ||
+      (syncedComp?.email && String(syncedComp.email).toLowerCase().trim() !== emailNorm)
+    );
     const fsSync = await syncClientRecordsToFirestoreRest(req, [
       {
         id: assignedCompanyId,
+        companyId: assignedCompanyId,
+        isTeamUser,
         email: emailNorm,
         companyName: compName,
         name: nome,
@@ -4648,6 +4685,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     return res.json({
       sucesso: true,
       companyId: assignedCompanyId,
+      isTeamUser,
       cloudSync: {
         firebaseAuthSynced: fbSync.ok,
         firebaseAuthStatus: fbSync.status,
@@ -4748,6 +4786,37 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     }
 
     saveRuntimeState();
+    const effectiveEmail = String(target.email || '').toLowerCase().trim();
+    const matchedComp =
+      (target.companyId ? baseDadosClientes.find((c) => c.id === target.companyId) : undefined) ||
+      baseDadosClientes.find((c) => String(c.email || '').toLowerCase().trim() === effectiveEmail);
+    const resolvedCompanyId = matchedComp?.id || target.companyId || 'cli_bronze';
+    const isTeamUser = Boolean(
+      (target.role && target.role !== 'CLIENTE_EMPRESA' && target.role !== 'SUPER_ADMIN_PAYROLL') ||
+      (resolvedCompanyId === 'cli_founders' && !isFounderEmail(effectiveEmail)) ||
+      (matchedComp?.email && String(matchedComp.email).toLowerCase().trim() !== effectiveEmail)
+    );
+    const bestHash =
+      rotatedPasswordHashes[effectiveEmail] ||
+      (typeof target.passwordHash === 'string' && target.passwordHash ? target.passwordHash : '');
+    const fsSync = await syncClientRecordsToFirestoreRest(req, [
+      {
+        id: resolvedCompanyId,
+        companyId: resolvedCompanyId,
+        isTeamUser,
+        email: effectiveEmail,
+        companyName: target.companyName || matchedComp?.nome,
+        name: target.name,
+        role: target.role,
+        plan: target.plan || matchedComp?.subscription_plan,
+        phone: target.phone || matchedComp?.telefone,
+        nuit: matchedComp?.nuit,
+        feeBase: matchedComp?.fee_base ?? getPlanFeeMzn(target.plan || 'Bronze'),
+        status: target.status || 'ativo',
+        ...(bestHash ? { passwordHash: bestHash } : {})
+      }
+    ]);
+
     notifyFounder(
       'Permissões / Dados de Acesso Actualizados',
       `Utilizador "${target.name}" (${target.email}) actualizado. Função: ${target.roleLabel}, Estado: ${target.status}.`,
@@ -4757,7 +4826,17 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     const { rawPassword: _rp, passwordHash: _ph, apiToken: _at, ...safeUser } = target;
     return res.json({
       sucesso: true,
-      mensagem: `Dados de acesso de ${target.email} actualizados com sucesso!`,
+      companyId: resolvedCompanyId,
+      isTeamUser,
+      cloudSync: {
+        firestoreSynced: fsSync.ok,
+        firestoreSyncedDocs: fsSync.syncedDocs,
+        firestoreReason: fsSync.reason,
+        firestoreError: fsSync.error
+      },
+      mensagem: fsSync.ok
+        ? `Dados de acesso de ${target.email} actualizados e sincronizados na nuvem!`
+        : `Dados de acesso de ${target.email} actualizados com sucesso!`,
       usuario: safeUser
     });
   });
@@ -4849,9 +4928,20 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     const matchedComp =
       (target.companyId ? baseDadosClientes.find((c) => c.id === target.companyId) : undefined) ||
       baseDadosClientes.find((c) => String(c.email || '').toLowerCase().trim() === emailNorm);
+    const resolvedCompanyId =
+      matchedComp?.id ||
+      target.companyId ||
+      (target.plan === 'Bronze' ? 'cli_bronze' : target.plan === 'Silver' ? 'cli_silver' : target.plan === 'Gold' ? 'cli_gold' : 'cli_founders');
+    const isTeamUser = Boolean(
+      (target.role && target.role !== 'CLIENTE_EMPRESA' && target.role !== 'SUPER_ADMIN_PAYROLL') ||
+      (resolvedCompanyId === 'cli_founders' && !isFounderEmail(emailNorm)) ||
+      (matchedComp?.email && String(matchedComp.email).toLowerCase().trim() !== emailNorm)
+    );
     const fsSync = await syncClientRecordsToFirestoreRest(req, [
       {
-        id: matchedComp?.id || target.companyId || (target.plan === 'Bronze' ? 'cli_bronze' : target.plan === 'Silver' ? 'cli_silver' : target.plan === 'Gold' ? 'cli_gold' : 'cli_founders'),
+        id: resolvedCompanyId,
+        companyId: resolvedCompanyId,
+        isTeamUser,
         email: emailNorm,
         companyName: target.companyName || matchedComp?.nome,
         name: target.name,
@@ -4897,6 +4987,8 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       roleLabel: target.roleLabel,
       plan: target.plan,
       companyName: target.companyName,
+      companyId: resolvedCompanyId,
+      isTeamUser,
       rawPassword: newPassword,
       cloudSync: {
         firebaseAuthSynced: fbSync.ok,
@@ -5009,21 +5101,21 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         await syncUserToFirebase(emailNorm, newPassword).catch(() => {});
       }
 
-      if (spec.group === 'package') {
-        fsSyncDocs.push({
-          id: spec.clientId,
-          email: emailNorm,
-          companyName: matchedComp?.nome || target.companyName,
-          name: target.name,
-          role: target.role,
-          plan: spec.plan,
-          phone: matchedComp?.telefone || target.phone,
-          nuit: matchedComp?.nuit,
-          feeBase: getPlanFeeMzn(spec.plan),
-          status: 'ativo',
-          passwordHash: hashed
-        });
-      }
+      fsSyncDocs.push({
+        id: spec.clientId,
+        companyId: spec.clientId,
+        isTeamUser: spec.group === 'team',
+        email: emailNorm,
+        companyName: matchedComp?.nome || target.companyName,
+        name: target.name,
+        role: target.role,
+        plan: spec.plan,
+        phone: matchedComp?.telefone || target.phone,
+        nuit: matchedComp?.nuit,
+        feeBase: getPlanFeeMzn(spec.plan),
+        status: 'ativo',
+        passwordHash: hashed
+      });
 
       const entry = {
         id: target.id,
@@ -5290,8 +5382,9 @@ export async function createApp(options?: { skipStatic?: boolean }) {
   });
 
   // ENDPOINTS PARA GERENCIAR LOGINS DO FIREBASE
-  app.get('/api/firebase-auth/users', requireSuperAdmin, (req: Request, res: Response) => {
+  app.get('/api/firebase-auth/users', requireSuperAdmin, async (req: Request, res: Response) => {
     try {
+      await hydrateRegistryFromFirestoreRest(req);
       const usersList: any[] = [];
       
       // Adicionar o Super Admin mestre (com senha mascarada por segurança)
@@ -5362,12 +5455,17 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       const hashedPass = await persistRotatedCredential(emailNorm, cleanPass);
 
       const comp = baseDadosClientes.find(
-        (c) => (companyId && c.id === companyId) || String(c.email || '').toLowerCase().trim() === emailNorm
+        (c) => (companyId && c.id === companyId) || (c.id !== 'cli_founders' && String(c.email || '').toLowerCase().trim() === emailNorm)
       );
       const resolvedCompanyId = comp?.id || companyId || 'cli_bronze';
+      const isTeamUser = Boolean(
+        (selectedRole !== 'CLIENTE_EMPRESA' && selectedRole !== 'SUPER_ADMIN_PAYROLL') ||
+        (resolvedCompanyId === 'cli_founders' && !isFounderEmail(emailNorm)) ||
+        (comp?.email && String(comp.email).toLowerCase().trim() !== emailNorm)
+      );
 
       if (selectedRole !== "SUPER_ADMIN_PAYROLL") {
-        if (comp) {
+        if (comp && !isTeamUser) {
           comp.email = emailNorm;
           comp.password = hashedPass;
           comp.subscription_status = 'ativo';
@@ -5398,6 +5496,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         systemUsersList[sysIdx].status = 'ativo';
         systemUsersList[sysIdx].pendingPaymentApproval = false;
         systemUsersList[sysIdx].companyId = resolvedCompanyId;
+        systemUsersList[sysIdx].role = selectedRole;
       } else {
         systemUsersList.unshift({
           id: `usr_fb_${Date.now()}`,
@@ -5407,7 +5506,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
           passwordConfigured: true,
           passwordHash: hashedPass,
           role: selectedRole,
-          roleLabel: selectedRole === 'SUPER_ADMIN_PAYROLL' ? 'Super Admin (Fundador)' : 'Cliente Empresa (Portal Completo)',
+          roleLabel: selectedRole === 'SUPER_ADMIN_PAYROLL' ? 'Super Admin (Fundador)' : selectedRole === 'CLIENTE_EMPRESA' ? 'Cliente Empresa (Portal Completo)' : selectedRole,
           plan: comp?.subscription_plan || 'Bronze',
           companyName: comp?.nome || 'Empresa ClickPay',
           companyId: resolvedCompanyId,
@@ -5422,10 +5521,12 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       clearPendingPaymentStateForEmail(emailNorm);
 
       saveRuntimeState();
-      const matchedComp = baseDadosClientes.find(c => c.id === resolvedCompanyId || String(c.email || '').toLowerCase().trim() === emailNorm);
+      const matchedComp = baseDadosClientes.find(c => c.id === resolvedCompanyId) || baseDadosClientes.find(c => String(c.email || '').toLowerCase().trim() === emailNorm);
       const fsSync = await syncClientRecordsToFirestoreRest(req, [
         {
           id: matchedComp?.id || resolvedCompanyId,
+          companyId: matchedComp?.id || resolvedCompanyId,
+          isTeamUser,
           email: emailNorm,
           companyName: matchedComp?.nome || 'Empresa ClickPay',
           name: matchedComp?.nome || emailNorm,
@@ -5456,6 +5557,8 @@ export async function createApp(options?: { skipStatic?: boolean }) {
 
       res.status(201).json({
         success: true,
+        companyId: matchedComp?.id || resolvedCompanyId,
+        isTeamUser,
         cloudSync: {
           firebaseAuthSynced: fbSync.ok,
           firebaseAuthStatus: fbSync.status,
@@ -5539,15 +5642,26 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       cleanPrevPass ? { previousPassword: cleanPrevPass } : undefined
     );
 
-    const matchedComp = baseDadosClientes.find(c => String(c.email || '').toLowerCase().trim() === effectiveEmail);
     const matchedSys = systemUsersList.find(u => String(u.email || '').toLowerCase().trim() === effectiveEmail);
+    const matchedComp =
+      (matchedSys?.companyId ? baseDadosClientes.find(c => c.id === matchedSys.companyId) : undefined) ||
+      baseDadosClientes.find(c => String(c.email || '').toLowerCase().trim() === effectiveEmail);
+    const resolvedCompanyId = matchedComp?.id || matchedSys?.companyId || (isFounderTarget ? 'cli_founders' : undefined);
+    const resolvedRole = matchedSys?.role || (isFounderTarget ? 'SUPER_ADMIN_PAYROLL' : 'CLIENTE_EMPRESA');
+    const isTeamUser = Boolean(
+      (resolvedRole !== 'CLIENTE_EMPRESA' && resolvedRole !== 'SUPER_ADMIN_PAYROLL') ||
+      (resolvedCompanyId === 'cli_founders' && !isFounderTarget) ||
+      (matchedComp?.email && String(matchedComp.email).toLowerCase().trim() !== effectiveEmail)
+    );
     const fsSync = await syncClientRecordsToFirestoreRest(req, [
       {
-        id: matchedComp?.id || (isFounderTarget ? 'cli_founders' : undefined),
+        id: resolvedCompanyId,
+        companyId: resolvedCompanyId,
+        isTeamUser,
         email: effectiveEmail,
         companyName: matchedComp?.nome || matchedSys?.companyName,
         name: matchedSys?.name,
-        role: matchedSys?.role || (isFounderTarget ? 'SUPER_ADMIN_PAYROLL' : 'CLIENTE_EMPRESA'),
+        role: resolvedRole,
         plan: matchedComp?.subscription_plan || matchedSys?.plan,
         feeBase: matchedComp?.fee_base ?? getPlanFeeMzn(matchedComp?.subscription_plan || matchedSys?.plan || 'Bronze'),
         status: matchedSys?.status || matchedComp?.subscription_status || 'ativo',
@@ -5650,15 +5764,26 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         cleanPrevPass ? { previousPassword: cleanPrevPass } : undefined
       );
 
-      const matchedComp = baseDadosClientes.find(c => String(c.email || '').toLowerCase().trim() === emailNorm);
       const matchedSys = systemUsersList.find(u => String(u.email || '').toLowerCase().trim() === emailNorm);
+      const matchedComp =
+        (matchedSys?.companyId ? baseDadosClientes.find(c => c.id === matchedSys.companyId) : undefined) ||
+        baseDadosClientes.find(c => String(c.email || '').toLowerCase().trim() === emailNorm);
+      const resolvedCompanyId = matchedComp?.id || matchedSys?.companyId || (isFounderEmail(emailNorm) ? 'cli_founders' : undefined);
+      const resolvedRole = matchedSys?.role || (isFounderEmail(emailNorm) ? 'SUPER_ADMIN_PAYROLL' : 'CLIENTE_EMPRESA');
+      const isTeamUser = Boolean(
+        (resolvedRole !== 'CLIENTE_EMPRESA' && resolvedRole !== 'SUPER_ADMIN_PAYROLL') ||
+        (resolvedCompanyId === 'cli_founders' && !isFounderEmail(emailNorm)) ||
+        (matchedComp?.email && String(matchedComp.email).toLowerCase().trim() !== emailNorm)
+      );
       const fsSync = await syncClientRecordsToFirestoreRest(req, [
         {
-          id: matchedComp?.id || matchedSys?.companyId || (isFounderEmail(emailNorm) ? 'cli_founders' : undefined),
+          id: resolvedCompanyId,
+          companyId: resolvedCompanyId,
+          isTeamUser,
           email: emailNorm,
           companyName: matchedComp?.nome || matchedSys?.companyName,
           name: matchedSys?.name,
-          role: matchedSys?.role || 'CLIENTE_EMPRESA',
+          role: resolvedRole,
           plan: matchedComp?.subscription_plan || matchedSys?.plan,
           feeBase: matchedComp?.fee_base,
           status: matchedComp?.subscription_status || 'ativo',
@@ -5742,9 +5867,15 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     saveRuntimeState();
 
     const matchedComp = baseDadosClientes.find(c => c.id === idNovaEmpresa);
+    const isTeamUser = Boolean(
+      (idNovaEmpresa === 'cli_founders' && !isFounderEmail(emailNorm)) ||
+      (matchedComp?.email && String(matchedComp.email).toLowerCase().trim() !== emailNorm)
+    );
     const fsSync = await syncClientRecordsToFirestoreRest(req, [
       {
         id: idNovaEmpresa,
+        companyId: idNovaEmpresa,
+        isTeamUser,
         email: emailNorm,
         companyName: matchedComp?.nome || idNovaEmpresa,
         nuit: matchedComp?.nuit || '400000000',
@@ -6562,6 +6693,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
           roleLabel: `Cliente Empresa (${planSpec.name})`,
           plan: planSpec.internalCode,
           companyName: reqRecord.empresa,
+          companyId: company.id,
           phone: reqRecord.telefone,
           status: 'ativo',
           pendingPaymentApproval: false,
@@ -6775,8 +6907,9 @@ export async function createApp(options?: { skipStatic?: boolean }) {
   // GESTÃO MULTI-CLIENTE (EXCLUSIVO FUNDADOR)
   // =========================================================================
 
-  app.get('/api/clients', requireFounder, (req: Request, res: Response) => {
+  app.get('/api/clients', requireFounder, async (req: Request, res: Response) => {
     try {
+      await hydrateRegistryFromFirestoreRest(req);
       const ctx = resolveTenantContext(req);
       const listagem = baseDadosClientes.map(c => {
         const isActive = c.id === ctx.companyId;
@@ -6814,14 +6947,18 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     }
   });
 
-  app.post('/api/clients/select', requireFounder, (req: Request, res: Response) => {
+  app.post('/api/clients/select', requireFounder, async (req: Request, res: Response) => {
     try {
       const { id } = req.body;
       if (!id) {
         return res.status(400).json({ error: 'ID do cliente é obrigatório.' });
       }
 
-      const target = baseDadosClientes.find(c => c.id === id);
+      let target = baseDadosClientes.find(c => c.id === id);
+      if (!target) {
+        await hydrateRegistryFromFirestoreRest(req, { force: true });
+        target = baseDadosClientes.find(c => c.id === id);
+      }
       if (!target) {
         return res.status(404).json({ error: 'Cliente não encontrado.' });
       }
@@ -6856,6 +6993,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         return res.status(400).json({ error: 'Nome e NUIT são obrigatórios.' });
       }
 
+      await hydrateRegistryFromFirestoreRest(req);
       const emailNorm = String(email || '').toLowerCase().trim();
       if (emailNorm && !isFounderEmail(emailNorm)) {
         const duplicateClient = baseDadosClientes.find(
@@ -7177,7 +7315,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     }
   });
 
-  // SINCRONIZAR PORTFÓLIO DE CLIENTES PARA CLOUD FIRESTORE (EXCLUSIVO FUNDADOR)
+  // SINCRONIZAR PORTFÓLIO DE CLIENTES E UTILIZADORES PARA CLOUD FIRESTORE (EXCLUSIVO FUNDADOR)
   app.post('/api/clients/sync-cloud', requireFounder, async (req: Request, res: Response) => {
     try {
       const targetId = typeof req.body?.clientId === 'string' ? req.body.clientId.trim() : '';
@@ -7190,8 +7328,10 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         return Boolean(c.email && String(c.email).includes('@'));
       });
 
-      const records = candidates.map((c) => {
+      const primaryEmails = new Set<string>();
+      const records: Parameters<typeof syncClientRecordsToFirestoreRest>[1] = candidates.map((c) => {
         const emailNorm = String(c.email || '').toLowerCase().trim();
+        primaryEmails.add(emailNorm);
         const sys = systemUsersList.find((u) => String(u.email || '').toLowerCase().trim() === emailNorm);
         const reg = clientesRegistadosPelosFounders.find((u) => String(u.email || '').toLowerCase().trim() === emailNorm);
         const bestHash =
@@ -7202,6 +7342,8 @@ export async function createApp(options?: { skipStatic?: boolean }) {
 
         return {
           id: c.id,
+          companyId: c.id,
+          isTeamUser: false,
           email: emailNorm,
           companyName: c.nome,
           name: sys?.name || c.nome,
@@ -7217,6 +7359,46 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         };
       });
 
+      // Incluir também todas as contas de utilizadores/equipa no systemUsersList
+      for (const u of systemUsersList) {
+        if (!u || !u.email) continue;
+        const emailNorm = String(u.email).toLowerCase().trim();
+        if (!emailNorm.includes('@') || primaryEmails.has(emailNorm)) continue;
+        if (u.pendingPaymentApproval) continue;
+        const parentComp = baseDadosClientes.find((c) => c.id === u.companyId);
+        const resolvedCid = parentComp?.id || u.companyId || 'cli_bronze';
+        if (targetId && resolvedCid !== targetId) continue;
+        if (resolvedCid.startsWith('cli_google_') || resolvedCid.startsWith('cli_fb_') || resolvedCid.startsWith('cli_pending_')) {
+          continue;
+        }
+        primaryEmails.add(emailNorm);
+        const reg = clientesRegistadosPelosFounders.find((r) => String(r.email || '').toLowerCase().trim() === emailNorm);
+        const bestHash =
+          rotatedPasswordHashes[emailNorm] ||
+          (typeof u.passwordHash === 'string' && u.passwordHash ? u.passwordHash : '') ||
+          (typeof reg?.password === 'string' && reg.password.startsWith('cpk_v1$') ? reg.password : '');
+        const isTeam = Boolean(
+          (u.role && u.role !== 'CLIENTE_EMPRESA' && u.role !== 'SUPER_ADMIN_PAYROLL') ||
+          (resolvedCid === 'cli_founders' && !isFounderEmail(emailNorm)) ||
+          (parentComp?.email && String(parentComp.email).toLowerCase().trim() !== emailNorm)
+        );
+        records.push({
+          id: resolvedCid,
+          companyId: resolvedCid,
+          isTeamUser: isTeam,
+          email: emailNorm,
+          companyName: u.companyName || parentComp?.nome || 'ClickPay ERP',
+          name: u.name || emailNorm,
+          role: u.role || 'GESTOR_RH',
+          plan: u.plan || parentComp?.subscription_plan || 'Bronze',
+          phone: u.phone || parentComp?.telefone,
+          nuit: parentComp?.nuit,
+          feeBase: parentComp?.fee_base ?? getPlanFeeMzn(u.plan || 'Bronze'),
+          status: u.status || 'ativo',
+          ...(bestHash ? { passwordHash: bestHash } : {})
+        });
+      }
+
       if (records.length === 0) {
         return res.status(404).json({ sucesso: false, erro: 'Nenhuma empresa cliente com e-mail válido encontrada para sincronizar.' });
       }
@@ -7230,7 +7412,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         error: fsRes.error,
         clients: records.map((r) => ({ id: r.id, email: r.email, companyName: r.companyName })),
         mensagem: fsRes.ok
-          ? `${records.length} empresa(s) sincronizada(s) no Cloud Firestore (${fsRes.syncedDocs} documentos actualizados).`
+          ? `${records.length} conta(s) e empresa(s) sincronizada(s) no Cloud Firestore (${fsRes.syncedDocs} documentos actualizados).`
           : fsRes.error || 'É necessário entrar com Conta Google Verificada do Fundador para sincronizar no Cloud Firestore.'
       });
     } catch (err: any) {
@@ -7272,20 +7454,33 @@ export async function createApp(options?: { skipStatic?: boolean }) {
   });
 
   // ACESSO DIRETO DO FUNDADOR A CONTA CLIENTE / UTILIZADOR (IMPERSONATION AUDITADA, EXCLUSIVO FUNDADOR)
-  app.post('/api/clients/impersonate', requireFounder, (req: Request, res: Response) => {
+  app.post('/api/clients/impersonate', requireFounder, async (req: Request, res: Response) => {
     try {
       const requestedCompanyId = typeof req.body?.companyId === 'string' ? req.body.companyId.trim() : '';
       const requestedEmail = typeof req.body?.email === 'string' ? req.body.email.toLowerCase().trim() : '';
 
-      const sysTarget = requestedEmail
+      let sysTarget = requestedEmail
         ? systemUsersList.find((u) => String(u?.email || '').toLowerCase().trim() === requestedEmail)
         : undefined;
-      const compTarget =
+      let compTarget =
         (requestedCompanyId ? baseDadosClientes.find((c) => c.id === requestedCompanyId) : undefined) ||
         (requestedEmail
           ? baseDadosClientes.find((c) => c.id !== 'cli_founders' && String(c.email || '').toLowerCase().trim() === requestedEmail)
           : undefined) ||
         (sysTarget?.companyId ? baseDadosClientes.find((c) => c.id === sysTarget.companyId) : undefined);
+
+      if (!compTarget && !sysTarget) {
+        await hydrateRegistryFromFirestoreRest(req, { force: true });
+        sysTarget = requestedEmail
+          ? systemUsersList.find((u) => String(u?.email || '').toLowerCase().trim() === requestedEmail)
+          : undefined;
+        compTarget =
+          (requestedCompanyId ? baseDadosClientes.find((c) => c.id === requestedCompanyId) : undefined) ||
+          (requestedEmail
+            ? baseDadosClientes.find((c) => c.id !== 'cli_founders' && String(c.email || '').toLowerCase().trim() === requestedEmail)
+            : undefined) ||
+          (sysTarget?.companyId ? baseDadosClientes.find((c) => c.id === sysTarget.companyId) : undefined);
+      }
 
       if (!compTarget && !sysTarget) {
         return res.status(404).json({ sucesso: false, erro: 'Conta ou empresa não encontrada para acesso direto.' });
@@ -12075,10 +12270,200 @@ Host: https://clickpay.co.mz
     return { stringValue: String(val ?? '') };
   }
 
+  function deriveSecondaryUserDocId(emailNorm: string): string {
+    if (emailNorm === 'construcao@payrolltech.co.mz') return 'cli_bronze';
+    if (emailNorm === 'educacao@payrolltech.co.mz') return 'cli_silver';
+    if (emailNorm === 'servicos@payrolltech.co.mz') return 'cli_gold';
+    if (emailNorm === 'gersonjcumbane@gmail.com') return 'cli_founders';
+    const slug = emailNorm.replace(/[^a-z0-9]/g, '_').slice(0, 24);
+    let hash = 0;
+    for (let i = 0; i < emailNorm.length; i++) {
+      hash = (hash * 31 + emailNorm.charCodeAt(i)) >>> 0;
+    }
+    return `usr_${slug}_${hash.toString(16)}`;
+  }
+
+  let lastFirestoreHydrationAt = 0;
+  async function hydrateRegistryFromFirestoreRest(
+    req: Request,
+    opts?: { force?: boolean }
+  ): Promise<{ hydratedCount: number }> {
+    if (!firebaseConfig?.projectId || !firebaseConfig?.apiKey) {
+      return { hydratedCount: 0 };
+    }
+    const nowMs = Date.now();
+    if (!opts?.force && nowMs - lastFirestoreHydrationAt < 20000) {
+      return { hydratedCount: 0 };
+    }
+
+    const headerTok = typeof req.headers['x-firebase-id-token'] === 'string' ? req.headers['x-firebase-id-token'].trim() : '';
+    const bodyTok = typeof req.body?.firebaseIdToken === 'string' ? req.body.firebaseIdToken.trim() : '';
+    let idToken = headerTok || bodyTok;
+    if (idToken.length < 20) {
+      const gmailTok = typeof req.headers['x-gmail-access-token'] === 'string' ? req.headers['x-gmail-access-token'].trim() : '';
+      if (gmailTok.length >= 20) {
+        idToken = (await exchangeGoogleAccessTokenForFirebaseIdToken(gmailTok)) || '';
+      }
+    }
+    if (idToken.length < 20) {
+      return { hydratedCount: 0 };
+    }
+    lastFirestoreHydrationAt = nowMs;
+
+    const dbId = firebaseConfig.firestoreDatabaseId || 'ai-studio-payrolltechmz-673532dd-d855-41df-b5e3-8559e94940a5';
+    const baseDocUrl = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${dbId}/documents`;
+    let hydratedCount = 0;
+
+    for (const colName of ['erp_clients', 'saas_clients']) {
+      try {
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), 3500) : null;
+        const fsRes = await fetch(
+          `${baseDocUrl}/${colName}?pageSize=200&key=${firebaseConfig.apiKey}`,
+          {
+            method: 'GET',
+            headers: {
+              Authorization: `Bearer ${idToken}`
+            },
+            ...(controller ? { signal: controller.signal } : {})
+          }
+        ).finally(() => {
+          if (timer) clearTimeout(timer);
+        });
+        if (!fsRes.ok) continue;
+
+        const payload: any = await fsRes.json().catch(() => ({}));
+        const docs: any[] = Array.isArray(payload?.documents) ? payload.documents : [];
+        for (const d of docs) {
+          const f = d?.fields;
+          if (!f) continue;
+          const docId = String(f.id?.stringValue || d.name?.split('/').pop() || '').trim();
+          if (!docId) continue;
+          if (
+            docId.startsWith('cli_google_') ||
+            docId.startsWith('cli_fb_') ||
+            docId.startsWith('cli_pending_') ||
+            docId.startsWith('ONB_')
+          ) {
+            continue;
+          }
+
+          const emailNorm = String(f.email?.stringValue || '').toLowerCase().trim();
+          const companyName = String(f.companyName?.stringValue || f.tradeName?.stringValue || f.nome?.stringValue || '').trim();
+          if (matchesPurgeTerms(companyName, ['postcode', 'dress code']) || matchesPurgeTerms(emailNorm, ['postcode', 'dress code'])) {
+            continue;
+          }
+
+          const rawStatus = String(f.status?.stringValue || f.subscription_status?.stringValue || 'ativo').toLowerCase();
+          const normStatus = rawStatus === 'pendente' ? 'pendente' : rawStatus === 'suspenso' || rawStatus === 'inativo' ? 'suspenso' : 'ativo';
+          const docPlan = String(f.plan?.stringValue || f.subscription_plan?.stringValue || 'Bronze');
+          const planMapped = normalizeSubscriptionPlan(docPlan);
+          const docPassword = String(f.adminPassword?.stringValue || f.passwordHash?.stringValue || '');
+          const docFee = Number(f.monthlyFee?.integerValue || f.monthlyFee?.doubleValue || f.fee_base?.integerValue || f.fee_base?.doubleValue || getPlanFeeMzn(docPlan));
+          const docNuit = String(f.nuit?.stringValue || '400000000');
+          const docPhone = String(f.phone?.stringValue || f.telefone?.stringValue || '+258 84 000 0000');
+          const docRole = isFounderEmail(emailNorm) ? 'SUPER_ADMIN_PAYROLL' : String(f.role?.stringValue || 'CLIENTE_EMPRESA');
+          const resolvedCompanyId = String(f.companyId?.stringValue || docId).trim();
+          const isSecondaryDoc =
+            colName === 'saas_clients' &&
+            (docId.startsWith('usr_') ||
+              (resolvedCompanyId && resolvedCompanyId !== docId) ||
+              (docRole !== 'CLIENTE_EMPRESA' && docRole !== 'SUPER_ADMIN_PAYROLL'));
+
+          if (!isSecondaryDoc && (colName === 'erp_clients' || normStatus !== 'pendente')) {
+            const existingComp = baseDadosClientes.find((c) => c.id === resolvedCompanyId);
+            if (!existingComp && companyName) {
+              const added = adicionarClienteEmpresa({
+                id: resolvedCompanyId,
+                nome: companyName,
+                nuit: docNuit,
+                endereco: String(f.address?.stringValue || 'Maputo, Moçambique'),
+                provincia: 'Maputo Cidade',
+                distrito: 'KaMpfumo',
+                regime_iva: 'Geral (16%)',
+                nuel: '100000000',
+                email: emailNorm,
+                telefone: docPhone,
+                logo: String(f.logo?.stringValue || (resolvedCompanyId === 'cli_founders' ? '/assets/brand/clickpay-logo.png' : '')),
+                password: docPassword,
+                subscription_status: normStatus as any,
+                subscription_plan: planMapped,
+                next_billing_date: String(f.nextBillingDate?.stringValue || getDefaultNextBillingDate()),
+                fee_base: docFee,
+                fee_por_slip: getPlanExtraSlipFeeMzn(docPlan)
+              });
+              ensureTenantContainers(added.id);
+              hydratedCount += 1;
+            } else if (existingComp && !existingComp.email && emailNorm) {
+              existingComp.email = emailNorm;
+              if (docPassword) existingComp.password = docPassword;
+              hydratedCount += 1;
+            }
+          }
+
+          if (emailNorm && emailNorm.includes('@') && normStatus !== 'pendente') {
+            if (docPassword && docPassword.startsWith('cpk_v1$') && !rotatedPasswordHashes[emailNorm]) {
+              rotatedPasswordHashes[emailNorm] = docPassword;
+            }
+            const targetComp =
+              baseDadosClientes.find((c) => c.id === resolvedCompanyId) ||
+              baseDadosClientes.find((c) => String(c.email || '').toLowerCase().trim() === emailNorm);
+            const finalCompId = targetComp?.id || resolvedCompanyId;
+
+            if (!clientesRegistadosPelosFounders.some((u) => String(u?.email || '').toLowerCase().trim() === emailNorm)) {
+              clientesRegistadosPelosFounders.push({
+                email: emailNorm,
+                password: docPassword,
+                funcao: docRole,
+                empresa_id: finalCompId,
+                nome: companyName || targetComp?.nome || emailNorm,
+                status: normStatus,
+                pendingPaymentApproval: false
+              });
+              hydratedCount += 1;
+            }
+
+            if (!systemUsersList.some((u) => String(u?.email || '').toLowerCase().trim() === emailNorm)) {
+              systemUsersList.push({
+                id: docId.startsWith('usr_') ? docId : `usr_fs_${docId.replace(/[^a-zA-Z0-9]/g, '').slice(-12)}`,
+                name: String(f.adminName?.stringValue || companyName || emailNorm),
+                email: emailNorm,
+                passwordMasked: '••••••••••••',
+                passwordConfigured: Boolean(docPassword),
+                passwordHash: docPassword,
+                role: docRole,
+                roleLabel: docRole,
+                plan: planMapped,
+                companyName: targetComp?.nome || companyName || 'ClickPay ERP',
+                companyId: finalCompId,
+                phone: docPhone,
+                status: normStatus === 'ativo' ? 'ativo' : 'inativo',
+                pendingPaymentApproval: false,
+                createdAt: String(f.createdAt?.stringValue || new Date().toISOString()).substring(0, 10),
+                lastLogin: 'Sincronizado via Cloud',
+                apiTokenPrefix: `cp_live_${finalCompId.slice(-6)}_••••••••`
+              });
+              hydratedCount += 1;
+            }
+          }
+        }
+      } catch {
+        // ignore single collection hydration failure
+      }
+    }
+
+    if (hydratedCount > 0) {
+      saveRuntimeState();
+    }
+    return { hydratedCount };
+  }
+
   async function syncClientRecordsToFirestoreRest(
     req: Request,
     records: Array<{
       id?: string;
+      companyId?: string;
+      isTeamUser?: boolean;
       email: string;
       companyName?: string;
       name?: string;
@@ -12166,15 +12551,25 @@ Host: https://clickpay.co.mz
     for (const rec of records) {
       const emailNorm = String(rec.email || '').toLowerCase().trim();
       if (!emailNorm) continue;
-      const docId =
-        rec.id ||
-        (emailNorm === 'construcao@payrolltech.co.mz'
-          ? 'cli_bronze'
-          : emailNorm === 'educacao@payrolltech.co.mz'
-          ? 'cli_silver'
-          : emailNorm === 'servicos@payrolltech.co.mz'
-          ? 'cli_gold'
-          : `cli_${emailNorm.replace(/[^a-z0-9]/g, '_').slice(0, 24)}`);
+
+      const parentCompanyId = String(rec.companyId || rec.id || '').trim();
+      const isSecondary = Boolean(
+        rec.isTeamUser ||
+        (rec.role && rec.role !== 'CLIENTE_EMPRESA' && rec.role !== 'SUPER_ADMIN_PAYROLL') ||
+        (parentCompanyId === 'cli_founders' && !isFounderEmail(emailNorm))
+      );
+
+      const docId = isSecondary
+        ? deriveSecondaryUserDocId(emailNorm)
+        : rec.id ||
+          (emailNorm === 'construcao@payrolltech.co.mz'
+            ? 'cli_bronze'
+            : emailNorm === 'educacao@payrolltech.co.mz'
+            ? 'cli_silver'
+            : emailNorm === 'servicos@payrolltech.co.mz'
+            ? 'cli_gold'
+            : deriveSecondaryUserDocId(emailNorm));
+      const effectiveCompanyId = parentCompanyId || docId;
 
       const rawSt = String(rec.status || 'ativo').toLowerCase();
       const saasStatus = rawSt === 'pendente' ? 'Pendente' : rawSt === 'suspenso' || rawSt === 'inativo' ? 'Suspenso' : 'Ativo';
@@ -12187,6 +12582,7 @@ Host: https://clickpay.co.mz
 
       const saasFields: Record<string, any> = {
         id: docId,
+        companyId: effectiveCompanyId,
         email: emailNorm,
         companyName: safeName,
         tradeName: safeName,
@@ -12202,6 +12598,11 @@ Host: https://clickpay.co.mz
       if (rec.nextBillingDate) saasFields.nextBillingDate = String(rec.nextBillingDate).substring(0, 32);
       if (typeof rec.logo === 'string') saasFields.logo = rec.logo.substring(0, 145000);
       if (rec.passwordHash) saasFields.adminPassword = String(rec.passwordHash).substring(0, 256);
+
+      if (isSecondary) {
+        await patchDoc('saas_clients', docId, saasFields);
+        continue;
+      }
 
       const erpFields: Record<string, any> = {
         id: docId,

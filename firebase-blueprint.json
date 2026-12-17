@@ -50,6 +50,7 @@
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128 },
+        "companyId": { "type": "string", "description": "Parent company ID for multi-user and team accounts", "maxLength": 128 },
         "companyName": { "type": "string", "maxLength": 256 },
         "tradeName": { "type": "string", "maxLength": 256 },
         "nuit": { "type": "string", "maxLength": 32 },

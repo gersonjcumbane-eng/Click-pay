@@ -56,7 +56,9 @@ import {
   purgeUnauthorizedAndNamedEntitiesFromFirestore,
   authorizeGmailSender,
   signInWithGoogleAccount,
-  sendFirebasePasswordResetEmail
+  sendFirebasePasswordResetEmail,
+  isVerifiedFounderGoogleConnected,
+  waitForVerifiedFounderGoogle
 } from '../lib/firebase';
 import { GATEWAY_TRANSFER_FEE_MZN, formatMzn, getPlanFeeMzn } from '../lib/pricing';
 
@@ -210,6 +212,8 @@ export default function AccessCredentialManagement({
   } | null>(null);
   const [sendingGmailKey, setSendingGmailKey] = useState<string | null>(null);
   const [syncingCloud, setSyncingCloud] = useState<boolean>(false);
+  const [isGoogleCloudConnected, setIsGoogleCloudConnected] = useState<boolean>(() => isVerifiedFounderGoogleConnected());
+  const autoCloudSyncDoneRef = React.useRef<boolean>(false);
   const [sendingResetEmail, setSendingResetEmail] = useState<string | null>(null);
   const [cloudSyncWarning, setCloudSyncWarning] = useState<{
     message: string;
@@ -236,6 +240,7 @@ export default function AccessCredentialManagement({
     }
     try {
       setLoading(true);
+      await ensureFreshFirebaseToken();
       const res = await fetch('/api/access/overview', {
         headers: getAuthHeaders()
       });
@@ -292,12 +297,45 @@ export default function AccessCredentialManagement({
   };
 
   useEffect(() => {
-    if (isSuperAdmin) {
-      purgeUnauthorizedAndNamedEntitiesFromFirestore().catch(() => {});
-      loadData();
-    } else {
+    if (!isSuperAdmin) {
       setLoading(false);
+      return;
     }
+    purgeUnauthorizedAndNamedEntitiesFromFirestore().catch(() => {});
+    loadData();
+    waitForVerifiedFounderGoogle().then((connected) => setIsGoogleCloudConnected(connected));
+    const unsubAuth = auth.onIdTokenChanged(async (user) => {
+      const fbEmail = String(user?.email || '').toLowerCase().trim();
+      const verified = Boolean(
+        user &&
+          user.emailVerified &&
+          (fbEmail === 'gersonjcumbane@gmail.com' ||
+            fbEmail === 'admin@clickpay.co.mz' ||
+            fbEmail === 'admin@payrolltech.co.mz' ||
+            fbEmail === 'click@payrolltech.co.mz')
+      );
+      setIsGoogleCloudConnected(verified);
+      if (verified && !autoCloudSyncDoneRef.current) {
+        autoCloudSyncDoneRef.current = true;
+        try {
+          const tok = await user!.getIdToken();
+          setMemoryFirebaseToken(tok);
+          const syncRes = await fetch('/api/clients/sync-cloud', {
+            method: 'POST',
+            headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({})
+          }).catch(() => null);
+          if (syncRes && syncRes.ok) {
+            setCloudSyncWarning(null);
+          }
+        } catch {
+          // silent background sync
+        }
+      } else if (!verified) {
+        autoCloudSyncDoneRef.current = false;
+      }
+    });
+    return () => unsubAuth();
   }, [isSuperAdmin]);
 
   // Salvar NUIT e NUEL globalmente na configuração da empresa
@@ -613,6 +651,8 @@ export default function AccessCredentialManagement({
             email: emailKey,
             newPassword: data.usuario.rawPassword,
             clientId: resolvedClientId,
+            companyId: resolvedClientId,
+            isTeamUser: Boolean(data.isTeamUser) || data.usuario.role !== 'CLIENTE_EMPRESA' || resolvedClientId === 'cli_founders',
             companyName: data.usuario.companyName,
             name: data.usuario.name,
             role: data.usuario.role,
@@ -845,6 +885,9 @@ export default function AccessCredentialManagement({
         const fsOutcome = await syncUpdatedCredentialsToFirestore({
           email: emailKey,
           newPassword: data.rawPassword,
+          clientId: data.companyId,
+          companyId: data.companyId,
+          isTeamUser: Boolean(data.isTeamUser) || (data.role || u.role) !== 'CLIENTE_EMPRESA',
           companyName: data.companyName || u.companyName,
           name: data.name || u.name,
           role: data.role || u.role,
@@ -959,6 +1002,8 @@ export default function AccessCredentialManagement({
               email: emailKey,
               newPassword: pkg.rawPassword,
               clientId: pkg.clientId,
+              companyId: pkg.clientId,
+              isTeamUser: pkg.group === 'team' || pkg.role !== 'CLIENTE_EMPRESA',
               name: pkg.name,
               role: pkg.role,
               companyName: pkg.companyName,
@@ -1082,6 +1127,8 @@ export default function AccessCredentialManagement({
           newEmail: cleanEmail,
           newPassword: cleanPwd,
           clientId: data.companyId,
+          companyId: data.companyId,
+          isTeamUser: (editRole || editingUser?.role) !== 'CLIENTE_EMPRESA',
           status: editStatus,
           name: editName || undefined,
           role: editRole || undefined,
@@ -1094,6 +1141,7 @@ export default function AccessCredentialManagement({
         fsOutcome = await syncUpdatedCredentialsToFirestore({
           email: editingUser.email,
           newEmail: cleanEmail,
+          isTeamUser: (editRole || editingUser.role) !== 'CLIENTE_EMPRESA',
           status: editStatus,
           name: editName || undefined,
           role: editRole || undefined,
@@ -1243,11 +1291,21 @@ Os e-mails do Fundador (gersonjcumbane@gmail.com e click@payrolltech.co.mz) são
               type="button"
               onClick={() => handleSyncAllToCloud()}
               disabled={syncingCloud}
-              className="py-2.5 px-4 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 text-xs font-bold rounded-xl flex items-center gap-2 transition-all cursor-pointer disabled:opacity-60"
+              className={`py-2.5 px-4 border text-xs font-bold rounded-xl flex items-center gap-2 transition-all cursor-pointer disabled:opacity-60 ${
+                isGoogleCloudConnected
+                  ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border-emerald-200'
+                  : 'bg-amber-50 hover:bg-amber-100 text-amber-950 border-amber-300'
+              }`}
               title="Publicar credenciais e empresas para o Cloud Firestore (sistema no ar)"
             >
               <Cloud size={16} className={syncingCloud ? 'animate-pulse' : ''} />
-              <span>{syncingCloud ? 'A sincronizar...' : 'Sincronizar Nuvem Firebase'}</span>
+              <span>
+                {syncingCloud
+                  ? 'A sincronizar...'
+                  : isGoogleCloudConnected
+                  ? 'Base de Dados Cloud Ligada · Sincronizar'
+                  : 'Ligar Google & Gravar na Base de Dados'}
+              </span>
             </button>
             <button
               onClick={() => openUpdateCredentialsFor(founderEmail)}
@@ -1281,6 +1339,31 @@ Os e-mails do Fundador (gersonjcumbane@gmail.com e click@payrolltech.co.mz) são
             </button>
           </div>
         </div>
+
+        {!isGoogleCloudConnected && !cloudSyncWarning && (
+          <div className="mt-5 p-4 bg-amber-50 border border-amber-300 rounded-xl flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <Cloud size={18} className="text-amber-700 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <span className="text-xs font-black text-amber-950 uppercase block">
+                  Ligar Conta Google do Fundador para Gravação Directa na Base de Dados
+                </span>
+                <p className="text-xs text-amber-900 leading-relaxed">
+                  Autorize a sua conta Google verificada (<strong>gersonjcumbane@gmail.com</strong>) para gravar todas as credenciais e utilizadores directamente no Cloud Firestore.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={syncingCloud}
+              onClick={() => handleSyncAllToCloud()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-blue-900 hover:bg-blue-950 disabled:opacity-60 text-white rounded-xl text-xs font-bold cursor-pointer shrink-0"
+            >
+              <Cloud size={14} />
+              {syncingCloud ? 'A ligar...' : 'Ligar Google & Sincronizar Agora'}
+            </button>
+          </div>
+        )}
 
         {cloudSyncWarning && (
           <div className="mt-5 p-4 bg-amber-50 border border-amber-300 rounded-xl flex flex-col md:flex-row md:items-center justify-between gap-3">

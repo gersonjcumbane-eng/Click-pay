@@ -353,10 +353,13 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
     setError(null);
     setVerifyingOtp(true);
 
-    const completeLocalOtp = () => {
+    const completeLocalOtp = async () => {
       if (debugOtpCode && cleanCode === debugOtpCode) {
         if (pendingFallbackSession) {
-          persistUserSession(pendingFallbackSession.token, pendingFallbackSession.usuario, email.toLowerCase().trim());
+          const cleanEmail = email.replace(/[\u200B-\u200D\uFEFF]/g, '').toLowerCase().trim();
+          const cleanPassword = password.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+          persistUserSession(pendingFallbackSession.token, pendingFallbackSession.usuario, cleanEmail);
+          await syncClientFirebaseEmailSession(cleanEmail, cleanPassword);
           onLoginSuccess();
           return true;
         }
@@ -367,7 +370,7 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
     try {
       // Se já estamos numa sessão OTP de fallback cloud, validar diretamente
       if (pendingFallbackSession) {
-        if (completeLocalOtp()) return;
+        if (await completeLocalOtp()) return;
         setError('Código OTP incorreto. Verifique o código exibido e tente novamente.');
         return;
       }
@@ -383,7 +386,7 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
       });
 
       if (!isJsonResponse(response) || response.status === 404 || response.status === 405 || response.status >= 500) {
-        if (completeLocalOtp()) return;
+        if (await completeLocalOtp()) return;
         setError('Código OTP incorreto ou expirado.');
         return;
       }
@@ -405,7 +408,7 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
         setError(errData.erro || 'Falha ao validar o código OTP. Tente novamente.');
       }
     } catch {
-      if (completeLocalOtp()) return;
+      if (await completeLocalOtp()) return;
       setError('Erro de conexão ao verificar o código OTP.');
     } finally {
       setVerifyingOtp(false);
@@ -704,6 +707,7 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
           await syncUpdatedCredentialsToFirestore({
             email: gRes.email,
             newPassword: cleanPwd,
+            clientId: data?.usuario?.empresa_id,
             status: data?.usuario?.subscription_status,
             companyName: data?.usuario?.nome_empresa,
             plan: data?.usuario?.subscription_plan

@@ -53,7 +53,9 @@ import {
   authorizeGmailSender,
   signInWithGoogleAccount,
   sendFirebasePasswordResetEmail,
-  ensureFreshFirebaseToken
+  ensureFreshFirebaseToken,
+  isVerifiedFounderGoogleConnected,
+  waitForVerifiedFounderGoogle
 } from '../lib/firebase';
 import { getDefaultNextBillingDate, baseDadosClientes } from '../db_tax';
 import { scanFileForMalware } from '../lib/security';
@@ -301,6 +303,8 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
   const [deletingRequestId, setDeletingRequestId] = useState<string | null>(null);
   const [addingClient, setAddingClient] = useState(false);
   const [syncingCloud, setSyncingCloud] = useState(false);
+  const [isGoogleCloudConnected, setIsGoogleCloudConnected] = useState<boolean>(() => isVerifiedFounderGoogleConnected());
+  const autoCloudSyncDoneRef = React.useRef<boolean>(false);
   const [sendingResetEmail, setSendingResetEmail] = useState<string | null>(null);
   const [cloudSyncWarning, setCloudSyncWarning] = useState<{
     message: string;
@@ -411,6 +415,7 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
     }
     try {
       setLoading(true);
+      await ensureFreshFirebaseToken();
       const res = await fetch('/api/clients', { headers: getAuthHeaders() });
       const isJson = res.ok && (res.headers.get('content-type') || '').includes('application/json');
       const data = isJson ? await res.json() : [];
@@ -683,12 +688,44 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
       }
     };
 
-    const unsubAuth = auth.onIdTokenChanged((user) => {
+    waitForVerifiedFounderGoogle().then((connected) => {
+      setIsGoogleCloudConnected(connected);
+    });
+
+    const unsubAuth = auth.onIdTokenChanged(async (user) => {
       const fbEmail = String(user?.email || '').toLowerCase().trim();
-      if (user && user.emailVerified && fbEmail === 'gersonjcumbane@gmail.com') {
+      const verified = Boolean(
+        user &&
+          user.emailVerified &&
+          (fbEmail === 'gersonjcumbane@gmail.com' ||
+            fbEmail === 'admin@clickpay.co.mz' ||
+            fbEmail === 'admin@payrolltech.co.mz' ||
+            fbEmail === 'click@payrolltech.co.mz')
+      );
+      setIsGoogleCloudConnected(verified);
+      if (verified) {
         purgeUnauthorizedAndNamedEntitiesFromFirestore().catch(() => {});
         attachVerifiedFounderListeners();
+        if (!autoCloudSyncDoneRef.current) {
+          autoCloudSyncDoneRef.current = true;
+          try {
+            const tok = await user!.getIdToken();
+            setMemoryFirebaseToken(tok);
+            const syncRes = await fetch('/api/clients/sync-cloud', {
+              method: 'POST',
+              headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+              body: JSON.stringify({})
+            }).catch(() => null);
+            if (syncRes && syncRes.ok) {
+              setCloudSyncWarning(null);
+              setFirebaseSynced(true);
+            }
+          } catch {
+            // silent background flush
+          }
+        }
       } else {
+        autoCloudSyncDoneRef.current = false;
         detachListeners();
       }
     });
@@ -850,10 +887,16 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
       if (!res.ok) throw new Error(data?.error || 'Erro ao sincronizar com o Firebase Auth.');
 
       const targetComp = clients.find(c => c.id === targetCompanyId);
+      const isSecondaryTeamUser =
+        newFbRole !== 'CLIENTE_EMPRESA' ||
+        targetCompanyId === 'cli_founders' ||
+        Boolean(targetComp?.email && targetComp.email.toLowerCase().trim() !== emailNorm);
       const fsOutcome = await syncUpdatedCredentialsToFirestore({
         email: emailNorm,
         newPassword: newFbPassword,
         clientId: targetCompanyId,
+        companyId: targetCompanyId,
+        isTeamUser: isSecondaryTeamUser,
         companyName: targetComp?.nome,
         nuit: targetComp?.nuit,
         plan: targetComp?.subscription_plan,
@@ -911,14 +954,21 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
       if (!res.ok) throw new Error(data?.error || 'Erro ao atualizar palavra-passe.');
 
       const comp = clients.find(c => String(c.email || '').toLowerCase().trim() === emailNorm);
+      const fbUserEntry = fbUsers.find(u => String(u.email || '').toLowerCase().trim() === emailNorm);
+      const isSecondaryTeamUser =
+        Boolean(fbUserEntry?.role && fbUserEntry.role !== 'CLIENTE_EMPRESA' && fbUserEntry.role !== 'SUPER_ADMIN_PAYROLL') ||
+        !comp;
       const fsOutcome = await syncUpdatedCredentialsToFirestore({
         email: emailNorm,
         newPassword: editingUserPassword,
-        clientId: comp?.id,
-        companyName: comp?.nome,
+        clientId: comp?.id || fbUserEntry?.companyId,
+        companyId: comp?.id || fbUserEntry?.companyId,
+        isTeamUser: isSecondaryTeamUser,
+        companyName: comp?.nome || fbUserEntry?.companyName,
         nuit: comp?.nuit,
         plan: comp?.subscription_plan,
         feeBase: comp?.fee_base,
+        role: fbUserEntry?.role,
         status: comp?.subscription_status || 'ativo'
       });
 
@@ -1708,11 +1758,19 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
             type="button"
             onClick={() => handleSyncPortfolioToCloud()}
             disabled={syncingCloud}
-            className="inline-flex items-center gap-1.5 px-3 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
+            className={`inline-flex items-center gap-1.5 px-3 py-2 border rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60 ${
+              isGoogleCloudConnected
+                ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border-emerald-200'
+                : 'bg-amber-50 hover:bg-amber-100 text-amber-950 border-amber-300'
+            }`}
             title="Publicar empresas e credenciais para o Cloud Firestore (garante acesso no sistema no ar)"
           >
             <Cloud size={14} className={syncingCloud ? 'animate-pulse' : ''} />
-            {syncingCloud ? 'A sincronizar nuvem...' : 'Sincronizar Nuvem Firebase'}
+            {syncingCloud
+              ? 'A sincronizar nuvem...'
+              : isGoogleCloudConnected
+              ? 'Base de Dados Cloud Ligada · Sincronizar'
+              : 'Ligar Google & Gravar na Base de Dados'}
           </button>
           <button
             type="button"
@@ -1733,6 +1791,33 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
           </button>
         </div>
       </div>
+
+      {!isGoogleCloudConnected && !cloudSyncWarning && (
+        <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-3 print:hidden">
+          <div className="flex items-start gap-3">
+            <div className="p-2 bg-amber-600 text-white rounded-xl shrink-0">
+              <Cloud size={16} />
+            </div>
+            <div className="space-y-0.5">
+              <h4 className="text-xs font-black text-amber-950 uppercase tracking-wider">
+                Ligar Conta Google do Fundador para Gravação Directa na Base de Dados
+              </h4>
+              <p className="text-xs text-amber-900 leading-relaxed">
+                Ligue uma vez a sua conta Google verificada (<strong>gersonjcumbane@gmail.com</strong>) para que todas as contas criadas vão directamente para o Cloud Firestore e funcionem em qualquer sessão ou endereço publicado.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={syncingCloud}
+            onClick={() => handleSyncPortfolioToCloud()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-blue-900 hover:bg-blue-950 disabled:opacity-60 text-white rounded-xl text-xs font-bold cursor-pointer shrink-0"
+          >
+            <Cloud size={14} />
+            {syncingCloud ? 'A ligar...' : 'Ligar Google & Sincronizar Agora'}
+          </button>
+        </div>
+      )}
 
       {cloudSyncWarning && (
         <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-3 print:hidden">
