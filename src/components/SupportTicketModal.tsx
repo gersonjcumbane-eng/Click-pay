@@ -269,7 +269,8 @@ export const SupportTicketModal: React.FC<SupportTicketModalProps> = ({
                   </p>
                   <p className="text-xs text-emerald-900 leading-relaxed">
                     O seu pedido foi encaminhado para{' '}
-                    <span className="font-semibold">{CLICKPAY_SUPPORT.emailPrimary}</span> e registado na fila de WhatsApp ({CLICKPAY_SUPPORT.whatsappPrimaryDisplay}). Clique abaixo para iniciar imediatamente a conversa no WhatsApp ou abrir o seu cliente de e-mail:
+                    <span className="font-semibold">{CLICKPAY_SUPPORT.emailPrimary}</span> e{' '}
+                    <span className="font-semibold">{CLICKPAY_SUPPORT.emailCc}</span>, além da fila de WhatsApp ({CLICKPAY_SUPPORT.whatsappPrimaryDisplay}). Clique abaixo para iniciar imediatamente a conversa no WhatsApp ou abrir o seu cliente de e-mail:
                   </p>
                 </div>
               </div>

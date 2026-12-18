@@ -310,8 +310,6 @@ export default function AccessCredentialManagement({
         user &&
           user.emailVerified &&
           (fbEmail === 'gersonjcumbane@gmail.com' ||
-            fbEmail === 'admin@clickpay.co.mz' ||
-            fbEmail === 'admin@payrolltech.co.mz' ||
             fbEmail === 'click@payrolltech.co.mz')
       );
       setIsGoogleCloudConnected(verified);

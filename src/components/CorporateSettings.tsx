@@ -82,7 +82,7 @@ export default function CorporateSettings({
   const [regimeFiscalPme, setRegimeFiscalPme] = useState(company.regime_fiscal_pme || "ISPC (Imposto Simplificado 3%)");
   const [nuel, setNuel] = useState(company.nuel || "");
   const [nuit, setNuit] = useState(company.nuit || "400111222");
-  const [email, setEmail] = useState(company.email || "contacto@suaempresa.co.mz");
+  const [email, setEmail] = useState(company.email || "click@payrolltech.co.mz");
   const [telefone, setTelefone] = useState(company.telefone || "+258 861390061");
   const [logo, setLogo] = useState(company.logo || "");
 

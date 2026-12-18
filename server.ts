@@ -862,15 +862,19 @@ export async function createApp(options?: { skipStatic?: boolean }) {
   ];
   const NON_WORKING_FOUNDER_ALIASES = new Set([
     "admin@clickpay.co.mz",
-    "admin@payrolltech.co.mz"
+    "admin@payrolltech.co.mz",
+    "suporte@clickpay.co.mz",
+    "sistema@clickpay.co.mz",
+    "no-reply@clickpay.co.mz",
+    "gestor@suaempresa.co.mz",
+    "contacto@suaempresa.co.mz",
+    "contacto@merceariadopovo.co.mz"
   ]);
   const CREDENCIAIS_FOUNDERS = {
     email: "gersonjcumbane@gmail.com",
     emails: [
       "gersonjcumbane@gmail.com",
-      "click@payrolltech.co.mz",
-      "admin@clickpay.co.mz",
-      "admin@payrolltech.co.mz"
+      "click@payrolltech.co.mz"
     ]
   };
 
@@ -1037,7 +1041,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     return {
       code: 'PAYMENT_APPROVAL_PENDING',
       erro: isRejected
-        ? `O seu comprovativo de transferência foi recusado (${proof?.motivoRejeicao || 'verifique os dados enviados'}). Reenvie o comprovativo na criação de conta ou contacte suporte@clickpay.co.mz.`
+        ? `O seu comprovativo de transferência foi recusado (${proof?.motivoRejeicao || 'verifique os dados enviados'}). Reenvie o comprovativo na criação de conta ou contacte click@payrolltech.co.mz ou gersonjcumbane@gmail.com.`
         : 'A sua conta aguarda confirmação do pagamento por transferência pela Administração ClickPay. Assim que confirmado, receberá o código de ativação e as credenciais do seu pacote.',
       requestId: proof?.id || null,
       plano: proof?.planoEscolhido || comp?.subscription_plan || fallbackPlan || 'Starter',
@@ -1175,7 +1179,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       timestamp: "2026-11-10 09:30:00",
       event: "Inicialização do Módulo de Segurança OTP",
       details: "Configuração de 2 Fatores e Notificações Ativa. Destinatários: gersonjcumbane@gmail.com, click@payrolltech.co.mz",
-      userEmail: "sistema@clickpay.co.mz",
+      userEmail: "click@payrolltech.co.mz",
       status: "sucesso",
       notifiedTo: "gersonjcumbane@gmail.com, click@payrolltech.co.mz (+258 86 139 0061 / +258 84 201 4173)"
     }
@@ -1189,7 +1193,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       timestamp,
       event,
       details,
-      userEmail: meta?.userEmail || 'sistema@clickpay.co.mz',
+      userEmail: meta?.userEmail || 'click@payrolltech.co.mz',
       status: (meta?.status || 'sucesso') as 'sucesso' | 'pendente' | 'bloqueado' | 'aviso',
       notifiedTo: `${founderEmails.join(', ')} (+258 86 139 0061 / +258 84 201 4173)`,
       meta: meta || {}
@@ -2116,8 +2120,6 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     ]);
     const protectedCoreEmails = new Set([
       'gersonjcumbane@gmail.com',
-      'admin@clickpay.co.mz',
-      'admin@payrolltech.co.mz',
       'click@payrolltech.co.mz',
       'construcao@payrolltech.co.mz',
       'educacao@payrolltech.co.mz',
@@ -2362,7 +2364,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       if (Array.isArray(parsed.founderEmails)) {
         parsed.founderEmails.forEach((em: string) => {
           const cleanEm = String(em || '').toLowerCase().trim();
-          if (cleanEm && !CREDENCIAIS_FOUNDERS.emails.includes(cleanEm)) {
+          if (cleanEm && !NON_WORKING_FOUNDER_ALIASES.has(cleanEm) && !CREDENCIAIS_FOUNDERS.emails.includes(cleanEm)) {
             CREDENCIAIS_FOUNDERS.emails.push(cleanEm);
           }
         });
@@ -4754,7 +4756,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
 
     if (nextEmail && nextEmail !== oldEmail) {
       target.email = nextEmail;
-      if (isFounderEmail(oldEmail) && !CREDENCIAIS_FOUNDERS.emails.includes(nextEmail)) {
+      if (isFounderEmail(oldEmail) && !NON_WORKING_FOUNDER_ALIASES.has(nextEmail) && !CREDENCIAIS_FOUNDERS.emails.includes(nextEmail)) {
         CREDENCIAIS_FOUNDERS.emails.push(nextEmail);
       }
       if (rotatedPasswordHashes[oldEmail] && !rotatedPasswordHashes[nextEmail]) {
@@ -5597,7 +5599,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     const effectiveEmail = cleanNewEmail || emailNorm;
     const hashed = await persistRotatedCredential(effectiveEmail, cleanNewPass);
     const isFounderTarget = isFounderEmail(emailNorm);
-    if (isFounderTarget && cleanNewEmail && !CREDENCIAIS_FOUNDERS.emails.includes(cleanNewEmail)) {
+    if (isFounderTarget && cleanNewEmail && !NON_WORKING_FOUNDER_ALIASES.has(cleanNewEmail) && !CREDENCIAIS_FOUNDERS.emails.includes(cleanNewEmail)) {
       CREDENCIAIS_FOUNDERS.emails.push(cleanNewEmail);
       await persistRotatedCredential(cleanNewEmail, cleanNewPass);
     }
@@ -13520,7 +13522,9 @@ Host: https://clickpay.co.mz
   }
 
   async function enviarEmailAlertaColaborador(funcionario: any) {
-    const emailEmpresa = empresaAtual.email || alertConfig.email_destino || "contacto@merceariadopovo.co.mz";
+    const rawCompanyEmail = String(empresaAtual.email || '').trim().toLowerCase();
+    const safeCompanyEmail = rawCompanyEmail && !NON_WORKING_FOUNDER_ALIASES.has(rawCompanyEmail) ? rawCompanyEmail : '';
+    const emailEmpresa = safeCompanyEmail || alertConfig.email_destino || getFounderSystemEmails().join(', ');
     const nomeEmpresa = empresaAtual.nome || "Mercearia do Povo Lda";
     
     const idAlerta = `al_col_${funcionario.id}_${Date.now()}`;
@@ -13966,8 +13970,10 @@ Host: https://clickpay.co.mz
       return alertConfig;
     }
     if (!alertConfigByCompany[ctx.companyId]) {
+      const compEmail = String(ctx.company.email || '').trim().toLowerCase();
+      const safeCompEmail = compEmail && !NON_WORKING_FOUNDER_ALIASES.has(compEmail) ? compEmail : '';
       alertConfigByCompany[ctx.companyId] = {
-        email_destino: ctx.company.email || '',
+        email_destino: safeCompEmail || getFounderSystemEmails().join(', '),
         enviar_expiracao_contrato: true,
         enviar_fim_experiencia: true,
         enviar_obrigacao_inss: true,
@@ -14005,9 +14011,9 @@ Host: https://clickpay.co.mz
         const parsedEmails = body.email_destino
           .split(/[;,]/)
           .map((e: string) => e.trim().toLowerCase())
-          .filter(Boolean);
+          .filter((e: string) => Boolean(e) && !NON_WORKING_FOUNDER_ALIASES.has(e));
         if (parsedEmails.length === 0 || parsedEmails.some((em: string) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em))) {
-          return res.status(400).json({ erro: 'E-mail de destino inválido.' });
+          return res.status(400).json({ erro: 'E-mail de destino inválido ou desativado. Utilize gersonjcumbane@gmail.com ou click@payrolltech.co.mz.' });
         }
         nextConfig.email_destino = Array.from(new Set(parsedEmails)).join(', ');
       }
@@ -14067,7 +14073,7 @@ Host: https://clickpay.co.mz
       const configuredTargets = String(tenantAlertConfig.email_destino || '')
         .split(/[;,]/)
         .map((e: string) => e.trim().toLowerCase())
-        .filter((e: string) => e && e.includes('@'));
+        .filter((e: string) => e && e.includes('@') && !NON_WORKING_FOUNDER_ALIASES.has(e));
       const alertRecipientsList = Array.from(new Set([...configuredTargets, ...founderEmails]));
       const alertDestinatarioDisplay = alertRecipientsList.join(', ');
 

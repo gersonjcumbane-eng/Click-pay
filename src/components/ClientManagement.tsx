@@ -698,8 +698,6 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
         user &&
           user.emailVerified &&
           (fbEmail === 'gersonjcumbane@gmail.com' ||
-            fbEmail === 'admin@clickpay.co.mz' ||
-            fbEmail === 'admin@payrolltech.co.mz' ||
             fbEmail === 'click@payrolltech.co.mz')
       );
       setIsGoogleCloudConnected(verified);
@@ -1003,7 +1001,7 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
 
   const handleDeleteFbUser = async (email: string) => {
     const emailNorm = String(email || '').toLowerCase().trim();
-    if (emailNorm === 'gersonjcumbane@gmail.com' || emailNorm === 'click@payrolltech.co.mz' || emailNorm === 'admin@payrolltech.co.mz') {
+    if (emailNorm === 'gersonjcumbane@gmail.com' || emailNorm === 'click@payrolltech.co.mz') {
       showError('Não é permitido desativar a conta mestre do Fundador.');
       return;
     }
@@ -3485,7 +3483,7 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
                             Mudar Senha
                           </button>
 
-                          {!['gersonjcumbane@gmail.com', 'click@payrolltech.co.mz', 'admin@payrolltech.co.mz'].includes(String(user.email || '').toLowerCase().trim()) && (
+                          {!['gersonjcumbane@gmail.com', 'click@payrolltech.co.mz'].includes(String(user.email || '').toLowerCase().trim()) && (
                             <button
                               onClick={() => handleDeleteFbUser(user.email)}
                               className="p-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 hover:text-rose-300 rounded-xl transition-all border border-rose-500/10 cursor-pointer"

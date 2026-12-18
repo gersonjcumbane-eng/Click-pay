@@ -72,8 +72,6 @@ export function isVerifiedFounderGoogleConnected(): boolean {
   const fbEmail = String(auth.currentUser.email || '').toLowerCase().trim();
   const isFounder =
     fbEmail === 'gersonjcumbane@gmail.com' ||
-    fbEmail === 'admin@clickpay.co.mz' ||
-    fbEmail === 'admin@payrolltech.co.mz' ||
     fbEmail === 'click@payrolltech.co.mz';
   return Boolean(auth.currentUser.emailVerified && isFounder);
 }
@@ -514,8 +512,6 @@ export async function syncUpdatedCredentialsToFirestore(params: {
   const hashedPass = params.newPassword ? await hashPassword(String(params.newPassword).trim()) : '';
   const isFounderEmailTarget =
     nextEmail === 'gersonjcumbane@gmail.com' ||
-    nextEmail === 'admin@clickpay.co.mz' ||
-    nextEmail === 'admin@payrolltech.co.mz' ||
     nextEmail === 'click@payrolltech.co.mz';
   const parentCompanyId = String(params.companyId || params.clientId || '').replace(/[^a-zA-Z0-9_-]/g, '_').substring(0, 128);
   const isStaffRole = Boolean(params.role && params.role !== 'CLIENTE_EMPRESA' && params.role !== 'SUPER_ADMIN_PAYROLL');
@@ -1832,8 +1828,6 @@ export async function purgeMatchingEntitiesFromFirestore(terms: string[]): Promi
 
 const PROTECTED_CORE_EMAILS = new Set([
   'gersonjcumbane@gmail.com',
-  'admin@clickpay.co.mz',
-  'admin@payrolltech.co.mz',
   'click@payrolltech.co.mz',
   'construcao@payrolltech.co.mz',
   'educacao@payrolltech.co.mz',

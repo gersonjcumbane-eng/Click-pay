@@ -437,13 +437,19 @@ export default function LandingPage({
                 <div>
                   <a
                     href={buildSupportMailtoUrl()}
-                    className="text-blue-900 hover:underline font-medium break-all"
+                    className="text-blue-900 hover:underline font-medium break-all block"
                   >
-                    click@payrolltech.co.mz
+                    {CLICKPAY_SUPPORT.emailPrimary}
+                  </a>
+                  <a
+                    href={buildSupportMailtoUrl()}
+                    className="text-blue-900 hover:underline font-medium break-all block mt-0.5"
+                  >
+                    {CLICKPAY_SUPPORT.emailCc}
                   </a>
                 </div>
                 <p className="text-xs text-slate-500">
-                  Suporte técnico e atendimento empresarial
+                  Suporte técnico, notificações e atendimento empresarial
                 </p>
               </div>
             </div>
