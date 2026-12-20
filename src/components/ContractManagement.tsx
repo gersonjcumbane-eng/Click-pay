@@ -21,7 +21,7 @@ import {
   Briefcase
 } from 'lucide-react';
 import { Employee, CompanyData } from '../types';
-import { getAuthHeaders } from '../lib/authSession';
+import { getAuthHeaders, syncActiveFirebaseToken } from '../lib/authSession';
 import { downloadOrFallbackPdf, generateAvisoPrevioPdfBlob } from '../lib/clientPdf';
 import { useToast, useConfirm } from '../context/ToastContext';
 
@@ -182,48 +182,25 @@ export default function ContractManagement({ company, employees, onReload }: Con
   const carregarContratos = async () => {
     setLoading(true);
     try {
+      await syncActiveFirebaseToken(false);
       const resposta = await fetch('/api/clientes/listar-contratos', {
         headers: getAuthHeaders()
       });
-      const isJson = resposta.ok && (resposta.headers.get('content-type') || '').includes('application/json');
-      if (isJson) {
-        const data = await resposta.json();
-        const list = Array.isArray(data) ? data : [];
-        setContratos(list);
-        setError(null);
-        return;
+      const isJson = (resposta.headers.get('content-type') || '').includes('application/json');
+      if (!isJson) {
+        throw new Error('Resposta inválida do servidor ao carregar contratos.');
       }
-    } catch (err) {
-      console.warn('Fallback local para contratos:', err);
+      const data = await resposta.json();
+      if (!resposta.ok) {
+        throw new Error(data?.erro || data?.error || 'Erro ao carregar contratos no servidor.');
+      }
+      setContratos(Array.isArray(data) ? data : []);
+      setError(null);
+    } catch (err: any) {
+      setContratos([]);
+      setError(err?.message || 'Erro de comunicação ao carregar contratos.');
     } finally {
       setLoading(false);
-    }
-
-    // Fallback estático isolado por empresa
-    try {
-      const raw = localStorage.getItem(getTenantStorageKey());
-      const parsed = raw ? JSON.parse(raw) : null;
-      const storedContracts: Contract[] = Array.isArray(parsed?.contratos) ? parsed.contratos : [];
-      if (storedContracts.length > 0) {
-        setContratos(storedContracts.map(buildLocalContractAudit));
-      } else {
-        const companyId = localStorage.getItem('paytek_company_id') || 'cli_bronze';
-        const inferred: Contract[] = employees.map((e) =>
-          buildLocalContractAudit({
-            id: `ct_${e.id}`,
-            empresa_id: companyId,
-            nome_funcionario: e.nome,
-            cargo: e.cargo,
-            tipo_contrato: 'Indeterminado',
-            data_inicio: new Date().toISOString().split('T')[0],
-            salario_base: e.salario_base
-          })
-        );
-        setContratos(inferred);
-      }
-      setError(null);
-    } catch {
-      setContratos([]);
     }
   };
 
@@ -276,7 +253,6 @@ export default function ContractManagement({ company, employees, onReload }: Con
 
   const handleCriarContrato = async (e: React.FormEvent) => {
     e.preventDefault();
-    const companyId = localStorage.getItem('paytek_company_id') || 'cli_bronze';
     const payload = {
       nome_funcionario: novoFuncionario,
       cargo: novoCargo,
@@ -288,6 +264,7 @@ export default function ContractManagement({ company, employees, onReload }: Con
     };
 
     try {
+      await syncActiveFirebaseToken(false);
       const res = await fetch('/api/clientes/criar-contrato', {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
@@ -295,27 +272,15 @@ export default function ContractManagement({ company, employees, onReload }: Con
       });
 
       const isJson = (res.headers.get('content-type') || '').includes('application/json');
-      if (isJson) {
-        if (!res.ok) {
-          const errData = await res.json();
-          throw new Error(errData.erro || 'Erro ao criar contrato no servidor.');
-        }
-        await carregarContratos();
-        if (onReload) onReload();
-      } else {
-        // Fallback estático local
-        const tenantKey = getTenantStorageKey();
-        const raw = localStorage.getItem(tenantKey);
-        const snap = raw ? JSON.parse(raw) : { employees: [...employees], logs: [], contratos: [...contratos], vales: [] };
-        const novoCt = buildLocalContractAudit({
-          id: `ct_${Date.now()}`,
-          empresa_id: companyId,
-          ...payload
-        });
-        snap.contratos = [...(Array.isArray(snap.contratos) ? snap.contratos : []), novoCt];
-        localStorage.setItem(tenantKey, JSON.stringify(snap));
-        setContratos(snap.contratos);
+      if (!isJson) {
+        throw new Error('Resposta inválida do servidor ao criar contrato.');
       }
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.erro || data?.error || 'Erro ao criar contrato no servidor.');
+      }
+      await carregarContratos();
+      if (onReload) onReload();
 
       setShowAddModal(false);
       setNovoFuncionario('');
@@ -338,39 +303,24 @@ export default function ContractManagement({ company, employees, onReload }: Con
     });
     if (confirmed) {
       try {
-        const res = await fetch(`/api/clientes/remover-contrato/${id}`, {
+        await syncActiveFirebaseToken(false);
+        const res = await fetch(`/api/clientes/remover-contrato/${encodeURIComponent(id)}`, {
           method: 'DELETE',
           headers: getAuthHeaders()
         });
         const isJson = (res.headers.get('content-type') || '').includes('application/json');
-        if (isJson) {
-          if (res.ok) {
-            await carregarContratos();
-            if (onReload) onReload();
-          } else {
-            const errData = await res.json();
-            showError(errData.erro || 'Erro ao remover contrato.');
-          }
-          return;
+        if (!isJson) {
+          throw new Error('Resposta inválida do servidor ao remover contrato.');
         }
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data?.erro || data?.error || 'Erro ao remover contrato.');
+        }
+        await carregarContratos();
+        if (onReload) onReload();
       } catch (err: any) {
-        console.warn('Removendo contrato localmente:', err);
+        showError(err?.message || 'Erro ao remover contrato.');
       }
-
-      // Fallback estático local
-      const tenantKey = getTenantStorageKey();
-      const raw = localStorage.getItem(tenantKey);
-      const snap = raw ? JSON.parse(raw) : { employees: [...employees], logs: [], contratos: [...contratos], vales: [] };
-      const ctToDelete = contratos.find((c) => c.id === id);
-      snap.contratos = (Array.isArray(snap.contratos) ? snap.contratos : contratos).filter((c: Contract) => c.id !== id);
-      if (ctToDelete) {
-        snap.employees = (Array.isArray(snap.employees) ? snap.employees : employees).filter(
-          (e: Employee) => e.nome.toLowerCase() !== ctToDelete.nome_funcionario.toLowerCase()
-        );
-      }
-      localStorage.setItem(tenantKey, JSON.stringify(snap));
-      setContratos(snap.contratos.map(buildLocalContractAudit));
-      if (onReload) onReload();
     }
   };
 

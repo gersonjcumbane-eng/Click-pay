@@ -38,13 +38,13 @@ import EnvironmentMasking from './EnvironmentMasking';
 import SystemQrModal from './SystemQrModal';
 import { auth, db, doc, setDoc, collection, onSnapshot, query, limit } from '../lib/firebase';
 import { scanFileForMalware } from '../lib/security';
-import { getAuthHeaders, isFounderUser } from '../lib/authSession';
+import { getAuthHeaders, syncActiveFirebaseToken, isFounderUser } from '../lib/authSession';
 import { getCompanyInitials, isRenderableLogoUrl, normalizeLogoToPngDataUrl } from '../lib/logoUtils';
 
 interface CorporateSettingsProps {
   company: CompanyData;
   config: ConfigFiscal;
-  onSave: (config: ConfigFiscal, company: CompanyData) => Promise<void>;
+  onSave: (config: ConfigFiscal, company: CompanyData) => Promise<boolean>;
   onReset?: () => Promise<void>;
   onResetCosts?: () => Promise<void>;
   userRole?: string | null;
@@ -573,32 +573,55 @@ export default function CorporateSettings({
     };
 
     try {
-      let apiSucceeded = true;
+      await syncActiveFirebaseToken(false);
       const resPerfil = await fetch('/api/empresa/atualizar-perfil', {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(payload)
-      }).catch(() => null);
+      });
 
-      const isJson = Boolean(resPerfil && (resPerfil.headers.get('content-type') || '').includes('application/json'));
-      if (resPerfil && isJson) {
-        const dataPerfil = await resPerfil.json();
-        if (!resPerfil.ok || !dataPerfil.sucesso) {
-          apiSucceeded = false;
-          showError(dataPerfil.erro || "Erro ao guardar perfil da empresa.");
-        }
+      const isJson = (resPerfil.headers.get('content-type') || '').includes('application/json');
+      if (!isJson) {
+        showError('Resposta inválida do servidor ao guardar perfil da empresa.');
+        return;
+      }
+      const dataPerfil = await resPerfil.json();
+      if (!resPerfil.ok || !dataPerfil.sucesso) {
+        showError(dataPerfil.erro || dataPerfil.error || 'Erro ao guardar perfil da empresa.');
+        return;
       }
 
-      if (apiSucceeded) {
-        await onSave({
-          taxa_inss_trabalhador: Number(taxaInssTrabalhador),
-          taxa_inss_entidade: Number(taxaInssEntidade),
-          valor_ipa_mensal: Number(valorIpaMensal),
-          divisor_dias_faltas: Number(divisorDiasFaltas),
-          formula_faltas_modelo: formulaFaltasModelo,
-          formula_irps_modelo: formulaIrpsModelo,
-          escaloes_irps: escaloesIrps
-        }, {
+      const saved = await onSave({
+        taxa_inss_trabalhador: Number(taxaInssTrabalhador),
+        taxa_inss_entidade: Number(taxaInssEntidade),
+        valor_ipa_mensal: Number(valorIpaMensal),
+        divisor_dias_faltas: Number(divisorDiasFaltas),
+        formula_faltas_modelo: formulaFaltasModelo,
+        formula_irps_modelo: formulaIrpsModelo,
+        escaloes_irps: escaloesIrps
+      }, {
+        nome,
+        nuit,
+        endereco: `${provincia || ''}${provincia && distrito ? ', ' : ''}${distrito || ''}`,
+        pais,
+        provincia,
+        distrito,
+        regime_iva: regimeIva,
+        sector_negocio: sectorNegocio,
+        tamanho_empresa: tamanhoEmpresa,
+        regime_fiscal_pme: regimeFiscalPme,
+        nuel,
+        email,
+        telefone,
+        logo
+      });
+
+      if (!saved) {
+        return;
+      }
+
+      try {
+        await setDoc(doc(db, 'companies', nuit || 'default'), {
           nome,
           nuit,
           endereco: `${provincia || ''}${provincia && distrito ? ', ' : ''}${distrito || ''}`,
@@ -612,35 +635,16 @@ export default function CorporateSettings({
           nuel,
           email,
           telefone,
-          logo
-        });
-
-        try {
-          await setDoc(doc(db, 'companies', nuit || 'default'), {
-            nome,
-            nuit,
-            endereco: `${provincia || ''}${provincia && distrito ? ', ' : ''}${distrito || ''}`,
-            pais,
-            provincia,
-            distrito,
-            regime_iva: regimeIva,
-            sector_negocio: sectorNegocio,
-            tamanho_empresa: tamanhoEmpresa,
-            regime_fiscal_pme: regimeFiscalPme,
-            nuel,
-            email,
-            telefone,
-            logo: logo ? String(logo).substring(0, 145000) : '',
-            updatedAt: new Date().toISOString()
-          }, { merge: true });
-        } catch (fbErr) {
-          console.warn('Aviso ao sincronizar perfil na nuvem:', fbErr);
-        }
-
-        setShowPerfilSuccess(true);
-        showSuccess('Perfil da empresa guardado e sincronizado com sucesso!');
-        setTimeout(() => setShowPerfilSuccess(false), 4000);
+          logo: logo ? String(logo).substring(0, 145000) : '',
+          updatedAt: new Date().toISOString()
+        }, { merge: true });
+      } catch (fbErr) {
+        console.warn('Aviso ao sincronizar perfil na nuvem:', fbErr);
       }
+
+      setShowPerfilSuccess(true);
+      showSuccess('Perfil da empresa guardado e sincronizado com sucesso!');
+      setTimeout(() => setShowPerfilSuccess(false), 4000);
     } catch (err) {
       console.error(err);
       showError("Erro de comunicação ao guardar perfil fiscal.");
@@ -655,7 +659,7 @@ export default function CorporateSettings({
     setShowConfigSuccess(false);
 
     try {
-      await onSave({
+      const saved = await onSave({
         taxa_inss_trabalhador: Number(taxaInssTrabalhador),
         taxa_inss_entidade: Number(taxaInssEntidade),
         valor_ipa_mensal: Number(valorIpaMensal),
@@ -676,6 +680,10 @@ export default function CorporateSettings({
         telefone,
         logo
       });
+
+      if (!saved) {
+        return;
+      }
 
       setShowConfigSuccess(true);
       showSuccess('Alterações de configuração fiscal guardadas com sucesso!');

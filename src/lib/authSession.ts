@@ -10,15 +10,83 @@ export const FOUNDER_EMAILS = [
   'click@payrolltech.co.mz'
 ] as const;
 
-let memoryFirebaseIdToken = '';
+const FIREBASE_TOKEN_STORAGE_KEY = 'clickpay_fb_id_token';
+
+function readStoredFirebaseToken(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return String(sessionStorage.getItem(FIREBASE_TOKEN_STORAGE_KEY) || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+let memoryFirebaseIdToken = readStoredFirebaseToken();
 let memoryGoogleAccessToken = '';
+let registeredFirebaseTokenRefresher: ((forceRefresh?: boolean) => Promise<string>) | null = null;
+
+export function registerFirebaseTokenRefresher(
+  refresher: ((forceRefresh?: boolean) => Promise<string>) | null
+): void {
+  registeredFirebaseTokenRefresher = refresher;
+}
 
 export function setMemoryFirebaseToken(token?: string | null): void {
-  memoryFirebaseIdToken = typeof token === 'string' ? token.trim() : '';
+  const clean = typeof token === 'string' ? token.trim() : '';
+  memoryFirebaseIdToken = clean;
+  if (typeof window !== 'undefined') {
+    try {
+      if (clean) {
+        sessionStorage.setItem(FIREBASE_TOKEN_STORAGE_KEY, clean);
+      } else {
+        sessionStorage.removeItem(FIREBASE_TOKEN_STORAGE_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
 }
 
 export function getMemoryFirebaseToken(): string {
+  if (!memoryFirebaseIdToken) {
+    memoryFirebaseIdToken = readStoredFirebaseToken();
+  }
   return memoryFirebaseIdToken;
+}
+
+export async function syncActiveFirebaseToken(forceRefresh = false): Promise<string> {
+  if (registeredFirebaseTokenRefresher) {
+    try {
+      const fresh = await registeredFirebaseTokenRefresher(forceRefresh);
+      if (typeof fresh === 'string' && fresh.trim()) {
+        setMemoryFirebaseToken(fresh.trim());
+        return fresh.trim();
+      }
+    } catch {
+      // fall through to stored token
+    }
+  }
+  return getMemoryFirebaseToken();
+}
+
+export function clearAuthSession(): void {
+  setMemoryFirebaseToken('');
+  memoryGoogleAccessToken = '';
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem('paytek_auth');
+    localStorage.removeItem('paytek_role');
+    localStorage.removeItem('paytek_token');
+    localStorage.removeItem('paytek_user');
+    localStorage.removeItem('paytek_company_id');
+    localStorage.removeItem('paytek_company_name');
+    localStorage.removeItem('paytek_sub_plan');
+    localStorage.removeItem('paytek_sub_status');
+    localStorage.removeItem('paytek_sub_expire');
+    sessionStorage.removeItem(FIREBASE_TOKEN_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
 }
 
 export function setMemoryGoogleAccessToken(token?: string | null): void {
@@ -51,11 +119,12 @@ export function getActiveCompanyId(): string {
 export function getAuthHeaders(extraHeaders?: Record<string, string>): Record<string, string> {
   const token = getAuthToken();
   const activeCompanyId = getActiveCompanyId();
+  const fbToken = getMemoryFirebaseToken();
   return {
     ...(activeCompanyId ? { 'X-Company-Id': activeCompanyId } : {}),
     ...(extraHeaders || {}),
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    ...(memoryFirebaseIdToken ? { 'X-Firebase-Id-Token': memoryFirebaseIdToken } : {}),
+    ...(fbToken ? { 'X-Firebase-Id-Token': fbToken } : {}),
     ...(memoryGoogleAccessToken ? { 'X-Gmail-Access-Token': memoryGoogleAccessToken } : {})
   };
 }

@@ -205,6 +205,52 @@
         "createdAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "nome", "email", "telefone", "assunto", "prioridade", "mensagem", "status", "createdAt"]
+    },
+    "TenantRecordEnvelope": {
+      "title": "TenantRecordEnvelope",
+      "description": "Isolated multi-tenant business record stored under /companies/{companyId}/{subcollection}/{recordId}",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "companyId": { "type": "string", "maxLength": 128 },
+        "recordType": {
+          "type": "string",
+          "enum": [
+            "employee",
+            "contrato",
+            "terceiro",
+            "artigo",
+            "venda",
+            "compra",
+            "caixa",
+            "payment_log",
+            "vale",
+            "lead",
+            "proposta",
+            "contrato_comercial",
+            "centro_custo",
+            "lancamento",
+            "ativo",
+            "extrato",
+            "obrigacao",
+            "fecho",
+            "orcamento",
+            "wallet",
+            "bank_accounts",
+            "historico",
+            "retainer",
+            "alert",
+            "audit_log",
+            "client_doc",
+            "fiscal_config",
+            "company_ext"
+          ]
+        },
+        "payloadJson": { "type": "string", "maxLength": 800000 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "updatedBy": { "type": "string", "maxLength": 256 }
+      },
+      "required": ["id", "companyId", "recordType", "payloadJson", "updatedAt", "updatedBy"]
     }
   },
   "firestore": {
@@ -244,10 +290,61 @@
       "schema": "CompanyProfile",
       "description": "Corporate fiscal and registration profile documents"
     },
+    "/companies/{companyId}/employees/{recordId}": {
+      "schema": "TenantRecordEnvelope",
+      "description": "Isolated tenant employees directory records"
+    },
+    "/companies/{companyId}/contratos/{recordId}": {
+      "schema": "TenantRecordEnvelope",
+      "description": "Isolated tenant employment contracts records"
+    },
+    "/companies/{companyId}/terceiros/{recordId}": {
+      "schema": "TenantRecordEnvelope",
+      "description": "Isolated tenant customers and suppliers (terceiros) records"
+    },
+    "/companies/{companyId}/artigos/{recordId}": {
+      "schema": "TenantRecordEnvelope",
+      "description": "Isolated tenant products and services catalog records"
+    },
+    "/companies/{companyId}/vendas/{recordId}": {
+      "schema": "TenantRecordEnvelope",
+      "description": "Isolated tenant sales invoices and receipts records"
+    },
+    "/companies/{companyId}/compras/{recordId}": {
+      "schema": "TenantRecordEnvelope",
+      "description": "Isolated tenant purchase invoices and expenses records"
+    },
+    "/companies/{companyId}/caixa/{recordId}": {
+      "schema": "TenantRecordEnvelope",
+      "description": "Isolated tenant cashflow movements records"
+    },
+    "/companies/{companyId}/payment_logs/{recordId}": {
+      "schema": "TenantRecordEnvelope",
+      "description": "Isolated tenant payroll payment logs records"
+    },
+    "/companies/{companyId}/vales/{recordId}": {
+      "schema": "TenantRecordEnvelope",
+      "description": "Isolated tenant salary advance vouchers (vales) records"
+    },
+    "/companies/{companyId}/crm_records/{recordId}": {
+      "schema": "TenantRecordEnvelope",
+      "description": "Isolated tenant CRM leads, proposals, and commercial contracts"
+    },
+    "/companies/{companyId}/accounting_records/{recordId}": {
+      "schema": "TenantRecordEnvelope",
+      "description": "Isolated tenant accounting journal entries, assets, statements, tax obligations, closures, budgets, and cost centers"
+    },
+    "/companies/{companyId}/treasury_records/{recordId}": {
+      "schema": "TenantRecordEnvelope",
+      "description": "Isolated tenant wallet, bank accounts, transaction history, retainer billing, alerts, audit logs, and client documents"
+    },
+    "/companies/{companyId}/settings/{recordId}": {
+      "schema": "TenantRecordEnvelope",
+      "description": "Isolated tenant fiscal settings and extended corporate profile data"
+    },
     "/support_tickets/{ticketId}": {
       "schema": "SupportTicket",
       "description": "Technical support tickets routed to official Email and WhatsApp channels"
     }
   }
 }
-

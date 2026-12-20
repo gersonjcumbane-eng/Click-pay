@@ -72,6 +72,18 @@ async function runSecurityTests() {
   assert.equal(/data\.logo\s+is\s+string\s*&&\s*data\.logo\.size\(\)\s*<=\s*150000/.test(rulesText), true, 'firestore.rules must validate per-company logo string size <= 150000');
   assert.equal(/match\s+\/erp_backups\/\{backupId\}[\s\S]*?allow\s+create,\s*update:\s*if\s+isValidId\(backupId\)\s*&&\s*isSuperAdmin\(\)/.test(rulesText), true, 'erp_backups writes must require isSuperAdmin()');
   assert.equal(/match\s+\/backups\/\{backupId\}[\s\S]*?allow\s+create,\s*update:\s*if\s+isValidId\(backupId\)\s*&&\s*isSuperAdmin\(\)/.test(rulesText), true, 'backups writes must require isSuperAdmin()');
+  assert.equal(rulesText.includes('admin@clickpay.co.mz'), false, 'firestore.rules must not include admin@clickpay.co.mz');
+  assert.equal(rulesText.includes('admin@payrolltech.co.mz'), false, 'firestore.rules must not include admin@payrolltech.co.mz');
+  assert.equal(/isValidTenantEnvelope\(/.test(rulesText), true, 'firestore.rules must enforce isValidTenantEnvelope');
+  assert.equal(/canAccessCompanyData\(/.test(rulesText), true, 'firestore.rules must enforce canAccessCompanyData');
+  const requiredSubcollections = [
+    'employees', 'contratos', 'terceiros', 'artigos', 'vendas', 'compras',
+    'caixa', 'payment_logs', 'vales', 'crm_records', 'accounting_records',
+    'treasury_records', 'settings'
+  ];
+  for (const sub of requiredSubcollections) {
+    assert.equal(new RegExp(`match\\s+\\/${sub}\\/\\{recordId\\}`).test(rulesText), true, `firestore.rules must declare subcollection /${sub}/{recordId}`);
+  }
 
   console.log('ALL SECURITY & ANTIVIRUS CHECKS PASSED.');
 }

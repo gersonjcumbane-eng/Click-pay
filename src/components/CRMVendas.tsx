@@ -33,7 +33,7 @@ import {
   numeroParaExtenso,
   CLICKPAY_COMPUTER_NOTE
 } from '../utils/documentUtils';
-import { getAuthHeaders } from '../lib/authSession';
+import { getAuthHeaders, syncActiveFirebaseToken } from '../lib/authSession';
 import { downloadBlobAsFile, generateA4CommercialDocPdfBlob } from '../lib/clientPdf';
 import { getCompanyInitials, isRenderableLogoUrl } from '../lib/logoUtils';
 import { getDefaultIvaRateForCompany } from '../db_tax';
@@ -119,6 +119,7 @@ export const CRMVendas: React.FC<CRMVendasProps> = ({ companyData, onNavigateToF
   const fetchData = async () => {
     setLoading(true);
     try {
+      await syncActiveFirebaseToken(false);
       const headers = getAuthHeaders();
       const [resLeads, resProp, resCtr] = await Promise.all([
         fetch('/api/crm/leads', { headers }).catch(() => null),
@@ -130,8 +131,19 @@ export const CRMVendas: React.FC<CRMVendasProps> = ({ companyData, onNavigateToF
       if (isJson(resLeads)) setLeads(await resLeads.json());
       if (isJson(resProp)) setPropostas(await resProp.json());
       if (isJson(resCtr)) setContratos(await resCtr.json());
-    } catch (err) {
+
+      if (!isJson(resLeads) || !isJson(resProp) || !isJson(resCtr)) {
+        const failed = [resLeads, resProp, resCtr].find((r) => !isJson(r)) || null;
+        let msg = 'Não foi possível sincronizar todos os dados do CRM com o servidor.';
+        if (failed && (failed.headers.get('content-type') || '').includes('application/json')) {
+          const errBody = await failed.json().catch(() => null);
+          if (errBody?.erro || errBody?.error) msg = String(errBody.erro || errBody.error);
+        }
+        showNotification('error', msg);
+      }
+    } catch (err: any) {
       console.error('Erro ao carregar dados do CRM:', err);
+      showNotification('error', err?.message || 'Erro ao carregar dados do CRM.');
     } finally {
       setLoading(false);
     }
@@ -158,32 +170,41 @@ export const CRMVendas: React.FC<CRMVendasProps> = ({ companyData, onNavigateToF
     }
 
     try {
+      await syncActiveFirebaseToken(false);
       const res = await fetch('/api/crm/leads', {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(leadForm)
       });
-      if (res.ok) {
-        showNotification('success', 'Lead registado com sucesso no Funil de Vendas!');
-        setShowLeadModal(false);
-        setLeadForm({
-          empresa_nome: '',
-          nuit: '',
-          contacto_nome: '',
-          email: '',
-          telefone: '',
-          estagio: 'Prospecto',
-          valor_estimado: 0,
-          probabilidade: 50,
-          origem: 'Website',
-          vendedor: defaultVendedor,
-          data_fecho_estimada: '',
-          notas: ''
-        });
-        fetchData();
+      const isJson = (res.headers.get('content-type') || '').includes('application/json');
+      if (!isJson) {
+        showNotification('error', 'Resposta inválida do servidor ao registar lead.');
+        return;
       }
-    } catch (err) {
-      showNotification('error', 'Erro ao guardar oportunidade (lead).');
+      const data = await res.json();
+      if (!res.ok) {
+        showNotification('error', data?.erro || data?.error || 'Erro ao guardar oportunidade (lead).');
+        return;
+      }
+      showNotification('success', 'Lead registado com sucesso no Funil de Vendas!');
+      setShowLeadModal(false);
+      setLeadForm({
+        empresa_nome: '',
+        nuit: '',
+        contacto_nome: '',
+        email: '',
+        telefone: '',
+        estagio: 'Prospecto',
+        valor_estimado: 0,
+        probabilidade: 50,
+        origem: 'Website',
+        vendedor: defaultVendedor,
+        data_fecho_estimada: '',
+        notas: ''
+      });
+      fetchData();
+    } catch (err: any) {
+      showNotification('error', err?.message || 'Erro ao guardar oportunidade (lead).');
     }
   };
 
@@ -199,18 +220,27 @@ export const CRMVendas: React.FC<CRMVendasProps> = ({ companyData, onNavigateToF
         'Perdido': 0
       };
 
-      const res = await fetch(`/api/crm/leads/${id}`, {
+      await syncActiveFirebaseToken(false);
+      const res = await fetch(`/api/crm/leads/${encodeURIComponent(id)}`, {
         method: 'PUT',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ estagio: newStage, probabilidade: probMap[newStage] })
       });
-
-      if (res.ok) {
-        setLeads(prev => prev.map(l => l.id === id ? { ...l, estagio: newStage, probabilidade: probMap[newStage] } : l));
-        showNotification('success', `Estágio do lead atualizado para ${newStage.replace('_', ' ')}.`);
+      const isJson = (res.headers.get('content-type') || '').includes('application/json');
+      if (!isJson) {
+        showNotification('error', 'Resposta inválida do servidor ao atualizar estágio.');
+        return;
       }
-    } catch (err) {
-      showNotification('error', 'Erro ao atualizar estágio do lead.');
+      const data = await res.json();
+      if (!res.ok) {
+        showNotification('error', data?.erro || data?.error || 'Erro ao atualizar estágio do lead.');
+        return;
+      }
+
+      setLeads(prev => prev.map(l => l.id === id ? { ...l, estagio: newStage, probabilidade: probMap[newStage] } : l));
+      showNotification('success', `Estágio do lead atualizado para ${newStage.replace('_', ' ')}.`);
+    } catch (err: any) {
+      showNotification('error', err?.message || 'Erro ao atualizar estágio do lead.');
     }
   };
 
@@ -282,6 +312,7 @@ export const CRMVendas: React.FC<CRMVendasProps> = ({ companyData, onNavigateToF
     }
 
     try {
+      await syncActiveFirebaseToken(false);
       const res = await fetch('/api/crm/propostas', {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
@@ -291,14 +322,22 @@ export const CRMVendas: React.FC<CRMVendasProps> = ({ companyData, onNavigateToF
           data_emissao: new Date().toISOString().split('T')[0]
         })
       });
-
-      if (res.ok) {
-        showNotification('success', 'Proposta comercial gerada com sucesso!');
-        setShowPropostaModal(false);
-        fetchData();
+      const isJson = (res.headers.get('content-type') || '').includes('application/json');
+      if (!isJson) {
+        showNotification('error', 'Resposta inválida do servidor ao emitir proposta.');
+        return;
       }
-    } catch (err) {
-      showNotification('error', 'Erro ao emitir proposta.');
+      const data = await res.json();
+      if (!res.ok) {
+        showNotification('error', data?.erro || data?.error || 'Erro ao emitir proposta.');
+        return;
+      }
+
+      showNotification('success', 'Proposta comercial gerada com sucesso!');
+      setShowPropostaModal(false);
+      fetchData();
+    } catch (err: any) {
+      showNotification('error', err?.message || 'Erro ao emitir proposta.');
     }
   };
 
@@ -315,23 +354,29 @@ export const CRMVendas: React.FC<CRMVendasProps> = ({ companyData, onNavigateToF
     }
 
     try {
-      const res = await fetch(`/api/crm/propostas/${propId}/converter-venda`, {
+      await syncActiveFirebaseToken(false);
+      const res = await fetch(`/api/crm/propostas/${encodeURIComponent(propId)}/converter-venda`, {
         method: 'POST',
         headers: getAuthHeaders()
       });
 
-      if (res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
-        const data = await res.json();
-        showNotification(
-          'success',
-          `⚡ Proposta convertida com sucesso! Gerada a Fatura ${data.venda?.numero_factura} no valor de ${data.venda?.total_com_iva.toLocaleString('pt-MZ')} MT.`
-        );
-        fetchData();
-      } else {
-        showNotification('error', 'Falha ao converter proposta em fatura.');
+      const isJson = (res.headers.get('content-type') || '').includes('application/json');
+      if (!isJson) {
+        showNotification('error', 'Resposta inválida do servidor ao converter proposta.');
+        return;
       }
-    } catch (err) {
-      showNotification('error', 'Erro de comunicação ao converter proposta.');
+      const data = await res.json();
+      if (!res.ok) {
+        showNotification('error', data?.erro || data?.error || 'Falha ao converter proposta em fatura.');
+        return;
+      }
+      showNotification(
+        'success',
+        `⚡ Proposta convertida com sucesso! Gerada a Fatura ${data.venda?.numero_factura} no valor de ${data.venda?.total_com_iva.toLocaleString('pt-MZ')} MT.`
+      );
+      fetchData();
+    } catch (err: any) {
+      showNotification('error', err?.message || 'Erro de comunicação ao converter proposta.');
     }
   };
 
@@ -348,19 +393,28 @@ export const CRMVendas: React.FC<CRMVendasProps> = ({ companyData, onNavigateToF
     }
 
     try {
+      await syncActiveFirebaseToken(false);
       const res = await fetch('/api/crm/contratos', {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(contratoForm)
       });
-
-      if (res.ok) {
-        showNotification('success', 'Contrato comercial registado com sucesso!');
-        setShowContratoModal(false);
-        fetchData();
+      const isJson = (res.headers.get('content-type') || '').includes('application/json');
+      if (!isJson) {
+        showNotification('error', 'Resposta inválida do servidor ao guardar contrato.');
+        return;
       }
-    } catch (err) {
-      showNotification('error', 'Erro ao guardar contrato.');
+      const data = await res.json();
+      if (!res.ok) {
+        showNotification('error', data?.erro || data?.error || 'Erro ao guardar contrato.');
+        return;
+      }
+
+      showNotification('success', 'Contrato comercial registado com sucesso!');
+      setShowContratoModal(false);
+      fetchData();
+    } catch (err: any) {
+      showNotification('error', err?.message || 'Erro ao guardar contrato.');
     }
   };
 

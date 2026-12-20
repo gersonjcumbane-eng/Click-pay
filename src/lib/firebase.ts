@@ -1833,7 +1833,9 @@ const PROTECTED_CORE_EMAILS = new Set([
   'educacao@payrolltech.co.mz',
   'servicos@payrolltech.co.mz',
   'rh@clickpay.co.mz',
-  'contabilidade@clickpay.co.mz'
+  'contabilidade@clickpay.co.mz',
+  'prototipo@gmail.com',
+  'mariah@clickpay.co.mz'
 ]);
 
 const PROTECTED_CORE_IDS = new Set([
@@ -1841,12 +1843,16 @@ const PROTECTED_CORE_IDS = new Set([
   'cli_bronze',
   'cli_silver',
   'cli_gold',
+  'cli_prototipo',
+  'cli_mariah',
   'usr_mestre_01',
   'usr_rh_02',
   'usr_contab_03',
   'usr_cli_bronze_04',
   'usr_cli_silver_05',
-  'usr_cli_gold_06'
+  'usr_cli_gold_06',
+  'usr_cli_prototipo_07',
+  'usr_cli_mariah_08'
 ]);
 
 export async function purgeUnauthorizedAndNamedEntitiesFromFirestore(extraTerms: string[] = []): Promise<{

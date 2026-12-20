@@ -41,7 +41,7 @@ import {
   ExtratoMovimentoGeralItem,
   IndicadoresGestao
 } from '../types';
-import { getAuthHeaders, isFounderUser } from '../lib/authSession';
+import { getAuthHeaders, syncActiveFirebaseToken, isFounderUser } from '../lib/authSession';
 import { useToast, useConfirm } from '../context/ToastContext';
 import { getContasMovimentoPGC, PLANO_CONTAS_PGC_MOZAMBIQUE } from '../pgc_mozambique';
 import {
@@ -532,6 +532,7 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
   const loadAllAccounting = async () => {
     setLoading(true);
     try {
+      await syncActiveFirebaseToken(false);
       const headers = getAuthHeaders();
       const qPer = encodeURIComponent(selectedPeriod || 'todos');
       const qEff = encodeURIComponent(effectivePeriod);
@@ -607,23 +608,14 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
       });
       setOrcamentoDraft(drafts);
 
-      // Sync client stores when viewing 'todos' or full arrays so Plano de Contas & Balanço match
       syncAccountingStores({
         lancamentos: Array.isArray(dList) && selectedPeriod === 'todos' ? dList : undefined,
         ativos: Array.isArray(aList) ? aList : undefined,
         periodosFechados: Array.isArray(fList) ? fList : undefined,
         centrosCusto: Array.isArray(ccList) ? ccList : undefined
       });
-    } catch {
-      setLancamentos(getLancamentosContabeis(selectedPeriod));
-      setRazaoData(getRazaoGeralConta(contaRazao, selectedPeriod));
-      setAtivos(getAtivosImobilizados());
-      setExtratos(getExtratosBancarios(selectedPeriod));
-      setObrigacoes(getObrigacoesFiscais(effectivePeriod));
-      setPeriodosFecho(getPeriodosFecho());
-      setIndicadores(getIndicadoresGestao(selectedPeriod));
-      setCentrosCusto(getCentrosCusto());
-      setOrcamentoLinhas(getOrcamentoComparativo(effectivePeriod).linhas);
+    } catch (err: any) {
+      showError(err?.message || 'Não foi possível sincronizar os dados contabilísticos com o servidor.');
     } finally {
       setLoading(false);
     }
@@ -802,19 +794,18 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
     };
 
     try {
+      await syncActiveFirebaseToken(false);
       const res = await fetch('/api/contabilidade/diario', {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(payload)
       });
       const isJson = (res.headers.get('content-type') || '').includes('application/json');
-      if (isJson) {
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Erro ao gravar lançamento.');
-      } else {
-        const localRes = addLancamentoContabil(payload);
-        if (!localRes.ok) throw new Error('erro' in localRes ? localRes.erro : 'Lançamento inválido.');
+      if (!isJson) {
+        throw new Error('Resposta inválida do servidor ao gravar lançamento.');
       }
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.erro || data.error || 'Erro ao gravar lançamento.');
 
       showSuccess('Assento contabilístico registado e equilibrado no Diário Geral!');
       setDiarioDesc('');
@@ -836,17 +827,17 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
     if (!ok) return;
 
     try {
+      await syncActiveFirebaseToken(false);
       const res = await fetch(`/api/contabilidade/diario/${encodeURIComponent(id)}`, {
         method: 'DELETE',
         headers: getAuthHeaders()
       });
-      if ((res.headers.get('content-type') || '').includes('application/json')) {
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Erro ao eliminar lançamento.');
-      } else {
-        const localRes = deleteLancamentoContabil(id);
-        if (!localRes.ok) throw new Error(localRes.erro || 'Erro ao eliminar lançamento.');
+      const isJson = (res.headers.get('content-type') || '').includes('application/json');
+      if (!isJson) {
+        throw new Error('Resposta inválida do servidor ao eliminar lançamento.');
       }
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.erro || data.error || 'Erro ao eliminar lançamento.');
       showInfo('Assento removido do Diário Geral.');
       await loadAllAccounting();
       onFinancialChange?.();
@@ -883,17 +874,18 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
     };
 
     try {
+      await syncActiveFirebaseToken(false);
       const res = await fetch('/api/contabilidade/ativos', {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(payload)
       });
-      if ((res.headers.get('content-type') || '').includes('application/json')) {
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Erro ao registar activo.');
-      } else {
-        addAtivoImobilizado(payload);
+      const isJson = (res.headers.get('content-type') || '').includes('application/json');
+      if (!isJson) {
+        throw new Error('Resposta inválida do servidor ao registar activo.');
       }
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.erro || data.error || 'Erro ao registar activo.');
       showSuccess('Bem registado na ficha do Activo Imobilizado!');
       setImobDesc('');
       setImobValorAq('');
@@ -907,19 +899,18 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
 
   const handleContabilizarAmortizacoes = async () => {
     try {
+      await syncActiveFirebaseToken(false);
       const res = await fetch('/api/contabilidade/ativos/amortizar', {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ periodo: effectivePeriod })
       });
-      let result: any;
-      if ((res.headers.get('content-type') || '').includes('application/json')) {
-        result = await res.json();
-        if (!res.ok) throw new Error(result.error || 'Não foi possível contabilizar amortizações.');
-      } else {
-        result = contabilizarAmortizacoesPeriodo(effectivePeriod);
-        if (!result.ok) throw new Error(result.erro || 'Não foi possível contabilizar amortizações.');
+      const isJson = (res.headers.get('content-type') || '').includes('application/json');
+      if (!isJson) {
+        throw new Error('Resposta inválida do servidor ao contabilizar amortizações.');
       }
+      const result = await res.json();
+      if (!res.ok) throw new Error(result.erro || result.error || 'Não foi possível contabilizar amortizações.');
       showSuccess(
         `Amortizações contabilizadas (${result.ativosProcessados} bens · ${fmtMzn(result.valorTotalAmortizado)} na conta 6.5 / 3.8).`
       );
@@ -939,16 +930,20 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
     });
     if (!ok) return;
     try {
+      await syncActiveFirebaseToken(false);
       const res = await fetch(`/api/contabilidade/ativos/${encodeURIComponent(id)}`, {
         method: 'DELETE',
         headers: getAuthHeaders()
       });
-      if (!(res.headers.get('content-type') || '').includes('application/json')) {
-        deleteAtivoImobilizado(id);
+      const isJson = (res.headers.get('content-type') || '').includes('application/json');
+      if (!isJson) {
+        throw new Error('Resposta inválida do servidor ao remover bem imobilizado.');
       }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.erro || data.error || 'Erro ao remover bem imobilizado.');
       await loadAllAccounting();
-    } catch {
-      showError('Erro ao remover bem imobilizado.');
+    } catch (err: any) {
+      showError(err?.message || 'Erro ao remover bem imobilizado.');
     }
   };
 
@@ -970,17 +965,18 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
       valor: val
     };
     try {
+      await syncActiveFirebaseToken(false);
       const res = await fetch('/api/contabilidade/reconciliacao', {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(payload)
       });
-      if ((res.headers.get('content-type') || '').includes('application/json')) {
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Erro ao adicionar movimento.');
-      } else {
-        addMovimentoExtratoBancario(payload);
+      const isJson = (res.headers.get('content-type') || '').includes('application/json');
+      if (!isJson) {
+        throw new Error('Resposta inválida do servidor ao adicionar movimento.');
       }
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.erro || data.error || 'Erro ao adicionar movimento.');
       showSuccess('Movimento do extrato bancário adicionado para conciliação.');
       setReconDesc('');
       setReconRef('');
@@ -996,16 +992,18 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
     opts: { caixaId?: string; gerarLancamentoCaixa?: boolean }
   ) => {
     try {
+      await syncActiveFirebaseToken(false);
       const res = await fetch(`/api/contabilidade/reconciliacao/${encodeURIComponent(id)}`, {
         method: 'PUT',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(opts)
       });
-      if ((res.headers.get('content-type') || '').includes('application/json')) {
-        if (!res.ok) throw new Error('Erro ao conciliar movimento.');
-      } else {
-        conciliarMovimentoBancario(id, opts);
+      const isJson = (res.headers.get('content-type') || '').includes('application/json');
+      if (!isJson) {
+        throw new Error('Resposta inválida do servidor ao conciliar movimento.');
       }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.erro || data.error || 'Erro ao conciliar movimento.');
       setMatchingExtratoId(null);
       showSuccess(
         opts.gerarLancamentoCaixa
@@ -1021,16 +1019,20 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
 
   const handleDeleteExtrato = async (id: string) => {
     try {
+      await syncActiveFirebaseToken(false);
       const res = await fetch(`/api/contabilidade/reconciliacao/${encodeURIComponent(id)}`, {
         method: 'DELETE',
         headers: getAuthHeaders()
       });
-      if (!(res.headers.get('content-type') || '').includes('application/json')) {
-        deleteMovimentoExtratoBancario(id);
+      const isJson = (res.headers.get('content-type') || '').includes('application/json');
+      if (!isJson) {
+        throw new Error('Resposta inválida do servidor ao eliminar movimento.');
       }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.erro || data.error || 'Erro ao eliminar movimento.');
       await loadAllAccounting();
-    } catch {
-      showError('Erro ao eliminar movimento do extrato.');
+    } catch (err: any) {
+      showError(err?.message || 'Erro ao eliminar movimento do extrato.');
     }
   };
 
@@ -1048,22 +1050,26 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
     if (!ok) return;
 
     try {
+      await syncActiveFirebaseToken(false);
       const res = await fetch('/api/contabilidade/fecho-periodo', {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ periodo: effectivePeriod, fechado: nextLocked })
       });
-      if (!(res.headers.get('content-type') || '').includes('application/json')) {
-        alternarFechoPeriodo(effectivePeriod, nextLocked, company?.email || 'Contabilista');
+      const isJson = (res.headers.get('content-type') || '').includes('application/json');
+      if (!isJson) {
+        throw new Error('Resposta inválida do servidor ao alterar estado do período.');
       }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.erro || data.error || 'Erro ao alterar estado do período.');
       showSuccess(
         nextLocked
           ? `Período ${effectivePeriod} fechado e selado para auditoria.`
           : `Período ${effectivePeriod} reaberto com sucesso.`
       );
       await loadAllAccounting();
-    } catch {
-      showError('Erro ao alterar estado do período contabilístico.');
+    } catch (err: any) {
+      showError(err?.message || 'Erro ao alterar estado do período contabilístico.');
     }
   };
 
@@ -1075,18 +1081,22 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
       data_entrega: novoEstado === 'Pendente' ? undefined : getCurrentDateFormatted()
     };
     try {
+      await syncActiveFirebaseToken(false);
       const res = await fetch(`/api/contabilidade/obrigacoes/${encodeURIComponent(obg.id)}`, {
         method: 'PUT',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(patch)
       });
-      if (!(res.headers.get('content-type') || '').includes('application/json')) {
-        atualizarObrigacaoFiscal(obg.id, patch);
+      const isJson = (res.headers.get('content-type') || '').includes('application/json');
+      if (!isJson) {
+        throw new Error('Resposta inválida do servidor ao atualizar obrigação.');
       }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.erro || data.error || 'Erro ao atualizar obrigação fiscal.');
       showSuccess(`Obrigação "${obg.codigo_obrigacao}" atualizada para ${novoEstado}.`);
       await loadAllAccounting();
-    } catch {
-      showError('Erro ao atualizar obrigação fiscal.');
+    } catch (err: any) {
+      showError(err?.message || 'Erro ao atualizar obrigação fiscal.');
     }
   };
 
@@ -1104,37 +1114,45 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
       ativo: true
     };
     try {
+      await syncActiveFirebaseToken(false);
       const res = await fetch('/api/contabilidade/centros-custo', {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(payload)
       });
-      if (!(res.headers.get('content-type') || '').includes('application/json')) {
-        addCentroCusto(payload);
+      const isJson = (res.headers.get('content-type') || '').includes('application/json');
+      if (!isJson) {
+        throw new Error('Resposta inválida do servidor ao criar centro de custo.');
       }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.erro || data.error || 'Erro ao criar centro de custo.');
       showSuccess('Centro de custo criado!');
       setCcCodigo('');
       setCcNome('');
       setCcResp('');
       setCcOrc('0');
       await loadAllAccounting();
-    } catch {
-      showError('Erro ao criar centro de custo.');
+    } catch (err: any) {
+      showError(err?.message || 'Erro ao criar centro de custo.');
     }
   };
 
   const handleDeleteCentroCusto = async (id: string) => {
     try {
+      await syncActiveFirebaseToken(false);
       const res = await fetch(`/api/contabilidade/centros-custo/${encodeURIComponent(id)}`, {
         method: 'DELETE',
         headers: getAuthHeaders()
       });
-      if (!(res.headers.get('content-type') || '').includes('application/json')) {
-        deleteCentroCusto(id);
+      const isJson = (res.headers.get('content-type') || '').includes('application/json');
+      if (!isJson) {
+        throw new Error('Resposta inválida do servidor ao eliminar centro de custo.');
       }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.erro || data.error || 'Erro ao eliminar centro de custo.');
       await loadAllAccounting();
-    } catch {
-      showError('Erro ao eliminar centro de custo.');
+    } catch (err: any) {
+      showError(err?.message || 'Erro ao eliminar centro de custo.');
     }
   };
 
@@ -1149,18 +1167,22 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
       valor_orcado: val
     };
     try {
+      await syncActiveFirebaseToken(false);
       const res = await fetch('/api/contabilidade/orcamento', {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(payload)
       });
-      if (!(res.headers.get('content-type') || '').includes('application/json')) {
-        salvarOrcamentoLinha(payload);
+      const isJson = (res.headers.get('content-type') || '').includes('application/json');
+      if (!isJson) {
+        throw new Error('Resposta inválida do servidor ao guardar meta orçamental.');
       }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.erro || data.error || 'Erro ao guardar meta orçamental.');
       showSuccess(`Meta orçamental de "${linha.rotulo}" guardada.`);
       await loadAllAccounting();
-    } catch {
-      showError('Erro ao guardar meta orçamental.');
+    } catch (err: any) {
+      showError(err?.message || 'Erro ao guardar meta orçamental.');
     }
   };
 
@@ -1225,6 +1247,7 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
     }
     setUploadingDoc(true);
     try {
+      await syncActiveFirebaseToken(false);
       const res = await fetch('/api/consultoria/documentos', {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
@@ -1241,8 +1264,10 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
           notasContabilista: docNota.trim()
         })
       });
+      const isJson = (res.headers.get('content-type') || '').includes('application/json');
+      if (!isJson) throw new Error('Resposta inválida do servidor ao enviar documento.');
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Erro ao enviar documento.');
+      if (!res.ok) throw new Error(data.erro || data.error || 'Erro ao enviar documento.');
       showSuccess('Documento enviado para a fila do contabilista.');
       setDocTitulo('');
       setDocFornecedor('');
@@ -1312,13 +1337,16 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
     notas?: string
   ) => {
     try {
+      await syncActiveFirebaseToken(false);
       const res = await fetch(`/api/consultoria/documentos/${encodeURIComponent(docId)}`, {
         method: 'PATCH',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ status, ...(notas !== undefined ? { notasContabilista: notas } : {}) })
       });
+      const isJson = (res.headers.get('content-type') || '').includes('application/json');
+      if (!isJson) throw new Error('Resposta inválida do servidor ao atualizar documento.');
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Erro ao atualizar documento.');
+      if (!res.ok) throw new Error(data.erro || data.error || 'Erro ao atualizar documento.');
       showSuccess(`Estado do documento atualizado para ${status.replace('_', ' ')}.`);
       await loadAllAccounting();
     } catch (err: any) {
@@ -1328,11 +1356,15 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
 
   const handleDeleteDocumento = async (docId: string) => {
     try {
+      await syncActiveFirebaseToken(false);
       const res = await fetch(`/api/consultoria/documentos/${encodeURIComponent(docId)}`, {
         method: 'DELETE',
         headers: getAuthHeaders()
       });
-      if (!res.ok) throw new Error('Erro ao eliminar documento.');
+      const isJson = (res.headers.get('content-type') || '').includes('application/json');
+      if (!isJson) throw new Error('Resposta inválida do servidor ao remover documento.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.erro || data.error || 'Erro ao eliminar documento.');
       showSuccess('Documento removido.');
       await loadAllAccounting();
     } catch (err: any) {
@@ -1357,13 +1389,16 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
     e.preventDefault();
     setSavingAvenca(true);
     try {
+      await syncActiveFirebaseToken(false);
       const res = await fetch('/api/consultoria/avenca', {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(avencaConfig)
       });
+      const isJson = (res.headers.get('content-type') || '').includes('application/json');
+      if (!isJson) throw new Error('Resposta inválida do servidor ao guardar avença.');
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Erro ao guardar configuração de avença.');
+      if (!res.ok) throw new Error(data.erro || data.error || 'Erro ao guardar configuração de avença.');
       setAvencaConfig(data);
       showSuccess('Configuração da avença mensal guardada com sucesso.');
       await loadAllAccounting();
@@ -1419,6 +1454,7 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
     }
     setImportingCsv(true);
     try {
+      await syncActiveFirebaseToken(false);
       const res = await fetch('/api/contabilidade/reconciliacao/import-csv', {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
@@ -1428,8 +1464,10 @@ export const AccountingOfficeHub: React.FC<AccountingOfficeHubProps> = ({
           movimentos: parsedCsvPreview
         })
       });
+      const isJson = (res.headers.get('content-type') || '').includes('application/json');
+      if (!isJson) throw new Error('Resposta inválida do servidor ao importar CSV.');
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Erro ao importar movimentos CSV.');
+      if (!res.ok) throw new Error(data.erro || data.error || 'Erro ao importar movimentos CSV.');
       showSuccess(`${data.totalImportados} movimentos importados para ${reconContaBanco}.`);
       setCsvRawText('');
       setShowCsvImport(false);

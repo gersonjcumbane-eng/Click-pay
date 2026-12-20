@@ -154,6 +154,21 @@ import {
   inspectPayloadForThreats,
   sanitizeObjectDeep
 } from './src/lib/security';
+import {
+  runWithGlobalStoreLock,
+  sanitizeFirestoreDocId,
+  extractFirebaseIdTokenFromRequest,
+  fetchCompanyDataFromFirestore,
+  commitTenantFirestoreChanges,
+  shouldHydrateCompanyNow,
+  invalidateCompanyHydrationCache,
+  type TenantSubcollection,
+  type TenantRecordType,
+  type TenantWriteOp,
+  type TenantDeleteOp,
+  type HydratedTenantPayload,
+  type PersistResult
+} from './src/services/firestoreTenantPersistence';
 
 const DEFAULT_PUBLIC_FIREBASE_CONFIG = {
   projectId: 'future-charter-96ppv',
@@ -647,7 +662,13 @@ export async function createApp(options?: { skipStatic?: boolean }) {
   function loadOrCreateSessionSecret(): string {
     const fromEnv = (process.env.SESSION_SECRET || '').trim();
     if (fromEnv.length >= 16) return fromEnv;
-    return crypto.randomBytes(32).toString('hex');
+    const stableSeed = [
+      process.env.FIREBASE_PROJECT_ID || firebaseConfig?.projectId || 'future-charter-96ppv',
+      firebaseConfig?.firestoreDatabaseId || 'ai-studio-payrolltechmz-673532dd-d855-41df-b5e3-8559e94940a5',
+      firebaseConfig?.apiKey || '',
+      'clickpay-session-signing-v1'
+    ].join(':');
+    return crypto.createHash('sha256').update(stableSeed).digest('hex');
   }
 
   const SESSION_SIGNING_SECRET = loadOrCreateSessionSecret();
@@ -2911,6 +2932,275 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     };
   }
 
+  class FirestorePersistenceHttpError extends Error {
+    statusCode: number;
+    code?: string;
+    constructor(statusCode: number, message: string, code?: string) {
+      super(message);
+      this.name = 'FirestorePersistenceHttpError';
+      this.statusCode = statusCode;
+      this.code = code;
+    }
+  }
+
+  function sendTenantError(res: Response, err: any, fallbackMessage: string, defaultStatus = 400) {
+    if (err instanceof FirestorePersistenceHttpError) {
+      return res.status(err.statusCode).json({
+        error: err.message,
+        erro: err.message,
+        ...(err.code ? { code: err.code } : {})
+      });
+    }
+    const status = typeof err?.statusCode === 'number' && err.statusCode >= 400 && err.statusCode < 600
+      ? err.statusCode
+      : defaultStatus;
+    const msg = err?.message || fallbackMessage;
+    return res.status(status).json({ error: msg, erro: msg });
+  }
+
+  function cloneJson<T>(value: T): T {
+    if (value === undefined || value === null) return value;
+    try {
+      return JSON.parse(JSON.stringify(value));
+    } catch {
+      return value;
+    }
+  }
+
+  function getRecordStableId(item: any, fallbackPrefix: string, idField?: string): string {
+    if (idField && item && item[idField] !== undefined && item[idField] !== null && String(item[idField]).trim()) {
+      return sanitizeFirestoreDocId(item[idField], fallbackPrefix);
+    }
+    const raw = item?.id ?? item?.vale_id ?? item?.txId ?? item?.numero_conta ?? item?.periodo ?? item?.codigo;
+    if (raw !== undefined && raw !== null && String(raw).trim()) {
+      return sanitizeFirestoreDocId(raw, fallbackPrefix);
+    }
+    return sanitizeFirestoreDocId(`${fallbackPrefix}_${Date.now()}_${Math.floor(Math.random() * 10000)}`, fallbackPrefix);
+  }
+
+  function diffRecordsForFirestore(
+    subcollection: TenantSubcollection,
+    recordType: TenantRecordType,
+    prevArr: any[],
+    nextArr: any[],
+    idField?: string
+  ): { upserts: TenantWriteOp[]; deletes: TenantDeleteOp[] } {
+    const prevMap = new Map<string, string>();
+    const nextMap = new Map<string, { json: string; item: any }>();
+
+    for (const item of Array.isArray(prevArr) ? prevArr : []) {
+      const id = getRecordStableId(item, recordType, idField);
+      prevMap.set(id, JSON.stringify(item));
+    }
+    for (const item of Array.isArray(nextArr) ? nextArr : []) {
+      const id = getRecordStableId(item, recordType, idField);
+      nextMap.set(id, { json: JSON.stringify(item), item });
+    }
+
+    const upserts: TenantWriteOp[] = [];
+    const deletes: TenantDeleteOp[] = [];
+
+    for (const [id, entry] of nextMap.entries()) {
+      if (prevMap.get(id) !== entry.json) {
+        upserts.push({ subcollection, id, recordType, data: entry.item });
+      }
+    }
+    for (const id of prevMap.keys()) {
+      if (!nextMap.has(id)) {
+        deletes.push({ subcollection, id });
+      }
+    }
+
+    return { upserts, deletes };
+  }
+
+  function buildCompanyProfilePatchForFirestore(company: any) {
+    return {
+      nome: String(company?.nome || 'Empresa ClickPay').slice(0, 256),
+      nuit: String(company?.nuit || '400000000').slice(0, 32),
+      email: company?.email ? String(company.email).slice(0, 256) : undefined,
+      plano: company?.subscription_plan ? String(company.subscription_plan).slice(0, 64) : undefined,
+      status: company?.subscription_status ? String(company.subscription_status).slice(0, 32) : undefined,
+      endereco: company?.endereco ? String(company.endereco).slice(0, 512) : undefined,
+      pais: (company as any)?.pais ? String((company as any).pais).slice(0, 128) : undefined,
+      provincia: company?.provincia ? String(company.provincia).slice(0, 128) : undefined,
+      distrito: company?.distrito ? String(company.distrito).slice(0, 128) : undefined,
+      regime_iva: company?.regime_iva ? String(company.regime_iva).slice(0, 128) : undefined,
+      sector_negocio: company?.sector_negocio ? String(company.sector_negocio).slice(0, 256) : undefined,
+      tamanho_empresa: company?.tamanho_empresa ? String(company.tamanho_empresa).slice(0, 128) : undefined,
+      regime_fiscal_pme: company?.regime_fiscal_pme ? String(company.regime_fiscal_pme).slice(0, 128) : undefined,
+      nuel: company?.nuel ? String(company.nuel).slice(0, 64) : undefined,
+      telefone: company?.telefone ? String(company.telefone).slice(0, 64) : undefined,
+      logo: company?.logo ? String(company.logo).slice(0, 149000) : undefined
+    };
+  }
+
+  function applyHydratedFirestoreData(companyId: string, data: HydratedTenantPayload) {
+    if (!data?.fromFirestore) return;
+    const comp = baseDadosClientes.find(c => c.id === companyId);
+    if (!comp) return;
+    ensureTenantContainers(companyId);
+
+    if (data.companyProfile) {
+      const p = data.companyProfile;
+      if (p.nome) comp.nome = p.nome;
+      if (p.nuit !== undefined) comp.nuit = p.nuit;
+      if (p.endereco !== undefined) comp.endereco = p.endereco;
+      if (p.pais !== undefined) (comp as any).pais = p.pais;
+      if (p.provincia !== undefined) comp.provincia = p.provincia;
+      if (p.distrito !== undefined) comp.distrito = p.distrito;
+      if (p.regime_iva !== undefined) comp.regime_iva = p.regime_iva;
+      if (p.sector_negocio !== undefined) comp.sector_negocio = p.sector_negocio;
+      if (p.tamanho_empresa !== undefined) comp.tamanho_empresa = p.tamanho_empresa;
+      if (p.regime_fiscal_pme !== undefined) comp.regime_fiscal_pme = p.regime_fiscal_pme;
+      if (p.nuel !== undefined) comp.nuel = p.nuel;
+      if (p.telefone !== undefined) comp.telefone = p.telefone;
+      if (p.logo !== undefined) comp.logo = p.logo;
+    }
+
+    if (data.companyExt && typeof data.companyExt === 'object') {
+      const ext = data.companyExt;
+      if (ext.pais !== undefined) (comp as any).pais = ext.pais;
+      if (ext.sector_negocio !== undefined) comp.sector_negocio = ext.sector_negocio;
+      if (ext.tamanho_empresa !== undefined) comp.tamanho_empresa = ext.tamanho_empresa;
+      if (ext.regime_fiscal_pme !== undefined) comp.regime_fiscal_pme = ext.regime_fiscal_pme;
+    }
+
+    if (data.configFiscal && typeof data.configFiscal === 'object' && companyId === founderActiveCompanyId) {
+      updateConfiguracaoFiscal({
+        ...configuracaoFiscal,
+        ...data.configFiscal,
+        taxa_inss_trabalhador: Number(data.configFiscal.taxa_inss_trabalhador ?? configuracaoFiscal.taxa_inss_trabalhador),
+        taxa_inss_entidade: Number(data.configFiscal.taxa_inss_entidade ?? configuracaoFiscal.taxa_inss_entidade),
+        valor_ipa_mensal: Number(data.configFiscal.valor_ipa_mensal ?? configuracaoFiscal.valor_ipa_mensal)
+      });
+    }
+
+    if (Array.isArray(data.employees)) comp.employees = data.employees;
+    if (Array.isArray(data.contratos)) comp.contratos = data.contratos;
+    if (Array.isArray(data.paymentLogs)) comp.paymentLogs = data.paymentLogs;
+    if (Array.isArray(data.vales)) comp.vales = data.vales;
+    if (Array.isArray(data.terceiros)) terceirosByCompany[companyId] = data.terceiros;
+    if (Array.isArray(data.artigos)) artigosByCompany[companyId] = data.artigos;
+    if (Array.isArray(data.vendas)) vendasByCompany[companyId] = data.vendas;
+    if (Array.isArray(data.compras)) comprasByCompany[companyId] = data.compras;
+    if (Array.isArray(data.caixa)) caixaByCompany[companyId] = data.caixa;
+    if (Array.isArray(data.leads)) leadsByCompany[companyId] = data.leads;
+    if (Array.isArray(data.propostas)) propostasByCompany[companyId] = data.propostas;
+    if (Array.isArray(data.contratosComerciais)) contratosComerciaisByCompany[companyId] = data.contratosComerciais;
+    if (Array.isArray(data.centrosCusto)) centrosCustoByCompany[companyId] = data.centrosCusto;
+    if (Array.isArray(data.lancamentos)) lancamentosByCompany[companyId] = data.lancamentos;
+    if (Array.isArray(data.ativos)) ativosByCompany[companyId] = data.ativos;
+    if (Array.isArray(data.extratosBancarios)) extratosBancariosByCompany[companyId] = data.extratosBancarios;
+    if (Array.isArray(data.obrigacoesFiscais)) obrigacoesFiscaisByCompany[companyId] = data.obrigacoesFiscais;
+    if (Array.isArray(data.periodosFechados)) periodosFechadosByCompany[companyId] = data.periodosFechados;
+    if (Array.isArray(data.orcamentos)) orcamentosByCompany[companyId] = data.orcamentos;
+
+    if (typeof data.walletSaldo === 'number') walletsByCompany[companyId] = data.walletSaldo;
+    if (Array.isArray(data.bankAccounts)) bankAccountsByCompany[companyId] = data.bankAccounts;
+    if (Array.isArray(data.historico)) historicoByCompany[companyId] = data.historico;
+    if (data.retainerBilling && typeof data.retainerBilling === 'object') {
+      retainerBillingByCompany[companyId] = data.retainerBilling;
+    }
+    if (Array.isArray(data.auditLogs)) auditLogsByCompany[companyId] = data.auditLogs;
+    if (Array.isArray(data.clientDocuments)) clientDocumentsByCompany[companyId] = data.clientDocuments;
+
+    if (Array.isArray(data.alerts) && data.alerts.length > 0) {
+      const cfgDoc = data.alerts.find((a: any) => a && a.__kind === 'config');
+      const histDocs = data.alerts.filter((a: any) => a && a.__kind !== 'config');
+      if (cfgDoc && cfgDoc.config) {
+        if (companyId === 'cli_founders') {
+          alertConfig = { ...alertConfig, ...cfgDoc.config };
+        } else {
+          alertConfigByCompany[companyId] = { ...cfgDoc.config };
+        }
+      }
+      if (histDocs.length > 0) {
+        alertHistoryByCompany[companyId] = histDocs;
+      } else if (data.alerts.some((a: any) => a && a.__kind === 'history_cleared')) {
+        alertHistoryByCompany[companyId] = [];
+      }
+    }
+
+    syncCompanyGlobalsIfActive(companyId);
+  }
+
+  async function ensureCompanyHydrated(
+    req: Request,
+    companyId: string,
+    subcollections?: TenantSubcollection[],
+    force = false
+  ): Promise<void> {
+    if (!companyId || companyId === 'cli_unauthenticated_isolated') return;
+    if (!force && !shouldHydrateCompanyNow(companyId, 800)) return;
+    const explicitToken = extractFirebaseIdTokenFromRequest(req);
+    const hydrated = await fetchCompanyDataFromFirestore(
+      firebaseConfig,
+      companyId,
+      explicitToken,
+      subcollections,
+      force
+    );
+    if (hydrated.ok && hydrated.fromFirestore) {
+      applyHydratedFirestoreData(companyId, hydrated);
+    } else if (!hydrated.ok) {
+      console.warn(`[Firestore Hydrate Warning] company=${companyId}: ${hydrated.error}`);
+    }
+  }
+
+  async function persistCompanyDelta(
+    req: Request,
+    ctx: ReturnType<typeof resolveTenantContext>,
+    params: {
+      upserts?: TenantWriteOp[];
+      deletes?: TenantDeleteOp[];
+      companyProfilePatch?: ReturnType<typeof buildCompanyProfilePatchForFirestore> | null;
+    }
+  ): Promise<PersistResult> {
+    const explicitToken = extractFirebaseIdTokenFromRequest(req);
+    const result = await commitTenantFirestoreChanges({
+      cfg: firebaseConfig,
+      companyId: ctx.companyId,
+      actorEmail: ctx.session?.email || ctx.company?.email || 'system@clickpay.co.mz',
+      explicitToken,
+      upserts: params.upserts,
+      deletes: params.deletes,
+      companyProfilePatch: params.companyProfilePatch
+    });
+    if (result.ok) {
+      saveRuntimeState();
+    }
+    return result;
+  }
+
+  async function ensureFirebaseIdTokenForPasswordLogin(emailNorm: string, passwordClean: string): Promise<string> {
+    if (isEmailPasswordProviderDisabled || !firebaseConfig?.apiKey || !emailNorm || !passwordClean) return '';
+    try {
+      await syncUserToFirebase(emailNorm, passwordClean);
+      const fbRes = await fetchWithTimeout(
+        `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${firebaseConfig.apiKey}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: emailNorm,
+            password: passwordClean,
+            returnSecureToken: true
+          })
+        }
+      );
+      if (fbRes && fbRes.ok) {
+        const fbData: any = await fbRes.json().catch(() => ({}));
+        if (typeof fbData?.idToken === 'string' && fbData.idToken.length >= 20) {
+          return fbData.idToken;
+        }
+      }
+    } catch {
+      // ignore error and return empty token
+    }
+    return '';
+  }
+
   function withTenantFinancialContext<T>(
     req: Request,
     persistAfterMutation: boolean,
@@ -2930,6 +3220,107 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         loadFinancialAndCrmForCompany(founderActiveCompanyId);
       }
     }
+  }
+
+  async function withTenantFinancialContextAsync<T>(
+    req: Request,
+    persistAfterMutation: boolean,
+    fn: (ctx: ReturnType<typeof resolveTenantContext>) => Promise<T> | T
+  ): Promise<T> {
+    return runWithGlobalStoreLock(async () => {
+      const ctx = resolveTenantContext(req);
+      await ensureCompanyHydrated(req, ctx.companyId);
+      loadFinancialAndCrmForCompany(ctx.companyId);
+
+      const snap = persistAfterMutation
+        ? {
+            compras: cloneJson(comprasStore),
+            vendas: cloneJson(vendasStore),
+            caixa: cloneJson(caixaStore),
+            terceiros: cloneJson(terceirosStore),
+            artigos: cloneJson(artigosStore),
+            leads: cloneJson(leadsStore),
+            propostas: cloneJson(propostasStore),
+            contratosComerciais: cloneJson(contratosComerciaisStore),
+            centrosCusto: cloneJson(centrosCustoStore),
+            lancamentos: cloneJson(lancamentosStore),
+            ativos: cloneJson(ativosStore),
+            extratosBancarios: cloneJson(extratosBancariosStore),
+            obrigacoesFiscais: cloneJson(obrigacoesFiscaisStore),
+            periodosFechados: cloneJson(periodosFechadosStore),
+            orcamentos: cloneJson(orcamentosStore)
+          }
+        : null;
+
+      try {
+        const result = await fn(ctx);
+        if (persistAfterMutation && snap) {
+          const upserts: TenantWriteOp[] = [];
+          const deletes: TenantDeleteOp[] = [];
+          const specs: Array<{
+            sub: TenantSubcollection;
+            type: TenantRecordType;
+            prev: any[];
+            next: any[];
+            idField?: string;
+          }> = [
+            { sub: 'compras', type: 'compra', prev: snap.compras, next: comprasStore },
+            { sub: 'vendas', type: 'venda', prev: snap.vendas, next: vendasStore },
+            { sub: 'caixa', type: 'caixa', prev: snap.caixa, next: caixaStore },
+            { sub: 'terceiros', type: 'terceiro', prev: snap.terceiros, next: terceirosStore },
+            { sub: 'artigos', type: 'artigo', prev: snap.artigos, next: artigosStore },
+            { sub: 'crm_records', type: 'lead', prev: snap.leads, next: leadsStore },
+            { sub: 'crm_records', type: 'proposta', prev: snap.propostas, next: propostasStore },
+            { sub: 'crm_records', type: 'contrato_comercial', prev: snap.contratosComerciais, next: contratosComerciaisStore },
+            { sub: 'accounting_records', type: 'centro_custo', prev: snap.centrosCusto, next: centrosCustoStore },
+            { sub: 'accounting_records', type: 'lancamento', prev: snap.lancamentos, next: lancamentosStore },
+            { sub: 'accounting_records', type: 'ativo', prev: snap.ativos, next: ativosStore },
+            { sub: 'accounting_records', type: 'extrato', prev: snap.extratosBancarios, next: extratosBancariosStore },
+            { sub: 'accounting_records', type: 'obrigacao', prev: snap.obrigacoesFiscais, next: obrigacoesFiscaisStore },
+            { sub: 'accounting_records', type: 'fecho', prev: snap.periodosFechados, next: periodosFechadosStore, idField: 'periodo' },
+            { sub: 'accounting_records', type: 'orcamento', prev: snap.orcamentos, next: orcamentosStore }
+          ];
+          for (const s of specs) {
+            const d = diffRecordsForFirestore(s.sub, s.type, s.prev, s.next, s.idField);
+            upserts.push(...d.upserts);
+            deletes.push(...d.deletes);
+          }
+
+          if (upserts.length > 0 || deletes.length > 0) {
+            const persistRes = await persistCompanyDelta(req, ctx, { upserts, deletes });
+            if (!persistRes.ok) {
+              comprasByCompany[ctx.companyId] = snap.compras;
+              vendasByCompany[ctx.companyId] = snap.vendas;
+              caixaByCompany[ctx.companyId] = snap.caixa;
+              terceirosByCompany[ctx.companyId] = snap.terceiros;
+              artigosByCompany[ctx.companyId] = snap.artigos;
+              leadsByCompany[ctx.companyId] = snap.leads;
+              propostasByCompany[ctx.companyId] = snap.propostas;
+              contratosComerciaisByCompany[ctx.companyId] = snap.contratosComerciais;
+              centrosCustoByCompany[ctx.companyId] = snap.centrosCusto;
+              lancamentosByCompany[ctx.companyId] = snap.lancamentos;
+              ativosByCompany[ctx.companyId] = snap.ativos;
+              extratosBancariosByCompany[ctx.companyId] = snap.extratosBancarios;
+              obrigacoesFiscaisByCompany[ctx.companyId] = snap.obrigacoesFiscais;
+              periodosFechadosByCompany[ctx.companyId] = snap.periodosFechados;
+              orcamentosByCompany[ctx.companyId] = snap.orcamentos;
+              loadFinancialAndCrmForCompany(ctx.companyId);
+              throw new FirestorePersistenceHttpError(
+                persistRes.statusCode,
+                persistRes.error || 'Falha ao confirmar gravação na base de dados Firestore.',
+                persistRes.code
+              );
+            }
+          }
+          snapshotFinancialAndCrmForCompany(ctx.companyId);
+        }
+        return result;
+      } finally {
+        if (ctx.companyId !== founderActiveCompanyId) {
+          loadFinancialAndCrmForCompany(founderActiveCompanyId);
+        }
+      }
+    });
   }
 
   // Middleware de autorização estrito (fail-closed: exige sessão HMAC ou Firebase ID Token verificada)
@@ -3052,8 +3443,8 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         const isCorrectPassword = matchesRotatedHash || matchesEnvFounder || isFirebaseAuthed;
 
         if (isCorrectPassword) {
-          if (!isFirebaseAuthed && !isEmailPasswordProviderDisabled && firebaseConfig && firebaseConfig.apiKey) {
-            syncUserToFirebase(emailNorm, passwordClean).catch(() => {});
+          if (!capturedFirebaseIdToken && !isEmailPasswordProviderDisabled && firebaseConfig && firebaseConfig.apiKey) {
+            capturedFirebaseIdToken = await ensureFirebaseIdTokenForPasswordLogin(emailNorm, passwordClean);
           }
 
           founderActiveCompanyId = 'cli_founders';
@@ -3110,8 +3501,8 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         const isCorrectSystemPassword = matchesRotatedHash || matchesSysHash || matchesEnvPkg || isFirebaseAuthed;
 
         if (isCorrectSystemPassword) {
-          if (!isFirebaseAuthed && !isEmailPasswordProviderDisabled && firebaseConfig && firebaseConfig.apiKey) {
-            syncUserToFirebase(emailNorm, passwordClean).catch(() => {});
+          if (!capturedFirebaseIdToken && !isEmailPasswordProviderDisabled && firebaseConfig && firebaseConfig.apiKey) {
+            capturedFirebaseIdToken = await ensureFirebaseIdTokenForPasswordLogin(emailNorm, passwordClean);
           } else if (isFirebaseAuthed && passwordClean && !matchesRotatedHash && !matchesSysHash) {
             const capturedHash = await persistRotatedCredential(emailNorm, passwordClean);
             systemUser.passwordHash = capturedHash;
@@ -3193,6 +3584,9 @@ export async function createApp(options?: { skipStatic?: boolean }) {
           isFirebaseAuthed ||
           (await safeVerifyPassword(passwordRaw, storedRegPass));
         if (isCorrectPassword) {
+          if (!capturedFirebaseIdToken && !isEmailPasswordProviderDisabled && firebaseConfig && firebaseConfig.apiKey) {
+            capturedFirebaseIdToken = await ensureFirebaseIdTokenForPasswordLogin(emailNorm, passwordClean);
+          }
           const matchedCompany = baseDadosClientes.find(c => c.id === clienteEncontrado.empresa_id);
           const sessionPayload = {
             sucesso: true,
@@ -3253,8 +3647,8 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         }
 
         if (clienteErpAuthorized) {
-          if (!isFirebaseAuthed && !isEmailPasswordProviderDisabled && firebaseConfig && firebaseConfig.apiKey) {
-            syncUserToFirebase(emailNorm, passwordClean).catch(() => {});
+          if (!capturedFirebaseIdToken && !isEmailPasswordProviderDisabled && firebaseConfig && firebaseConfig.apiKey) {
+            capturedFirebaseIdToken = await ensureFirebaseIdTokenForPasswordLogin(emailNorm, passwordClean);
           } else if (isFirebaseAuthed && passwordClean && !matchesRotatedHash) {
             const capturedHash = await persistRotatedCredential(emailNorm, passwordClean);
             clienteErp.password = capturedHash;
@@ -7570,66 +7964,97 @@ export async function createApp(options?: { skipStatic?: boolean }) {
 
   // --- API ENDPOINTS ---
 
-  // 1. Employee Management (CRUD) — Strictly tenant-isolated
-  app.get('/api/employees', (req: Request, res: Response) => {
-    const ctx = resolveTenantContext(req);
-    res.json(ctx.company.employees);
-  });
-
-  app.post('/api/employees', (req: Request, res: Response) => {
+  // 1. Employee Management (CRUD) — Strictly tenant-isolated & persisted in Firestore
+  app.get('/api/employees', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      const ctx = resolveTenantContext(req);
-      const { nome, nuit, inss_numero, cargo, salario_base, numero_dependentes, carteira_movel } = req.body;
-      const nomeLimpo = String(nome || '').trim();
-      const salarioNum = Number(salario_base);
-      const dependentesNum = Number(numero_dependentes ?? 0);
-      if (!nomeLimpo || !Number.isFinite(salarioNum) || salarioNum <= 0) {
-        return res.status(400).json({ error: 'Nome válido e Salário Base positivo em MZN são obrigatórios.' });
-      }
-      if (!Number.isFinite(dependentesNum) || dependentesNum < 0 || !Number.isInteger(dependentesNum)) {
-        return res.status(400).json({ error: 'O número de dependentes deve ser um inteiro igual ou superior a 0.' });
-      }
-      const novo: Employee = {
-        id: `emp-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-        nome: nomeLimpo,
-        nuit: String(nuit || '').trim(),
-        inss_numero: String(inss_numero || '').trim(),
-        cargo: String(cargo || 'Trabalhador').trim() || 'Trabalhador',
-        salario_base: salarioNum,
-        numero_dependentes: dependentesNum,
-        carteira_movel: String(carteira_movel || '').trim()
-      };
-      ctx.company.employees.push(novo);
-
-      // Interconnection: Automatically provision a default indefinite contract for this tenant
-      ctx.company.contratos.push({
-        id: `ct_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
-        empresa_id: ctx.companyId,
-        nome_funcionario: nomeLimpo,
-        cargo: novo.cargo,
-        tipo_contrato: 'Indeterminado',
-        data_inicio: new Date().toISOString().split('T')[0],
-        salario_base: salarioNum,
-        cargo_complexo: false
+      const data = await runWithGlobalStoreLock(async () => {
+        const ctx = resolveTenantContext(req);
+        await ensureCompanyHydrated(req, ctx.companyId, ['employees', 'contratos']);
+        return cloneJson(ctx.company.employees);
       });
-
-      syncCompanyGlobalsIfActive(ctx.companyId);
-      saveRuntimeState();
-      triggerAutomaticBackup();
-
-      enviarEmailAlertaColaborador(novo).catch(err => {
-        console.error('Erro ao enviar e-mail de cadastro de colaborador:', err);
-      });
-
-      res.status(201).json(novo);
+      res.json(data);
     } catch (e: any) {
-      res.status(500).json({ error: e.message || 'Erro ao adicionar trabalhador.' });
+      return sendTenantError(res, e, 'Erro ao listar colaboradores.', 500);
     }
   });
 
-  app.post('/api/employees/upload-parse', async (req: Request, res: Response) => {
+  app.post('/api/employees', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      const ctx = resolveTenantContext(req);
+      const novo = await runWithGlobalStoreLock(async () => {
+        const ctx = resolveTenantContext(req);
+        await ensureCompanyHydrated(req, ctx.companyId, ['employees', 'contratos']);
+        const { nome, nuit, inss_numero, cargo, salario_base, numero_dependentes, carteira_movel } = req.body;
+        const nomeLimpo = String(nome || '').trim();
+        const salarioNum = Number(salario_base);
+        const dependentesNum = Number(numero_dependentes ?? 0);
+        if (!nomeLimpo || !Number.isFinite(salarioNum) || salarioNum <= 0) {
+          throw Object.assign(new Error('Nome válido e Salário Base positivo em MZN são obrigatórios.'), { statusCode: 400 });
+        }
+        if (!Number.isFinite(dependentesNum) || dependentesNum < 0 || !Number.isInteger(dependentesNum)) {
+          throw Object.assign(new Error('O número de dependentes deve ser um inteiro igual ou superior a 0.'), { statusCode: 400 });
+        }
+        const created: Employee = {
+          id: `emp-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          nome: nomeLimpo,
+          nuit: String(nuit || '').trim(),
+          inss_numero: String(inss_numero || '').trim(),
+          cargo: String(cargo || 'Trabalhador').trim() || 'Trabalhador',
+          salario_base: salarioNum,
+          numero_dependentes: dependentesNum,
+          carteira_movel: String(carteira_movel || '').trim()
+        };
+        const novoContrato = {
+          id: `ct_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+          empresa_id: ctx.companyId,
+          nome_funcionario: nomeLimpo,
+          cargo: created.cargo,
+          tipo_contrato: 'Indeterminado' as const,
+          data_inicio: new Date().toISOString().split('T')[0],
+          salario_base: salarioNum,
+          cargo_complexo: false
+        };
+
+        const prevEmployees = cloneJson(ctx.company.employees);
+        const prevContratos = cloneJson(ctx.company.contratos);
+
+        ctx.company.employees.push(created);
+        ctx.company.contratos.push(novoContrato);
+
+        const persistRes = await persistCompanyDelta(req, ctx, {
+          companyProfilePatch: buildCompanyProfilePatchForFirestore(ctx.company),
+          upserts: [
+            { subcollection: 'employees', id: created.id, recordType: 'employee', data: created },
+            { subcollection: 'contratos', id: novoContrato.id, recordType: 'contrato', data: novoContrato }
+          ]
+        });
+        if (!persistRes.ok) {
+          ctx.company.employees = prevEmployees;
+          ctx.company.contratos = prevContratos;
+          syncCompanyGlobalsIfActive(ctx.companyId);
+          throw new FirestorePersistenceHttpError(
+            persistRes.statusCode,
+            persistRes.error || 'Falha ao gravar colaborador no Firestore.',
+            persistRes.code
+          );
+        }
+
+        syncCompanyGlobalsIfActive(ctx.companyId);
+        triggerAutomaticBackup();
+
+        enviarEmailAlertaColaborador(created).catch(err => {
+          console.error('Erro ao enviar e-mail de cadastro de colaborador:', err);
+        });
+
+        return created;
+      });
+      res.status(201).json(novo);
+    } catch (e: any) {
+      return sendTenantError(res, e, 'Erro ao adicionar trabalhador.', 500);
+    }
+  });
+
+  app.post('/api/employees/upload-parse', requireAuthenticated, async (req: Request, res: Response) => {
+    try {
       const { base64, mimeType, fileName } = req.body;
       if (!base64 || !mimeType) {
         return res.status(400).json({ error: 'Os dados do ficheiro (base64) e o tipo MIME são obrigatórios.' });
@@ -7699,146 +8124,229 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         throw new Error('O formato devolvido na leitura do ficheiro não é uma lista válida de colaboradores.');
       }
 
-      const addedList = [];
-      for (const emp of parsedEmployees) {
-        if (!emp.nome || !emp.salario_base) continue;
+      const addedList = await runWithGlobalStoreLock(async () => {
+        const ctx = resolveTenantContext(req);
+        await ensureCompanyHydrated(req, ctx.companyId, ['employees', 'contratos']);
+        const prevEmployees = cloneJson(ctx.company.employees);
+        const prevContratos = cloneJson(ctx.company.contratos);
+        const createdBatch: Employee[] = [];
+        const upserts: TenantWriteOp[] = [];
 
-        let cleanNuit = (emp.nuit || '').toString().replace(/\D/g, '');
-        if (cleanNuit.length !== 9) {
-          cleanNuit = '';
+        for (const emp of parsedEmployees) {
+          if (!emp.nome || !emp.salario_base) continue;
+
+          let cleanNuit = (emp.nuit || '').toString().replace(/\D/g, '');
+          if (cleanNuit.length !== 9) {
+            cleanNuit = '';
+          }
+
+          let cleanWallet = (emp.carteira_movel || '').toString().replace(/\D/g, '');
+          if (cleanWallet.length !== 9 || !['84', '85', '86', '87'].includes(cleanWallet.substring(0, 2))) {
+            cleanWallet = '';
+          }
+
+          let cleanInss = (emp.inss_numero || '').toString().toUpperCase().replace(/\s/g, '');
+          if (cleanInss && !cleanInss.startsWith('INSS-')) {
+            cleanInss = `INSS-${cleanInss.replace(/\D/g, '')}`;
+          }
+
+          const novo: Employee = {
+            id: `emp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            nome: emp.nome,
+            nuit: cleanNuit,
+            inss_numero: cleanInss,
+            cargo: emp.cargo || 'Trabalhador',
+            salario_base: Number(emp.salario_base),
+            numero_dependentes: Number(emp.numero_dependentes) || 0,
+            carteira_movel: cleanWallet
+          };
+          const novoCt = {
+            id: `ct_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`,
+            empresa_id: ctx.companyId,
+            nome_funcionario: emp.nome,
+            cargo: emp.cargo || 'Trabalhador',
+            tipo_contrato: 'Indeterminado' as const,
+            data_inicio: new Date().toISOString().split('T')[0],
+            salario_base: Number(emp.salario_base),
+            cargo_complexo: false
+          };
+
+          ctx.company.employees.push(novo);
+          ctx.company.contratos.push(novoCt);
+          upserts.push(
+            { subcollection: 'employees', id: novo.id, recordType: 'employee', data: novo },
+            { subcollection: 'contratos', id: novoCt.id, recordType: 'contrato', data: novoCt }
+          );
+          createdBatch.push(novo);
         }
 
-        let cleanWallet = (emp.carteira_movel || '').toString().replace(/\D/g, '');
-        if (cleanWallet.length !== 9 || !['84', '85', '86', '87'].includes(cleanWallet.substring(0, 2))) {
-          cleanWallet = '';
+        if (upserts.length > 0) {
+          const persistRes = await persistCompanyDelta(req, ctx, {
+            companyProfilePatch: buildCompanyProfilePatchForFirestore(ctx.company),
+            upserts
+          });
+          if (!persistRes.ok) {
+            ctx.company.employees = prevEmployees;
+            ctx.company.contratos = prevContratos;
+            syncCompanyGlobalsIfActive(ctx.companyId);
+            throw new FirestorePersistenceHttpError(
+              persistRes.statusCode,
+              persistRes.error || 'Falha ao gravar colaboradores importados no Firestore.',
+              persistRes.code
+            );
+          }
         }
 
-        let cleanInss = (emp.inss_numero || '').toString().toUpperCase().replace(/\s/g, '');
-        if (cleanInss && !cleanInss.startsWith('INSS-')) {
-          cleanInss = `INSS-${cleanInss.replace(/\D/g, '')}`;
-        }
-
-        const novo: Employee = {
-          id: `emp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          nome: emp.nome,
-          nuit: cleanNuit,
-          inss_numero: cleanInss,
-          cargo: emp.cargo || 'Trabalhador',
-          salario_base: Number(emp.salario_base),
-          numero_dependentes: Number(emp.numero_dependentes) || 0,
-          carteira_movel: cleanWallet
-        };
-        ctx.company.employees.push(novo);
-
-        ctx.company.contratos.push({
-          id: `ct_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`,
-          empresa_id: ctx.companyId,
-          nome_funcionario: emp.nome,
-          cargo: emp.cargo || 'Trabalhador',
-          tipo_contrato: 'Indeterminado',
-          data_inicio: new Date().toISOString().split('T')[0],
-          salario_base: Number(emp.salario_base),
-          cargo_complexo: false
-        });
-
-        addedList.push(novo);
-      }
-
-      syncCompanyGlobalsIfActive(ctx.companyId);
-      saveRuntimeState();
-      triggerAutomaticBackup();
+        syncCompanyGlobalsIfActive(ctx.companyId);
+        triggerAutomaticBackup();
+        return createdBatch;
+      });
 
       res.status(200).json({ sucesso: true, colaboradores_adicionados: addedList });
     } catch (err: any) {
       console.error('Erro no upload-parse:', err);
-      res.status(500).json({ error: err.message || 'Erro ao extrair dados do ficheiro.' });
+      return sendTenantError(res, err, 'Erro ao extrair dados do ficheiro.', 500);
     }
   });
 
-  app.put('/api/employees/:id', (req: Request, res: Response) => {
+  app.put('/api/employees/:id', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      const ctx = resolveTenantContext(req);
-      const { id } = req.params;
-      const idx = ctx.company.employees.findIndex(e => e.id === id);
-      if (idx === -1) {
-        return res.status(404).json({ error: 'Trabalhador não encontrado.' });
-      }
+      const updated = await runWithGlobalStoreLock(async () => {
+        const ctx = resolveTenantContext(req);
+        await ensureCompanyHydrated(req, ctx.companyId, ['employees', 'contratos']);
+        const { id } = req.params;
+        const idx = ctx.company.employees.findIndex(e => e.id === id);
+        if (idx === -1) {
+          throw Object.assign(new Error('Trabalhador não encontrado.'), { statusCode: 404 });
+        }
 
-      const antigoNome = ctx.company.employees[idx].nome;
-      const nextSalario =
-        req.body.salario_base !== undefined ? Number(req.body.salario_base) : ctx.company.employees[idx].salario_base;
-      const nextDependentes =
-        req.body.numero_dependentes !== undefined
-          ? Number(req.body.numero_dependentes)
-          : ctx.company.employees[idx].numero_dependentes;
-      if (!Number.isFinite(nextSalario) || nextSalario <= 0) {
-        return res.status(400).json({ error: 'O Salário Base deve ser um valor numérico positivo em MZN.' });
-      }
-      if (!Number.isFinite(nextDependentes) || nextDependentes < 0 || !Number.isInteger(nextDependentes)) {
-        return res.status(400).json({ error: 'O número de dependentes deve ser um inteiro igual ou superior a 0.' });
-      }
+        const prevEmployees = cloneJson(ctx.company.employees);
+        const prevContratos = cloneJson(ctx.company.contratos);
 
-      const updated: Employee = {
-        ...ctx.company.employees[idx],
-        ...req.body,
-        id,
-        nome: req.body.nome !== undefined ? String(req.body.nome).trim() : ctx.company.employees[idx].nome,
-        salario_base: nextSalario,
-        numero_dependentes: nextDependentes
-      };
-      ctx.company.employees[idx] = updated;
+        const antigoNome = ctx.company.employees[idx].nome;
+        const nextSalario =
+          req.body.salario_base !== undefined ? Number(req.body.salario_base) : ctx.company.employees[idx].salario_base;
+        const nextDependentes =
+          req.body.numero_dependentes !== undefined
+            ? Number(req.body.numero_dependentes)
+            : ctx.company.employees[idx].numero_dependentes;
+        if (!Number.isFinite(nextSalario) || nextSalario <= 0) {
+          throw Object.assign(new Error('O Salário Base deve ser um valor numérico positivo em MZN.'), { statusCode: 400 });
+        }
+        if (!Number.isFinite(nextDependentes) || nextDependentes < 0 || !Number.isInteger(nextDependentes)) {
+          throw Object.assign(new Error('O número de dependentes deve ser um inteiro igual ou superior a 0.'), { statusCode: 400 });
+        }
 
-      if (antigoNome) {
-        ctx.company.contratos.forEach(ct => {
-          if (ct.nome_funcionario === antigoNome) {
-            if (req.body.nome) ct.nome_funcionario = String(req.body.nome).trim();
-            if (req.body.cargo) ct.cargo = String(req.body.cargo).trim();
-            if (req.body.salario_base !== undefined) ct.salario_base = nextSalario;
-          }
-        });
-      }
+        const nextEmp: Employee = {
+          ...ctx.company.employees[idx],
+          ...req.body,
+          id,
+          nome: req.body.nome !== undefined ? String(req.body.nome).trim() : ctx.company.employees[idx].nome,
+          salario_base: nextSalario,
+          numero_dependentes: nextDependentes
+        };
+        ctx.company.employees[idx] = nextEmp;
 
-      syncCompanyGlobalsIfActive(ctx.companyId);
-      saveRuntimeState();
-      triggerAutomaticBackup();
+        const upserts: TenantWriteOp[] = [
+          { subcollection: 'employees', id: nextEmp.id, recordType: 'employee', data: nextEmp }
+        ];
+
+        if (antigoNome) {
+          ctx.company.contratos.forEach(ct => {
+            if (ct.nome_funcionario === antigoNome) {
+              if (req.body.nome) ct.nome_funcionario = String(req.body.nome).trim();
+              if (req.body.cargo) ct.cargo = String(req.body.cargo).trim();
+              if (req.body.salario_base !== undefined) ct.salario_base = nextSalario;
+              upserts.push({ subcollection: 'contratos', id: ct.id, recordType: 'contrato', data: ct });
+            }
+          });
+        }
+
+        const persistRes = await persistCompanyDelta(req, ctx, { upserts });
+        if (!persistRes.ok) {
+          ctx.company.employees = prevEmployees;
+          ctx.company.contratos = prevContratos;
+          syncCompanyGlobalsIfActive(ctx.companyId);
+          throw new FirestorePersistenceHttpError(
+            persistRes.statusCode,
+            persistRes.error || 'Falha ao atualizar colaborador no Firestore.',
+            persistRes.code
+          );
+        }
+
+        syncCompanyGlobalsIfActive(ctx.companyId);
+        triggerAutomaticBackup();
+        return nextEmp;
+      });
 
       res.json(updated);
     } catch (e: any) {
-      res.status(500).json({ error: e.message || 'Erro ao atualizar trabalhador.' });
+      return sendTenantError(res, e, 'Erro ao atualizar trabalhador.', 500);
     }
   });
 
-  app.delete('/api/employees/:id', (req: Request, res: Response) => {
+  app.delete('/api/employees/:id', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      const ctx = resolveTenantContext(req);
-      const { id } = req.params;
-      const targetEmp = ctx.company.employees.find(e => e.id === id);
-      if (!targetEmp) {
-        return res.status(404).json({ error: 'Trabalhador não encontrado.' });
-      }
+      const id = req.params.id;
+      await runWithGlobalStoreLock(async () => {
+        const ctx = resolveTenantContext(req);
+        await ensureCompanyHydrated(req, ctx.companyId, ['employees', 'contratos', 'payment_logs', 'vales', 'treasury_records']);
+        const targetEmp = ctx.company.employees.find(e => e.id === id);
+        if (!targetEmp) {
+          throw Object.assign(new Error('Trabalhador não encontrado.'), { statusCode: 404 });
+        }
 
-      const targetNameLower = String(targetEmp.nome || '').trim().toLowerCase();
-      if (['emp-gerson', 'emp-miguel', 'emp-cleton'].includes(id) || ctx.companyId === 'cli_founders') {
-        deletedSeedEmployeeIds.add(id);
-      }
+        const prevEmployees = cloneJson(ctx.company.employees);
+        const prevContratos = cloneJson(ctx.company.contratos);
+        const prevLogs = cloneJson(ctx.company.paymentLogs);
+        const prevVales = cloneJson(ctx.company.vales);
+        const prevAudit = cloneJson(auditLogsByCompany[ctx.companyId] || []);
 
-      ctx.company.employees = ctx.company.employees.filter(e => e.id !== id);
-      ctx.company.contratos = ctx.company.contratos.filter(
-        ct => String(ct.nome_funcionario || '').trim().toLowerCase() !== targetNameLower
-      );
-      ctx.company.paymentLogs = ctx.company.paymentLogs.filter(
-        l => l.employeeId !== id && String(l.employeeName || '').trim().toLowerCase() !== targetNameLower
-      );
-      ctx.company.vales = ctx.company.vales.filter(
-        v => v.funcionario_id !== id && String(v.nome || '').trim().toLowerCase() !== targetNameLower
-      );
-      auditLogsByCompany[ctx.companyId] = (auditLogsByCompany[ctx.companyId] || []).filter(
-        log => String(log.nome || log.funcionario_nome || '').trim().toLowerCase() !== targetNameLower
-      );
+        const targetNameLower = String(targetEmp.nome || '').trim().toLowerCase();
+        if (['emp-gerson', 'emp-miguel', 'emp-cleton'].includes(id) || ctx.companyId === 'cli_founders') {
+          deletedSeedEmployeeIds.add(id);
+        }
 
-      syncCompanyGlobalsIfActive(ctx.companyId);
-      saveRuntimeState();
-      triggerAutomaticBackup();
+        ctx.company.employees = ctx.company.employees.filter(e => e.id !== id);
+        ctx.company.contratos = ctx.company.contratos.filter(
+          ct => String(ct.nome_funcionario || '').trim().toLowerCase() !== targetNameLower
+        );
+        ctx.company.paymentLogs = ctx.company.paymentLogs.filter(
+          l => l.employeeId !== id && String(l.employeeName || '').trim().toLowerCase() !== targetNameLower
+        );
+        ctx.company.vales = ctx.company.vales.filter(
+          v => v.funcionario_id !== id && String(v.nome || '').trim().toLowerCase() !== targetNameLower
+        );
+        auditLogsByCompany[ctx.companyId] = (auditLogsByCompany[ctx.companyId] || []).filter(
+          log => String(log.nome || log.funcionario_nome || '').trim().toLowerCase() !== targetNameLower
+        );
+
+        const deletes: TenantDeleteOp[] = [
+          ...diffRecordsForFirestore('employees', 'employee', prevEmployees, ctx.company.employees).deletes,
+          ...diffRecordsForFirestore('contratos', 'contrato', prevContratos, ctx.company.contratos).deletes,
+          ...diffRecordsForFirestore('payment_logs', 'payment_log', prevLogs, ctx.company.paymentLogs).deletes,
+          ...diffRecordsForFirestore('vales', 'vale', prevVales, ctx.company.vales, 'vale_id').deletes,
+          ...diffRecordsForFirestore('treasury_records', 'audit_log', prevAudit, auditLogsByCompany[ctx.companyId], 'id_transacao').deletes
+        ];
+
+        const persistRes = await persistCompanyDelta(req, ctx, { deletes });
+        if (!persistRes.ok) {
+          ctx.company.employees = prevEmployees;
+          ctx.company.contratos = prevContratos;
+          ctx.company.paymentLogs = prevLogs;
+          ctx.company.vales = prevVales;
+          auditLogsByCompany[ctx.companyId] = prevAudit;
+          syncCompanyGlobalsIfActive(ctx.companyId);
+          throw new FirestorePersistenceHttpError(
+            persistRes.statusCode,
+            persistRes.error || 'Falha ao remover colaborador no Firestore.',
+            persistRes.code
+          );
+        }
+
+        syncCompanyGlobalsIfActive(ctx.companyId);
+        triggerAutomaticBackup();
+      });
 
       res.json({
         success: true,
@@ -7846,7 +8354,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         message: 'Colaborador, salários, logs e contratos associados eliminados permanentemente.'
       });
     } catch (e: any) {
-      res.status(500).json({ error: e.message || 'Erro ao remover colaborador.' });
+      return sendTenantError(res, e, 'Erro ao remover colaborador.', 500);
     }
   });
 
@@ -7914,6 +8422,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         syncCompanyGlobalsIfActive(ctx.companyId);
       }
 
+      invalidateCompanyHydrationCache(ctx.companyId);
       saveRuntimeState();
 
       res.json({
@@ -7962,6 +8471,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       }
 
       syncCompanyGlobalsIfActive(ctx.companyId);
+      invalidateCompanyHydrationCache(ctx.companyId);
       saveRuntimeState();
 
       res.json({
@@ -7986,6 +8496,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       walletsByCompany['cli_founders'] = 0.00;
       bankAccountsByCompany['cli_founders'] = makeDefaultBankAccounts();
       syncCompanyGlobalsIfActive('cli_founders');
+      invalidateCompanyHydrationCache('cli_founders');
       saveRuntimeState();
 
       res.json({
@@ -7999,45 +8510,82 @@ export async function createApp(options?: { skipStatic?: boolean }) {
   });
 
   // 2. Fiscal and Company Configuration
-  app.get('/api/config', (req: Request, res: Response) => {
-    const ctx = resolveTenantContext(req);
-    res.json({
-      configuracaoFiscal,
-      empresaAtual: buildCompanyDataView(ctx.company)
-    });
+  app.get('/api/config', requireAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const payload = await runWithGlobalStoreLock(async () => {
+        const ctx = resolveTenantContext(req);
+        await ensureCompanyHydrated(req, ctx.companyId, ['settings']);
+        return {
+          configuracaoFiscal,
+          empresaAtual: buildCompanyDataView(ctx.company)
+        };
+      });
+      res.json(payload);
+    } catch (e: any) {
+      return sendTenantError(res, e, 'Erro ao carregar configurações.', 500);
+    }
   });
 
-  app.post('/api/config', (req: Request, res: Response) => {
+  app.post('/api/config', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      const ctx = resolveTenantContext(req);
-      const { config, empresa } = req.body;
-      if (config) {
-        updateConfiguracaoFiscal(config);
-      }
-      if (empresa && typeof empresa === 'object') {
-        Object.assign(ctx.company, {
-          nome: empresa.nome ?? ctx.company.nome,
-          nuit: empresa.nuit ?? ctx.company.nuit,
-          endereco: empresa.endereco ?? ctx.company.endereco,
-          provincia: empresa.provincia ?? ctx.company.provincia,
-          distrito: empresa.distrito ?? ctx.company.distrito,
-          regime_iva: empresa.regime_iva ?? ctx.company.regime_iva,
-          nuel: empresa.nuel ?? ctx.company.nuel,
-          email: empresa.email ?? ctx.company.email,
-          telefone: empresa.telefone ?? ctx.company.telefone,
-          logo: empresa.logo ?? ctx.company.logo
+      const payload = await runWithGlobalStoreLock(async () => {
+        const ctx = resolveTenantContext(req);
+        await ensureCompanyHydrated(req, ctx.companyId, ['settings']);
+        const { config, empresa } = req.body || {};
+        const prevCompany = cloneJson(ctx.company);
+        const prevFiscal = cloneJson(configuracaoFiscal);
+        const upserts: TenantWriteOp[] = [];
+
+        if (config) {
+          updateConfiguracaoFiscal(config);
+          upserts.push({
+            subcollection: 'settings',
+            id: 'fiscal_config_state',
+            recordType: 'fiscal_config',
+            data: configuracaoFiscal
+          });
+        }
+        if (empresa && typeof empresa === 'object') {
+          Object.assign(ctx.company, {
+            nome: empresa.nome ?? ctx.company.nome,
+            nuit: empresa.nuit ?? ctx.company.nuit,
+            endereco: empresa.endereco ?? ctx.company.endereco,
+            provincia: empresa.provincia ?? ctx.company.provincia,
+            distrito: empresa.distrito ?? ctx.company.distrito,
+            regime_iva: empresa.regime_iva ?? ctx.company.regime_iva,
+            nuel: empresa.nuel ?? ctx.company.nuel,
+            email: empresa.email ?? ctx.company.email,
+            telefone: empresa.telefone ?? ctx.company.telefone,
+            logo: empresa.logo ?? ctx.company.logo
+          });
+        }
+
+        const persistRes = await persistCompanyDelta(req, ctx, {
+          companyProfilePatch: empresa ? buildCompanyProfilePatchForFirestore(ctx.company) : null,
+          upserts
         });
+        if (!persistRes.ok) {
+          Object.assign(ctx.company, prevCompany);
+          updateConfiguracaoFiscal(prevFiscal);
+          syncCompanyGlobalsIfActive(ctx.companyId);
+          throw new FirestorePersistenceHttpError(
+            persistRes.statusCode,
+            persistRes.error || 'Falha ao gravar configurações no Firestore.',
+            persistRes.code
+          );
+        }
+
         syncCompanyGlobalsIfActive(ctx.companyId);
-      }
-      saveRuntimeState();
-      res.json({
-        success: true,
-        message: 'Configuração gravada com sucesso.',
-        configuracaoFiscal,
-        empresaAtual: buildCompanyDataView(ctx.company)
+        return {
+          success: true,
+          message: 'Configuração gravada com sucesso.',
+          configuracaoFiscal,
+          empresaAtual: buildCompanyDataView(ctx.company)
+        };
       });
+      res.json(payload);
     } catch (e: any) {
-      res.status(500).json({ error: e.message || 'Erro ao guardar configurações.' });
+      return sendTenantError(res, e, 'Erro ao guardar configurações.', 500);
     }
   });
 
@@ -8448,9 +8996,10 @@ export async function createApp(options?: { skipStatic?: boolean }) {
   });
 
   // 4. Financial Statistics Resumo Dashboard (Computed dynamically per tenant)
-  app.get('/api/dashboard/resumo-financeiro', (req: Request, res: Response) => {
+  app.get('/api/dashboard/resumo-financeiro', requireAuthenticated, async (req: Request, res: Response) => {
     try {
       const ctx = resolveTenantContext(req);
+      await ensureCompanyHydrated(req, ctx.companyId, ['employees', 'contratos', 'payment_logs', 'treasury_records']);
       const periodo = (req.query.periodo as string) || getCurrentPeriod();
 
       let totalSalariosBrutos = 0;
@@ -8954,23 +9503,23 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
   // 6. ENDPOINTS DE GESTÃO FINANCEIRA (COMPRAS, VENDAS, IVA & LIVRO DE CAIXA)
   
   // 6.1 Compras (Purchases)
-  app.get('/api/compras', (req: Request, res: Response) => {
+  app.get('/api/compras', requireAuthenticated, async (req: Request, res: Response) => {
     try {
       const periodo = req.query.periodo as string;
-      const data = withTenantFinancialContext(req, false, () => getCompras(periodo));
+      const data = await withTenantFinancialContextAsync(req, false, () => getCompras(periodo));
       res.json(data);
     } catch (err: any) {
-      res.status(500).json({ error: 'Erro ao listar compras.' });
+      return sendTenantError(res, err, 'Erro ao listar compras.', 500);
     }
   });
 
-  app.post('/api/compras', (req: Request, res: Response) => {
+  app.post('/api/compras', requireAuthenticated, async (req: Request, res: Response) => {
     try {
       if (PAYMENTS_MODULE_LOCKED && String(req.body?.estado || '').toLowerCase() === 'pago') {
         return sendPaymentsBlocked(res, 'Pagamentos a fornecedores estão bloqueados. Registe a compra no estado Pendente.');
       }
       const payload = PAYMENTS_MODULE_LOCKED ? { ...req.body, estado: req.body?.estado || 'Pendente' } : req.body;
-      const nova = withTenantFinancialContext(req, true, () => {
+      const nova = await withTenantFinancialContextAsync(req, true, () => {
         const pAlvo = String(payload?.periodo || getCurrentPeriod());
         if (isPeriodoFechado(pAlvo)) {
           throw new Error(`O período "${pAlvo}" está fechado na contabilidade. Reabra o período no Dossier Fiscal para lançar compras.`);
@@ -8979,16 +9528,16 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
       });
       res.json(nova);
     } catch (err: any) {
-      res.status(400).json({ error: err.message || 'Erro ao registar compra.' });
+      return sendTenantError(res, err, 'Erro ao registar compra.', 400);
     }
   });
 
-  app.put('/api/compras/:id', (req: Request, res: Response) => {
+  app.put('/api/compras/:id', requireAuthenticated, async (req: Request, res: Response) => {
     try {
       if (PAYMENTS_MODULE_LOCKED && String(req.body?.estado || '').toLowerCase() === 'pago') {
         return sendPaymentsBlocked(res, 'Pagamentos a fornecedores estão bloqueados.');
       }
-      const updated = withTenantFinancialContext(req, true, () => {
+      const updated = await withTenantFinancialContextAsync(req, true, () => {
         const existing = comprasStore.find(c => c.id === req.params.id);
         if (existing && isPeriodoFechado(existing.periodo)) {
           throw new Error(`O período "${existing.periodo}" está fechado na contabilidade.`);
@@ -8998,13 +9547,13 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
       if (!updated) return res.status(404).json({ error: 'Compra não encontrada.' });
       res.json(updated);
     } catch (err: any) {
-      res.status(400).json({ error: err.message || 'Erro ao atualizar compra.' });
+      return sendTenantError(res, err, 'Erro ao atualizar compra.', 400);
     }
   });
 
-  app.delete('/api/compras/:id', (req: Request, res: Response) => {
+  app.delete('/api/compras/:id', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      const ok = withTenantFinancialContext(req, true, () => {
+      const ok = await withTenantFinancialContextAsync(req, true, () => {
         const existing = comprasStore.find(c => c.id === req.params.id);
         if (existing && isPeriodoFechado(existing.periodo)) {
           throw new Error(`O período "${existing.periodo}" está fechado e bloqueado para eliminações.`);
@@ -9014,28 +9563,28 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
       if (!ok) return res.status(404).json({ error: 'Compra não encontrada.' });
       res.json({ sucesso: true });
     } catch (err: any) {
-      res.status(400).json({ error: err.message || 'Erro ao eliminar compra.' });
+      return sendTenantError(res, err, 'Erro ao eliminar compra.', 400);
     }
   });
 
   // 6.2 Vendas (Sales / Facturação)
-  app.get('/api/vendas', (req: Request, res: Response) => {
+  app.get('/api/vendas', requireAuthenticated, async (req: Request, res: Response) => {
     try {
       const periodo = req.query.periodo as string;
-      const data = withTenantFinancialContext(req, false, () => getVendas(periodo));
+      const data = await withTenantFinancialContextAsync(req, false, () => getVendas(periodo));
       res.json(data);
     } catch (err: any) {
-      res.status(500).json({ error: 'Erro ao listar vendas.' });
+      return sendTenantError(res, err, 'Erro ao listar vendas.', 500);
     }
   });
 
-  app.post('/api/vendas', (req: Request, res: Response) => {
+  app.post('/api/vendas', requireAuthenticated, async (req: Request, res: Response) => {
     try {
       if (PAYMENTS_MODULE_LOCKED && String(req.body?.estado || '').toLowerCase() === 'cobrado') {
         return sendPaymentsBlocked(res, 'Cobranças/pagamentos diretos estão bloqueados. Emita a factura no estado Pendente (Apenas Facturação).');
       }
       const payload = PAYMENTS_MODULE_LOCKED ? { ...req.body, estado: req.body?.estado || 'Pendente' } : req.body;
-      const nova = withTenantFinancialContext(req, true, () => {
+      const nova = await withTenantFinancialContextAsync(req, true, () => {
         const pAlvo = String(payload?.periodo || getCurrentPeriod());
         if (isPeriodoFechado(pAlvo)) {
           throw new Error(`O período "${pAlvo}" está fechado na contabilidade. Reabra o período no Dossier Fiscal para facturar.`);
@@ -9044,16 +9593,16 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
       });
       res.json(nova);
     } catch (err: any) {
-      res.status(400).json({ error: err.message || 'Erro ao registar venda.' });
+      return sendTenantError(res, err, 'Erro ao registar venda.', 400);
     }
   });
 
-  app.put('/api/vendas/:id', (req: Request, res: Response) => {
+  app.put('/api/vendas/:id', requireAuthenticated, async (req: Request, res: Response) => {
     try {
       if (PAYMENTS_MODULE_LOCKED && String(req.body?.estado || '').toLowerCase() === 'cobrado') {
         return sendPaymentsBlocked(res, 'Pagamentos e liquidações de facturas estão bloqueados.');
       }
-      const updated = withTenantFinancialContext(req, true, () => {
+      const updated = await withTenantFinancialContextAsync(req, true, () => {
         const existing = vendasStore.find(v => v.id === req.params.id);
         if (existing && isPeriodoFechado(existing.periodo)) {
           throw new Error(`O período "${existing.periodo}" está fechado na contabilidade.`);
@@ -9063,13 +9612,13 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
       if (!updated) return res.status(404).json({ error: 'Venda não encontrada.' });
       res.json(updated);
     } catch (err: any) {
-      res.status(400).json({ error: err.message || 'Erro ao atualizar venda.' });
+      return sendTenantError(res, err, 'Erro ao atualizar venda.', 400);
     }
   });
 
-  app.delete('/api/vendas/:id', (req: Request, res: Response) => {
+  app.delete('/api/vendas/:id', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      const ok = withTenantFinancialContext(req, true, () => {
+      const ok = await withTenantFinancialContextAsync(req, true, () => {
         const existing = vendasStore.find(v => v.id === req.params.id);
         if (existing && isPeriodoFechado(existing.periodo)) {
           throw new Error(`O período "${existing.periodo}" está fechado e bloqueado para eliminações.`);
@@ -9079,27 +9628,27 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
       if (!ok) return res.status(404).json({ error: 'Venda não encontrada.' });
       res.json({ sucesso: true });
     } catch (err: any) {
-      res.status(400).json({ error: err.message || 'Erro ao eliminar venda.' });
+      return sendTenantError(res, err, 'Erro ao eliminar venda.', 400);
     }
   });
 
   // 6.3 Livro de Caixa da Plataforma (Platform Cashbook)
-  app.get('/api/caixa', (req: Request, res: Response) => {
+  app.get('/api/caixa', requireAuthenticated, async (req: Request, res: Response) => {
     try {
       const periodo = req.query.periodo as string;
-      const data = withTenantFinancialContext(req, false, () => getCaixa(periodo));
+      const data = await withTenantFinancialContextAsync(req, false, () => getCaixa(periodo));
       res.json(data);
     } catch (err: any) {
-      res.status(500).json({ error: 'Erro ao listar lançamentos do livro de caixa.' });
+      return sendTenantError(res, err, 'Erro ao listar lançamentos do livro de caixa.', 500);
     }
   });
 
-  app.post('/api/caixa', (req: Request, res: Response) => {
+  app.post('/api/caixa', requireAuthenticated, async (req: Request, res: Response) => {
     try {
       if (PAYMENTS_MODULE_LOCKED && String(req.body?.tipo || '').toLowerCase() === 'saida') {
         return sendPaymentsBlocked(res, 'Pagamentos e saídas de caixa estão bloqueados. Utilize apenas a Facturação.');
       }
-      const novo = withTenantFinancialContext(req, true, () => {
+      const novo = await withTenantFinancialContextAsync(req, true, () => {
         const pAlvo = String(req.body?.periodo || getCurrentPeriod());
         if (isPeriodoFechado(pAlvo)) {
           throw new Error(`O período "${pAlvo}" está fechado na contabilidade. Reabra o período para lançar em caixa.`);
@@ -9108,13 +9657,13 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
       });
       res.json(novo);
     } catch (err: any) {
-      res.status(400).json({ error: err.message || 'Erro ao registar movimento no livro de caixa.' });
+      return sendTenantError(res, err, 'Erro ao registar movimento no livro de caixa.', 400);
     }
   });
 
-  app.delete('/api/caixa/:id', (req: Request, res: Response) => {
+  app.delete('/api/caixa/:id', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      const ok = withTenantFinancialContext(req, true, () => {
+      const ok = await withTenantFinancialContextAsync(req, true, () => {
         const existing = caixaStore.find(c => c.id === req.params.id);
         if (existing && isPeriodoFechado(existing.periodo)) {
           throw new Error(`O período "${existing.periodo}" está fechado e bloqueado para eliminações.`);
@@ -9124,276 +9673,276 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
       if (!ok) return res.status(404).json({ error: 'Lançamento de caixa não encontrado.' });
       res.json({ sucesso: true });
     } catch (err: any) {
-      res.status(400).json({ error: err.message || 'Erro ao eliminar lançamento de caixa.' });
+      return sendTenantError(res, err, 'Erro ao eliminar lançamento de caixa.', 400);
     }
   });
 
   // 6.3.1 MÓDULO INTEGRADO CRM & VENDAS ENDPOINTS
   // Leads & Pipeline
-  app.get('/api/crm/leads', (req: Request, res: Response) => {
+  app.get('/api/crm/leads', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      res.json(withTenantFinancialContext(req, false, () => getLeads()));
+      res.json(await withTenantFinancialContextAsync(req, false, () => getLeads()));
     } catch (err: any) {
-      res.status(500).json({ error: 'Erro ao obter leads CRM.' });
+      return sendTenantError(res, err, 'Erro ao obter leads CRM.', 500);
     }
   });
 
-  app.post('/api/crm/leads', (req: Request, res: Response) => {
+  app.post('/api/crm/leads', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      const novo = withTenantFinancialContext(req, true, () => addLead(req.body));
+      const novo = await withTenantFinancialContextAsync(req, true, () => addLead(req.body));
       res.json(novo);
     } catch (err: any) {
-      res.status(500).json({ error: 'Erro ao criar lead.' });
+      return sendTenantError(res, err, 'Erro ao criar lead.', 500);
     }
   });
 
-  app.put('/api/crm/leads/:id', (req: Request, res: Response) => {
+  app.put('/api/crm/leads/:id', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      const updated = withTenantFinancialContext(req, true, () => updateLead(req.params.id, req.body));
+      const updated = await withTenantFinancialContextAsync(req, true, () => updateLead(req.params.id, req.body));
       if (!updated) return res.status(404).json({ error: 'Lead não encontrado.' });
       res.json(updated);
     } catch (err: any) {
-      res.status(500).json({ error: 'Erro ao atualizar lead.' });
+      return sendTenantError(res, err, 'Erro ao atualizar lead.', 500);
     }
   });
 
-  app.delete('/api/crm/leads/:id', (req: Request, res: Response) => {
+  app.delete('/api/crm/leads/:id', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      const ok = withTenantFinancialContext(req, true, () => deleteLead(req.params.id));
+      const ok = await withTenantFinancialContextAsync(req, true, () => deleteLead(req.params.id));
       if (!ok) return res.status(404).json({ error: 'Lead não encontrado.' });
       res.json({ sucesso: true });
     } catch (err: any) {
-      res.status(500).json({ error: 'Erro ao eliminar lead.' });
+      return sendTenantError(res, err, 'Erro ao eliminar lead.', 500);
     }
   });
 
   // Propostas Comerciais
-  app.get('/api/crm/propostas', (req: Request, res: Response) => {
+  app.get('/api/crm/propostas', requireAuthenticated, async (req: Request, res: Response) => {
     try {
       const periodo = req.query.periodo as string;
-      res.json(withTenantFinancialContext(req, false, () => getPropostas(periodo)));
+      res.json(await withTenantFinancialContextAsync(req, false, () => getPropostas(periodo)));
     } catch (err: any) {
-      res.status(500).json({ error: 'Erro ao obter propostas.' });
+      return sendTenantError(res, err, 'Erro ao obter propostas.', 500);
     }
   });
 
-  app.post('/api/crm/propostas', (req: Request, res: Response) => {
+  app.post('/api/crm/propostas', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      const nova = withTenantFinancialContext(req, true, () => addProposta(req.body));
+      const nova = await withTenantFinancialContextAsync(req, true, () => addProposta(req.body));
       res.json(nova);
     } catch (err: any) {
-      res.status(500).json({ error: 'Erro ao criar proposta comercial.' });
+      return sendTenantError(res, err, 'Erro ao criar proposta comercial.', 500);
     }
   });
 
-  app.put('/api/crm/propostas/:id', (req: Request, res: Response) => {
+  app.put('/api/crm/propostas/:id', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      const updated = withTenantFinancialContext(req, true, () => updateProposta(req.params.id, req.body));
+      const updated = await withTenantFinancialContextAsync(req, true, () => updateProposta(req.params.id, req.body));
       if (!updated) return res.status(404).json({ error: 'Proposta não encontrada.' });
       res.json(updated);
     } catch (err: any) {
-      res.status(500).json({ error: 'Erro ao atualizar proposta.' });
+      return sendTenantError(res, err, 'Erro ao atualizar proposta.', 500);
     }
   });
 
-  app.delete('/api/crm/propostas/:id', (req: Request, res: Response) => {
+  app.delete('/api/crm/propostas/:id', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      const ok = withTenantFinancialContext(req, true, () => deleteProposta(req.params.id));
+      const ok = await withTenantFinancialContextAsync(req, true, () => deleteProposta(req.params.id));
       if (!ok) return res.status(404).json({ error: 'Proposta não encontrada.' });
       res.json({ sucesso: true });
     } catch (err: any) {
-      res.status(500).json({ error: 'Erro ao eliminar proposta.' });
+      return sendTenantError(res, err, 'Erro ao eliminar proposta.', 500);
     }
   });
 
   // Conversão Directa de Proposta em Fatura de Tesouraria
-  app.post('/api/crm/propostas/:id/converter-venda', (req: Request, res: Response) => {
+  app.post('/api/crm/propostas/:id/converter-venda', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      const venda = withTenantFinancialContext(req, true, () => converterPropostaEmVenda(req.params.id));
+      const venda = await withTenantFinancialContextAsync(req, true, () => converterPropostaEmVenda(req.params.id));
       if (!venda) return res.status(404).json({ error: 'Proposta não encontrada para conversão.' });
       res.json({ sucesso: true, venda });
     } catch (err: any) {
-      res.status(500).json({ error: 'Erro ao converter proposta em factura.' });
+      return sendTenantError(res, err, 'Erro ao converter proposta em factura.', 500);
     }
   });
 
   // Contratos Comerciais
-  app.get('/api/crm/contratos', (req: Request, res: Response) => {
+  app.get('/api/crm/contratos', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      res.json(withTenantFinancialContext(req, false, () => getContratosComerciais()));
+      res.json(await withTenantFinancialContextAsync(req, false, () => getContratosComerciais()));
     } catch (err: any) {
-      res.status(500).json({ error: 'Erro ao obter contratos comerciais.' });
+      return sendTenantError(res, err, 'Erro ao obter contratos comerciais.', 500);
     }
   });
 
-  app.post('/api/crm/contratos', (req: Request, res: Response) => {
+  app.post('/api/crm/contratos', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      const novo = withTenantFinancialContext(req, true, () => addContratoComercial(req.body));
+      const novo = await withTenantFinancialContextAsync(req, true, () => addContratoComercial(req.body));
       res.json(novo);
     } catch (err: any) {
-      res.status(500).json({ error: 'Erro ao criar contrato comercial.' });
+      return sendTenantError(res, err, 'Erro ao criar contrato comercial.', 500);
     }
   });
 
-  app.put('/api/crm/contratos/:id', (req: Request, res: Response) => {
+  app.put('/api/crm/contratos/:id', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      const updated = withTenantFinancialContext(req, true, () => updateContratoComercial(req.params.id, req.body));
+      const updated = await withTenantFinancialContextAsync(req, true, () => updateContratoComercial(req.params.id, req.body));
       if (!updated) return res.status(404).json({ error: 'Contrato comercial não encontrado.' });
       res.json(updated);
     } catch (err: any) {
-      res.status(500).json({ error: 'Erro ao atualizar contrato comercial.' });
+      return sendTenantError(res, err, 'Erro ao atualizar contrato comercial.', 500);
     }
   });
 
-  app.delete('/api/crm/contratos/:id', (req: Request, res: Response) => {
+  app.delete('/api/crm/contratos/:id', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      const ok = withTenantFinancialContext(req, true, () => deleteContratoComercial(req.params.id));
+      const ok = await withTenantFinancialContextAsync(req, true, () => deleteContratoComercial(req.params.id));
       if (!ok) return res.status(404).json({ error: 'Contrato comercial não encontrado.' });
       res.json({ sucesso: true });
     } catch (err: any) {
-      res.status(500).json({ error: 'Erro ao eliminar contrato comercial.' });
+      return sendTenantError(res, err, 'Erro ao eliminar contrato comercial.', 500);
     }
   });
 
   // 6.3.2 CADASTROS PRIMAVERA MPME (TERCEIROS, ARTIGOS & STOCKS, LIQUIDAÇÃO RC/PG)
-  app.get('/api/terceiros', (req: Request, res: Response) => {
+  app.get('/api/terceiros', requireAuthenticated, async (req: Request, res: Response) => {
     try {
       const tipo = req.query.tipo as 'Cliente' | 'Fornecedor' | undefined;
-      res.json(withTenantFinancialContext(req, false, () => getTerceiros(tipo)));
-    } catch {
-      res.status(500).json({ error: 'Erro ao listar terceiros.' });
+      res.json(await withTenantFinancialContextAsync(req, false, () => getTerceiros(tipo)));
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao listar terceiros.', 500);
     }
   });
 
-  app.post('/api/terceiros', (req: Request, res: Response) => {
+  app.post('/api/terceiros', requireAuthenticated, async (req: Request, res: Response) => {
     try {
       if (!req.body?.nome || !String(req.body.nome).trim()) {
         return res.status(400).json({ error: 'Nome do terceiro é obrigatório.' });
       }
-      const novo = withTenantFinancialContext(req, true, () => addTerceiro(req.body));
-      res.json(novo);
+      const novo = await withTenantFinancialContextAsync(req, true, () => addTerceiro(req.body));
+      res.status(201).json(novo);
     } catch (err: any) {
-      res.status(400).json({ error: err.message || 'Erro ao registar terceiro.' });
+      return sendTenantError(res, err, 'Erro ao registar terceiro.', 400);
     }
   });
 
-  app.put('/api/terceiros/:id', (req: Request, res: Response) => {
+  app.put('/api/terceiros/:id', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      const updated = withTenantFinancialContext(req, true, () => updateTerceiro(req.params.id, req.body));
+      const updated = await withTenantFinancialContextAsync(req, true, () => updateTerceiro(req.params.id, req.body));
       if (!updated) return res.status(404).json({ error: 'Terceiro não encontrado.' });
       res.json(updated);
     } catch (err: any) {
-      res.status(400).json({ error: err.message || 'Erro ao atualizar terceiro.' });
+      return sendTenantError(res, err, 'Erro ao atualizar terceiro.', 400);
     }
   });
 
-  app.delete('/api/terceiros/:id', (req: Request, res: Response) => {
+  app.delete('/api/terceiros/:id', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      const ok = withTenantFinancialContext(req, true, () => deleteTerceiro(req.params.id));
+      const ok = await withTenantFinancialContextAsync(req, true, () => deleteTerceiro(req.params.id));
       if (!ok) return res.status(404).json({ error: 'Terceiro não encontrado.' });
       res.json({ sucesso: true });
-    } catch {
-      res.status(500).json({ error: 'Erro ao eliminar terceiro.' });
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao eliminar terceiro.', 500);
     }
   });
 
-  app.get('/api/artigos', (req: Request, res: Response) => {
+  app.get('/api/artigos', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      res.json(withTenantFinancialContext(req, false, () => getArtigos()));
-    } catch {
-      res.status(500).json({ error: 'Erro ao listar artigos e serviços.' });
+      res.json(await withTenantFinancialContextAsync(req, false, () => getArtigos()));
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao listar artigos e serviços.', 500);
     }
   });
 
-  app.post('/api/artigos', (req: Request, res: Response) => {
+  app.post('/api/artigos', requireAuthenticated, async (req: Request, res: Response) => {
     try {
       if (!req.body?.nome || !String(req.body.nome).trim()) {
         return res.status(400).json({ error: 'Designação do artigo/serviço é obrigatória.' });
       }
-      const novo = withTenantFinancialContext(req, true, () => addArtigo(req.body));
-      res.json(novo);
+      const novo = await withTenantFinancialContextAsync(req, true, () => addArtigo(req.body));
+      res.status(201).json(novo);
     } catch (err: any) {
-      res.status(400).json({ error: err.message || 'Erro ao registar artigo.' });
+      return sendTenantError(res, err, 'Erro ao registar artigo.', 400);
     }
   });
 
-  app.put('/api/artigos/:id', (req: Request, res: Response) => {
+  app.put('/api/artigos/:id', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      const updated = withTenantFinancialContext(req, true, () => updateArtigo(req.params.id, req.body));
+      const updated = await withTenantFinancialContextAsync(req, true, () => updateArtigo(req.params.id, req.body));
       if (!updated) return res.status(404).json({ error: 'Artigo não encontrado.' });
       res.json(updated);
     } catch (err: any) {
-      res.status(400).json({ error: err.message || 'Erro ao atualizar artigo.' });
+      return sendTenantError(res, err, 'Erro ao atualizar artigo.', 400);
     }
   });
 
-  app.delete('/api/artigos/:id', (req: Request, res: Response) => {
+  app.delete('/api/artigos/:id', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      const ok = withTenantFinancialContext(req, true, () => deleteArtigo(req.params.id));
+      const ok = await withTenantFinancialContextAsync(req, true, () => deleteArtigo(req.params.id));
       if (!ok) return res.status(404).json({ error: 'Artigo não encontrado.' });
       res.json({ sucesso: true });
-    } catch {
-      res.status(500).json({ error: 'Erro ao eliminar artigo.' });
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao eliminar artigo.', 500);
     }
   });
 
-  app.post('/api/vendas/:id/liquidar', (req: Request, res: Response) => {
+  app.post('/api/vendas/:id/liquidar', requireAuthenticated, async (req: Request, res: Response) => {
     try {
       if (PAYMENTS_MODULE_LOCKED) {
         return sendPaymentsBlocked(res, 'Pagamentos e recebimentos diretos estão bloqueados.');
       }
-      const result = withTenantFinancialContext(req, true, () =>
+      const result = await withTenantFinancialContextAsync(req, true, () =>
         liquidarVenda(req.params.id, req.body?.metodo, req.body?.data_liquidacao)
       );
       if (!result) return res.status(404).json({ error: 'Documento de venda não encontrado.' });
       res.json({ sucesso: true, ...result });
     } catch (err: any) {
-      res.status(400).json({ error: err.message || 'Erro ao liquidar factura.' });
+      return sendTenantError(res, err, 'Erro ao liquidar factura.', 400);
     }
   });
 
-  app.post('/api/compras/:id/liquidar', (req: Request, res: Response) => {
+  app.post('/api/compras/:id/liquidar', requireAuthenticated, async (req: Request, res: Response) => {
     try {
       if (PAYMENTS_MODULE_LOCKED) {
         return sendPaymentsBlocked(res, 'Pagamentos a fornecedores estão bloqueados.');
       }
-      const result = withTenantFinancialContext(req, true, () =>
+      const result = await withTenantFinancialContextAsync(req, true, () =>
         liquidarCompra(req.params.id, req.body?.metodo, req.body?.data_liquidacao)
       );
       if (!result) return res.status(404).json({ error: 'Documento de compra não encontrado.' });
       res.json({ sucesso: true, ...result });
     } catch (err: any) {
-      res.status(400).json({ error: err.message || 'Erro ao liquidar compra.' });
+      return sendTenantError(res, err, 'Erro ao liquidar compra.', 400);
     }
   });
 
   // 6.4 Apuramento do IVA (Modelo A) & ISPC 3% (Modelo 30)
-  app.get('/api/financeiro/apuramento-iva', (req: Request, res: Response) => {
+  app.get('/api/financeiro/apuramento-iva', requireAuthenticated, async (req: Request, res: Response) => {
     try {
       const periodo = req.query.periodo as string;
-      const apuramento = withTenantFinancialContext(req, false, () => getApuramentoIVA(periodo));
+      const apuramento = await withTenantFinancialContextAsync(req, false, () => getApuramentoIVA(periodo));
       res.json(apuramento);
     } catch (err: any) {
-      res.status(500).json({ error: 'Erro ao obter apuramento do IVA.' });
+      return sendTenantError(res, err, 'Erro ao obter apuramento do IVA.', 500);
     }
   });
 
-  app.get('/api/financeiro/apuramento-ispc', (req: Request, res: Response) => {
+  app.get('/api/financeiro/apuramento-ispc', requireAuthenticated, async (req: Request, res: Response) => {
     try {
       const periodo = req.query.periodo as string;
-      res.json(withTenantFinancialContext(req, false, () => getApuramentoISPC(periodo)));
-    } catch {
-      res.status(500).json({ error: 'Erro ao obter apuramento ISPC (Modelo 30).' });
+      res.json(await withTenantFinancialContextAsync(req, false, () => getApuramentoISPC(periodo)));
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao obter apuramento ISPC (Modelo 30).', 500);
     }
   });
 
   // 6.5 Relatórios Agrupados & Contabilidade ERP
-  app.get('/api/relatorios/erp-agrupados', (req: Request, res: Response) => {
+  app.get('/api/relatorios/erp-agrupados', requireAuthenticated, async (req: Request, res: Response) => {
     try {
       const periodo = req.query.periodo as string;
       const tipo = req.query.tipo as string;
 
-      const dados = withTenantFinancialContext(req, false, () => {
+      const dados = await withTenantFinancialContextAsync(req, false, () => {
         if (tipo === 'custos_despesas') return getRelatorioCustosEDespesas(periodo);
         if (tipo === 'vendas') return getRelatorioVendasAgrupadas(periodo);
         if (tipo === 'compras') return getRelatorioComprasAgrupadas(periodo);
@@ -9553,7 +10102,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
     });
   }
 
-  function commitDocumentEntryToLedger(
+  async function commitDocumentEntryToLedger(
     req: Request,
     input: {
       naturezaOperacao: 'COMPRA' | 'VENDA';
@@ -9573,13 +10122,13 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
       forcarDuplicado?: boolean;
       liquidarMatchId?: string;
     }
-  ): {
+  ): Promise<{
     compraAdicionada: any;
     vendaAdicionada: any;
     liquidadoExistente: any;
     duplicadoIgnorado: any;
     avisoEstado?: string;
-  } {
+  }> {
     const natureza = input.naturezaOperacao === 'VENDA' ? 'VENDA' : 'COMPRA';
     const dataIso =
       input.dataEmissao && /^\d{4}-\d{2}-\d{2}/.test(input.dataEmissao.trim())
@@ -9594,7 +10143,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
       if (PAYMENTS_MODULE_LOCKED) {
         throw new Error('Liquidações directas de recibos estão bloqueadas porque o módulo de pagamentos encontra-se desactivado.');
       }
-      const settled = withTenantFinancialContext(req, true, () => {
+      const settled = await withTenantFinancialContextAsync(req, true, () => {
         if (isPeriodoFechado(periodoMes)) {
           throw new Error(`O período "${periodoMes}" está fechado na contabilidade. Reabra o período antes de liquidar.`);
         }
@@ -9658,7 +10207,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
         avisoEstado = 'Módulo de pagamentos bloqueado: documento lançado no estado Pendente.';
       }
       const categoria = mapBrainCategoryToCompra(input.categoria);
-      const compra = withTenantFinancialContext(req, true, () => {
+      const compra = await withTenantFinancialContextAsync(req, true, () => {
         if (isPeriodoFechado(periodoMes)) {
           throw new Error(`O período "${periodoMes}" está fechado na contabilidade. Reabra o período no Dossier Fiscal para lançar compras.`);
         }
@@ -9698,7 +10247,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
       avisoEstado = 'Módulo de pagamentos bloqueado: venda lançada no estado Pendente.';
     }
     const categoriaVenda = mapBrainCategoryToVenda(input.categoria);
-    const venda = withTenantFinancialContext(req, true, () => {
+    const venda = await withTenantFinancialContextAsync(req, true, () => {
       if (isPeriodoFechado(periodoMes)) {
         throw new Error(`O período "${periodoMes}" está fechado na contabilidade. Reabra o período no Dossier Fiscal para lançar vendas.`);
       }
@@ -10130,9 +10679,9 @@ REGRAS DE CLASSIFICAÇÃO E AUDITORIA AUTOMÁTICA (MOÇAMBIQUE):
       });
 
       const periodoCalculado = formatPeriodPtFromDate(parsedData.dataEmissao);
-      const periodoFechado = withTenantFinancialContext(req, false, () => isPeriodoFechado(periodoCalculado));
+      const periodoFechado = await withTenantFinancialContextAsync(req, false, () => isPeriodoFechado(periodoCalculado));
 
-      let commitResult: ReturnType<typeof commitDocumentEntryToLedger> | null = null;
+      let commitResult: Awaited<ReturnType<typeof commitDocumentEntryToLedger>> | null = null;
       if (autoSave) {
         if (periodoFechado) {
           return res.status(409).json({
@@ -10142,7 +10691,7 @@ REGRAS DE CLASSIFICAÇÃO E AUDITORIA AUTOMÁTICA (MOÇAMBIQUE):
             verificacao: { ...dupAndPending, periodo: periodoCalculado, periodoFechado: true }
           });
         }
-        commitResult = commitDocumentEntryToLedger(req, {
+        commitResult = await commitDocumentEntryToLedger(req, {
           naturezaOperacao: parsedData.naturezaOperacao,
           tipoDocumentoCodigo: parsedData.tipoDocumentoCodigo,
           contraparteNome: parsedData.contraparteNome,
@@ -10190,7 +10739,7 @@ REGRAS DE CLASSIFICAÇÃO E AUDITORIA AUTOMÁTICA (MOÇAMBIQUE):
   });
 
   // Confirmar & Lançar Documento Lido (Compra ou Venda + Liquidação de Recibo)
-  app.post('/api/brain/commit-document-entry', (req: Request, res: Response) => {
+  app.post('/api/brain/commit-document-entry', requireAuthenticated, async (req: Request, res: Response) => {
     try {
       const b = req.body || {};
       const naturezaOperacao = String(b.naturezaOperacao || 'COMPRA').toUpperCase() === 'VENDA' ? 'VENDA' : 'COMPRA';
@@ -10203,7 +10752,7 @@ REGRAS DE CLASSIFICAÇÃO E AUDITORIA AUTOMÁTICA (MOÇAMBIQUE):
         return res.status(400).json({ error: 'Indique o número da factura ou recibo antes de lançar.' });
       }
 
-      const result = commitDocumentEntryToLedger(req, {
+      const result = await commitDocumentEntryToLedger(req, {
         naturezaOperacao,
         tipoDocumentoCodigo: b.tipoDocumentoCodigo,
         contraparteNome,
@@ -10244,7 +10793,7 @@ REGRAS DE CLASSIFICAÇÃO E AUDITORIA AUTOMÁTICA (MOÇAMBIQUE):
           : 'Documento lançado com sucesso em Compras & Despesas (com reflexo automático no IVA dedutível e PGC)!'
       });
     } catch (err: any) {
-      return res.status(400).json({ error: err?.message || 'Erro ao gravar lançamento do documento.' });
+      return sendTenantError(res, err, 'Erro ao gravar lançamento do documento.', 400);
     }
   });
 
@@ -11044,111 +11593,153 @@ Host: https://clickpay.co.mz
   });
 
   // API FINTECH: CONSULTAR SALDO DA CARTEIRA DA EMPRESA
-  app.get('/api/fintech/carteira', (req: Request, res: Response) => {
-    const ctx = resolveTenantContext(req);
-    res.json({
-      empresa_id: ctx.companyId,
-      saldo_disponivel_mz: Number((walletsByCompany[ctx.companyId] ?? 0).toFixed(2)),
-      moeda: 'MZN',
-      ultima_atualizacao: new Date().toISOString()
-    });
+  app.get('/api/fintech/carteira', requireAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const payload = await runWithGlobalStoreLock(async () => {
+        const ctx = resolveTenantContext(req);
+        await ensureCompanyHydrated(req, ctx.companyId, ['treasury_records']);
+        return {
+          empresa_id: ctx.companyId,
+          saldo_disponivel_mz: Number((walletsByCompany[ctx.companyId] ?? 0).toFixed(2)),
+          moeda: 'MZN',
+          ultima_atualizacao: new Date().toISOString()
+        };
+      });
+      res.json(payload);
+    } catch (e: any) {
+      return sendTenantError(res, e, 'Erro ao consultar saldo da carteira.', 500);
+    }
   });
 
   // API FINTECH: CONSULTAR CONTAS BANCÁRIAS DA EMPRESA (OCULTA SENHA PARA SEGURANÇA)
-  app.get('/api/fintech/contas-bancarias', (req: Request, res: Response) => {
-    const ctx = resolveTenantContext(req);
-    const safeAccounts = ctx.bankAccounts.map((c: any) => ({
-      banco: c.banco,
-      numero_conta: c.numero_conta,
-      saldo: Number(c.saldo),
-      tem_senha: Boolean(c.senhaHash || c.senha)
-    }));
-    res.json(safeAccounts);
+  app.get('/api/fintech/contas-bancarias', requireAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const safeAccounts = await runWithGlobalStoreLock(async () => {
+        const ctx = resolveTenantContext(req);
+        await ensureCompanyHydrated(req, ctx.companyId, ['treasury_records']);
+        return ctx.bankAccounts.map((c: any) => ({
+          banco: c.banco,
+          numero_conta: c.numero_conta,
+          saldo: Number(c.saldo),
+          tem_senha: Boolean(c.senhaHash || c.senha)
+        }));
+      });
+      res.json(safeAccounts);
+    } catch (e: any) {
+      return sendTenantError(res, e, 'Erro ao consultar contas bancárias.', 500);
+    }
   });
 
   // API FINTECH: CADASTRAR NOVA CONTA BANCÁRIA DA EMPRESA (PESSOAL / REAL)
-  app.post('/api/fintech/contas-bancarias', async (req: Request, res: Response) => {
+  app.post('/api/fintech/contas-bancarias', requireAuthenticated, async (req: Request, res: Response) => {
     if (PAYMENTS_MODULE_LOCKED) {
       return sendPaymentsBlocked(res, 'O registo de contas bancárias para pagamentos está bloqueado. Apenas Facturação está ativa.');
     }
     try {
-      const ctx = resolveTenantContext(req);
-      const { banco, numero_conta, saldo, senha } = req.body;
-      if (!banco || !numero_conta || !senha) {
-        return res.status(400).json({ erro: 'Preencha o Nome do Banco, Número de Conta e defina uma Senha de Acesso.' });
-      }
+      const safeAccounts = await runWithGlobalStoreLock(async () => {
+        const ctx = resolveTenantContext(req);
+        await ensureCompanyHydrated(req, ctx.companyId, ['treasury_records']);
+        const { banco, numero_conta, saldo, senha } = req.body;
+        if (!banco || !numero_conta || !senha) {
+          throw Object.assign(new Error('Preencha o Nome do Banco, Número de Conta e defina uma Senha de Acesso.'), { statusCode: 400 });
+        }
 
-      const saldoNum = Number(saldo);
-      if (!Number.isFinite(saldoNum) || saldoNum < 0) {
-        return res.status(400).json({ erro: 'O Saldo inicial informado é inválido.' });
-      }
+        const saldoNum = Number(saldo);
+        if (!Number.isFinite(saldoNum) || saldoNum < 0) {
+          throw Object.assign(new Error('O Saldo inicial informado é inválido.'), { statusCode: 400 });
+        }
 
-      const existe = ctx.bankAccounts.some((c: any) => c.numero_conta === numero_conta);
-      if (existe) {
-        return res.status(400).json({ erro: 'Já existe uma conta bancária registada com este número.' });
-      }
+        const existe = ctx.bankAccounts.some((c: any) => c.numero_conta === numero_conta);
+        if (existe) {
+          throw Object.assign(new Error('Já existe uma conta bancária registada com este número.'), { statusCode: 400 });
+        }
 
-      const senhaHash = await hashPassword(String(senha).trim());
-      ctx.bankAccounts.push({
-        id: `cta_${Date.now()}`,
-        banco: String(banco).trim(),
-        numero_conta: String(numero_conta).trim(),
-        nib: '',
-        saldo: saldoNum,
-        senhaHash
+        const prevBanks = cloneJson(ctx.bankAccounts);
+        const senhaHash = await hashPassword(String(senha).trim());
+        ctx.bankAccounts.push({
+          id: `cta_${Date.now()}`,
+          banco: String(banco).trim(),
+          numero_conta: String(numero_conta).trim(),
+          nib: '',
+          saldo: saldoNum,
+          senhaHash
+        });
+
+        const persistRes = await persistCompanyDelta(req, ctx, {
+          upserts: [
+            { subcollection: 'treasury_records', id: 'bank_accounts_state', recordType: 'bank_accounts', data: ctx.bankAccounts }
+          ]
+        });
+        if (!persistRes.ok) {
+          bankAccountsByCompany[ctx.companyId] = prevBanks;
+          syncCompanyGlobalsIfActive(ctx.companyId);
+          throw new FirestorePersistenceHttpError(persistRes.statusCode, persistRes.error || 'Erro ao persistir conta bancária.', persistRes.code);
+        }
+
+        syncCompanyGlobalsIfActive(ctx.companyId);
+        return ctx.bankAccounts.map((c: any) => ({
+          banco: c.banco,
+          numero_conta: c.numero_conta,
+          saldo: Number(c.saldo),
+          tem_senha: Boolean(c.senhaHash || c.senha)
+        }));
       });
-
-      syncCompanyGlobalsIfActive(ctx.companyId);
-      saveRuntimeState();
-
-      const safeAccounts = ctx.bankAccounts.map((c: any) => ({
-        banco: c.banco,
-        numero_conta: c.numero_conta,
-        saldo: Number(c.saldo),
-        tem_senha: Boolean(c.senhaHash || c.senha)
-      }));
 
       res.json({
         sucesso: true,
         mensagem: 'Conta bancária corporativa real registada com sucesso!',
         contas_bancarias: safeAccounts
       });
-    } catch (e) {
-      res.status(500).json({ erro: 'Erro ao registar conta bancária corporativa.' });
+    } catch (e: any) {
+      return sendTenantError(res, e, 'Erro ao registar conta bancária corporativa.', 500);
     }
   });
 
   // API FINTECH: APAGAR/REMOVER CONTA BANCÁRIA DA EMPRESA
-  app.delete('/api/fintech/contas-bancarias/:numero_conta', (req: Request, res: Response) => {
+  app.delete('/api/fintech/contas-bancarias/:numero_conta', requireAuthenticated, async (req: Request, res: Response) => {
     if (PAYMENTS_MODULE_LOCKED) {
       return sendPaymentsBlocked(res);
     }
     try {
-      const ctx = resolveTenantContext(req);
-      const { numero_conta } = req.params;
-      const index = ctx.bankAccounts.findIndex((c: any) => c.numero_conta === numero_conta);
-      if (index === -1) {
-        return res.status(404).json({ erro: 'Conta bancária não encontrada.' });
-      }
+      const safeAccounts = await runWithGlobalStoreLock(async () => {
+        const ctx = resolveTenantContext(req);
+        await ensureCompanyHydrated(req, ctx.companyId, ['treasury_records']);
+        const { numero_conta } = req.params;
+        const index = ctx.bankAccounts.findIndex((c: any) => c.numero_conta === numero_conta);
+        if (index === -1) {
+          throw Object.assign(new Error('Conta bancária não encontrada.'), { statusCode: 404 });
+        }
 
-      ctx.bankAccounts.splice(index, 1);
-      syncCompanyGlobalsIfActive(ctx.companyId);
-      saveRuntimeState();
+        const prevBanks = cloneJson(ctx.bankAccounts);
+        ctx.bankAccounts.splice(index, 1);
 
-      const safeAccounts = ctx.bankAccounts.map((c: any) => ({
-        banco: c.banco,
-        numero_conta: c.numero_conta,
-        saldo: Number(c.saldo),
-        tem_senha: Boolean(c.senhaHash || c.senha)
-      }));
+        const persistRes = await persistCompanyDelta(req, ctx, {
+          upserts: [
+            { subcollection: 'treasury_records', id: 'bank_accounts_state', recordType: 'bank_accounts', data: ctx.bankAccounts }
+          ]
+        });
+        if (!persistRes.ok) {
+          bankAccountsByCompany[ctx.companyId] = prevBanks;
+          syncCompanyGlobalsIfActive(ctx.companyId);
+          throw new FirestorePersistenceHttpError(persistRes.statusCode, persistRes.error || 'Erro ao remover conta bancária.', persistRes.code);
+        }
+
+        syncCompanyGlobalsIfActive(ctx.companyId);
+        return ctx.bankAccounts.map((c: any) => ({
+          banco: c.banco,
+          numero_conta: c.numero_conta,
+          saldo: Number(c.saldo),
+          tem_senha: Boolean(c.senhaHash || c.senha)
+        }));
+      });
 
       res.json({
         sucesso: true,
         mensagem: 'Conta bancária removida com sucesso!',
         contas_bancarias: safeAccounts
       });
-    } catch (e) {
-      res.status(500).json({ erro: 'Erro ao remover conta bancária.' });
+    } catch (e: any) {
+      return sendTenantError(res, e, 'Erro ao remover conta bancária.', 500);
     }
   });
 
@@ -12102,48 +12693,65 @@ Host: https://clickpay.co.mz
   // =========================================================================
 
   // Rota A: Lançar e aprovar um vale a meio do mês
-  app.post('/api/vales/solicitar', async (req: Request, res: Response) => {
+  app.post('/api/vales/solicitar', requireAuthenticated, async (req: Request, res: Response) => {
     if (PAYMENTS_MODULE_LOCKED) {
       return sendPaymentsBlocked(res, 'Solicitação e transferência de vales/adiantamentos estão bloqueadas no sistema.');
     }
     try {
-      const ctx = resolveTenantContext(req);
-      const { funcionario_id, nome, valor_solicitado } = req.body;
-      const valorNum = Number(valor_solicitado);
+      const novoVale = await runWithGlobalStoreLock(async () => {
+        const ctx = resolveTenantContext(req);
+        await ensureCompanyHydrated(req, ctx.companyId, ['employees', 'vales']);
+        const { funcionario_id, nome, valor_solicitado } = req.body;
+        const valorNum = Number(valor_solicitado);
 
-      if (!funcionario_id || !Number.isFinite(valorNum) || valorNum <= 0) {
-        return res.status(400).json({ erro: 'Informe o colaborador e um valor numérico positivo para o vale.' });
-      }
+        if (!funcionario_id || !Number.isFinite(valorNum) || valorNum <= 0) {
+          throw Object.assign(new Error('Informe o colaborador e um valor numérico positivo para o vale.'), { statusCode: 400 });
+        }
 
-      const emp = ctx.company.employees.find(e => e.id === String(funcionario_id));
-      if (!emp) {
-        return res.status(404).json({ erro: 'Colaborador não encontrado na empresa ativa.' });
-      }
+        const emp = ctx.company.employees.find(e => e.id === String(funcionario_id));
+        if (!emp) {
+          throw Object.assign(new Error('Colaborador não encontrado na empresa ativa.'), { statusCode: 404 });
+        }
 
-      const folhaCalc = calcularFolhaSalario(emp.salario_base, getEmpFaltasInjustificadas(emp), emp.numero_dependentes);
-      const valesAtivos = ctx.company.vales
-        .filter(v => v.funcionario_id === emp.id && v.status === 'APROVADO_E_TRANSFERIDO')
-        .reduce((acc, v) => acc + (Number(v.valor) || 0), 0);
-      const margemDisponivel = Number((folhaCalc.salarioLiquido - valesAtivos).toFixed(2));
+        const folhaCalc = calcularFolhaSalario(emp.salario_base, getEmpFaltasInjustificadas(emp), emp.numero_dependentes);
+        const valesAtivos = ctx.company.vales
+          .filter(v => v.funcionario_id === emp.id && v.status === 'APROVADO_E_TRANSFERIDO')
+          .reduce((acc, v) => acc + (Number(v.valor) || 0), 0);
+        const margemDisponivel = Number((folhaCalc.salarioLiquido - valesAtivos).toFixed(2));
 
-      if (valorNum > margemDisponivel) {
-        return res.status(400).json({
-          erro: `O valor do vale (${valorNum.toLocaleString('pt-MZ')} MT) excede o salário líquido disponível (${margemDisponivel.toLocaleString('pt-MZ')} MT) após descontos de INSS/IRPS e vales ativos.`
+        if (valorNum > margemDisponivel) {
+          throw Object.assign(
+            new Error(`O valor do vale (${valorNum.toLocaleString('pt-MZ')} MT) excede o salário líquido disponível (${margemDisponivel.toLocaleString('pt-MZ')} MT) após descontos de INSS/IRPS e vales ativos.`),
+            { statusCode: 400 }
+          );
+        }
+
+        const created: any = {
+          vale_id: `VALE-${Date.now().toString(36).toUpperCase()}-${crypto.randomInt(100, 999)}`,
+          funcionario_id: emp.id,
+          nome: String(nome || emp.nome || 'Colaborador').trim(),
+          valor: Number(valorNum.toFixed(2)),
+          status: "APROVADO_E_TRANSFERIDO",
+          data_lancamento: new Date().toISOString().split('T')[0]
+        };
+
+        const prevVales = cloneJson(ctx.company.vales);
+        ctx.company.vales.push(created);
+
+        const persistRes = await persistCompanyDelta(req, ctx, {
+          upserts: [
+            { subcollection: 'vales', id: created.vale_id, recordType: 'vale', data: created }
+          ]
         });
-      }
+        if (!persistRes.ok) {
+          ctx.company.vales = prevVales;
+          syncCompanyGlobalsIfActive(ctx.companyId);
+          throw new FirestorePersistenceHttpError(persistRes.statusCode, persistRes.error || 'Erro ao gravar vale no Firestore.', persistRes.code);
+        }
 
-      const novoVale: any = {
-        vale_id: `VALE-${Date.now().toString(36).toUpperCase()}-${crypto.randomInt(100, 999)}`,
-        funcionario_id: emp.id,
-        nome: String(nome || emp.nome || 'Colaborador').trim(),
-        valor: Number(valorNum.toFixed(2)),
-        status: "APROVADO_E_TRANSFERIDO",
-        data_lancamento: new Date().toISOString().split('T')[0]
-      };
-
-      ctx.company.vales.push(novoVale);
-      syncCompanyGlobalsIfActive(ctx.companyId);
-      saveRuntimeState();
+        syncCompanyGlobalsIfActive(ctx.companyId);
+        return created;
+      });
 
       res.json({
         sucesso: true,
@@ -12151,31 +12759,45 @@ Host: https://clickpay.co.mz
         dadosVale: novoVale,
         notaRetencao: "Este valor foi agendado e será descontado de forma automática no recibo de vencimento do final do mês."
       });
-    } catch (error) {
-      res.status(500).json({ erro: 'Erro ao processar adiantamento de vale.' });
+    } catch (error: any) {
+      return sendTenantError(res, error, 'Erro ao processar adiantamento de vale.', 500);
     }
   });
 
   // Rota B: Rota Interna de Auditoria do Payroll (Verifica se existem vales para abater na folha)
-  app.get('/api/vales/verificar-descontos/:func_id', (req: Request, res: Response) => {
-    const ctx = resolveTenantContext(req);
-    const funcionarioId = req.params.func_id;
-
-    const valesDoMes = ctx.company.vales.filter(v => v.funcionario_id === funcionarioId && v.status === "APROVADO_E_TRANSFERIDO");
-    const totalDescontoVales = valesDoMes.reduce((soma, v) => soma + v.valor, 0);
-
-    res.json({
-      funcionarioId,
-      temValesParaDescontar: totalDescontoVales > 0,
-      totalAbaterNaFolha: totalDescontoVales,
-      detalhes: valesDoMes
-    });
+  app.get('/api/vales/verificar-descontos/:func_id', requireAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const payload = await runWithGlobalStoreLock(async () => {
+        const ctx = resolveTenantContext(req);
+        await ensureCompanyHydrated(req, ctx.companyId, ['vales']);
+        const funcionarioId = req.params.func_id;
+        const valesDoMes = ctx.company.vales.filter(v => v.funcionario_id === funcionarioId && v.status === "APROVADO_E_TRANSFERIDO");
+        const totalDescontoVales = valesDoMes.reduce((soma, v) => soma + v.valor, 0);
+        return {
+          funcionarioId,
+          temValesParaDescontar: totalDescontoVales > 0,
+          totalAbaterNaFolha: totalDescontoVales,
+          detalhes: valesDoMes
+        };
+      });
+      res.json(payload);
+    } catch (error: any) {
+      return sendTenantError(res, error, 'Erro ao verificar descontos de vales.', 500);
+    }
   });
 
   // Rota C: Listar todos os vales registados no sistema do tenant
-  app.get('/api/vales/listar', (req: Request, res: Response) => {
-    const ctx = resolveTenantContext(req);
-    res.json(ctx.company.vales);
+  app.get('/api/vales/listar', requireAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const list = await runWithGlobalStoreLock(async () => {
+        const ctx = resolveTenantContext(req);
+        await ensureCompanyHydrated(req, ctx.companyId, ['vales']);
+        return cloneJson(ctx.company.vales);
+      });
+      res.json(list);
+    } catch (error: any) {
+      return sendTenantError(res, error, 'Erro ao listar vales.', 500);
+    }
   });
 
   // ROTA: GERAR E FAZER DOWNLOAD DO COMPROVATIVO DE VALE INDIVIDUAL EM PDF
@@ -12242,9 +12864,8 @@ Host: https://clickpay.co.mz
   // =========================================================================
   // 4. ATUALIZAR PERFIL FISCAL DA EMPRESA (TENANT-ISOLATED)
   // =========================================================================
-  app.post('/api/empresa/atualizar-perfil', async (req: Request, res: Response) => {
+  app.post('/api/empresa/atualizar-perfil', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      const ctx = resolveTenantContext(req);
       const { nome, pais, provincia, distrito, regime_iva, sector_negocio, tamanho_empresa, regime_fiscal_pme, nuel, nuit, email, telefone, logo } = req.body;
 
       if (!nome) {
@@ -12271,68 +12892,97 @@ Host: https://clickpay.co.mz
         }
       }
 
-      const dadosEmpresaAtualizados = {
-        nome: nome,
-        nome_comercial: nome,
-        pais_sede: pais || "Moçambique",
-        pais: pais || "Moçambique",
-        localizacao: { provincia, distrito },
-        provincia,
-        distrito,
-        enquadramento_fiscal: {
-          regime: regime_iva,
-          taxa_iva_aplicavel: regime_iva === "IVA Normal" || regime_iva === "Geral (16%)" ? 0.16 : 0.00
-        },
-        regime_iva,
-        sector_negocio: sector_negocio || "Prestação de Serviços & Tecnologia",
-        tamanho_empresa: tamanho_empresa || "Pequena Empresa (6-20 Colaboradores)",
-        regime_fiscal_pme: regime_fiscal_pme || (regime_iva?.includes('16') ? "Regime Geral IVA (16%)" : "ISPC (Imposto Simplificado 3%)"),
-        identificadores_legais: { nuel, nuit },
-        nuel,
-        nuit,
-        contacto: { email, telefone },
-        email,
-        telefone,
-        endereco: `${provincia || ''}${provincia && distrito ? ', ' : ''}${distrito || ''}`,
-        logo: typeof logo === 'string' ? logo : (ctx.company.logo || ""),
-        ultima_atualizacao: new Date().toISOString()
-      };
+      const dadosResposta = await runWithGlobalStoreLock(async () => {
+        const ctx = resolveTenantContext(req);
+        await ensureCompanyHydrated(req, ctx.companyId, ['settings']);
+        const prevCompany = cloneJson(ctx.company);
 
-      Object.assign(ctx.company, {
-        nome: dadosEmpresaAtualizados.nome,
-        nuit: dadosEmpresaAtualizados.nuit ?? ctx.company.nuit,
-        nuel: dadosEmpresaAtualizados.nuel ?? ctx.company.nuel,
-        provincia: dadosEmpresaAtualizados.provincia ?? ctx.company.provincia,
-        distrito: dadosEmpresaAtualizados.distrito ?? ctx.company.distrito,
-        regime_iva: dadosEmpresaAtualizados.regime_iva ?? ctx.company.regime_iva,
-        sector_negocio: dadosEmpresaAtualizados.sector_negocio,
-        tamanho_empresa: dadosEmpresaAtualizados.tamanho_empresa,
-        regime_fiscal_pme: dadosEmpresaAtualizados.regime_fiscal_pme,
-        email: dadosEmpresaAtualizados.email ?? ctx.company.email,
-        telefone: dadosEmpresaAtualizados.telefone ?? ctx.company.telefone,
-        endereco: dadosEmpresaAtualizados.endereco || ctx.company.endereco,
-        logo: dadosEmpresaAtualizados.logo
+        const dadosEmpresaAtualizados = {
+          nome: nome,
+          nome_comercial: nome,
+          pais_sede: pais || "Moçambique",
+          pais: pais || "Moçambique",
+          localizacao: { provincia, distrito },
+          provincia,
+          distrito,
+          enquadramento_fiscal: {
+            regime: regime_iva,
+            taxa_iva_aplicavel: regime_iva === "IVA Normal" || regime_iva === "Geral (16%)" ? 0.16 : 0.00
+          },
+          regime_iva,
+          sector_negocio: sector_negocio || "Prestação de Serviços & Tecnologia",
+          tamanho_empresa: tamanho_empresa || "Pequena Empresa (6-20 Colaboradores)",
+          regime_fiscal_pme: regime_fiscal_pme || (regime_iva?.includes('16') ? "Regime Geral IVA (16%)" : "ISPC (Imposto Simplificado 3%)"),
+          identificadores_legais: { nuel, nuit },
+          nuel,
+          nuit,
+          contacto: { email, telefone },
+          email,
+          telefone,
+          endereco: `${provincia || ''}${provincia && distrito ? ', ' : ''}${distrito || ''}`,
+          logo: typeof logo === 'string' ? logo : (ctx.company.logo || ""),
+          ultima_atualizacao: new Date().toISOString()
+        };
+
+        Object.assign(ctx.company, {
+          nome: dadosEmpresaAtualizados.nome,
+          pais: dadosEmpresaAtualizados.pais,
+          nuit: dadosEmpresaAtualizados.nuit ?? ctx.company.nuit,
+          nuel: dadosEmpresaAtualizados.nuel ?? ctx.company.nuel,
+          provincia: dadosEmpresaAtualizados.provincia ?? ctx.company.provincia,
+          distrito: dadosEmpresaAtualizados.distrito ?? ctx.company.distrito,
+          regime_iva: dadosEmpresaAtualizados.regime_iva ?? ctx.company.regime_iva,
+          sector_negocio: dadosEmpresaAtualizados.sector_negocio,
+          tamanho_empresa: dadosEmpresaAtualizados.tamanho_empresa,
+          regime_fiscal_pme: dadosEmpresaAtualizados.regime_fiscal_pme,
+          email: dadosEmpresaAtualizados.email ?? ctx.company.email,
+          telefone: dadosEmpresaAtualizados.telefone ?? ctx.company.telefone,
+          endereco: dadosEmpresaAtualizados.endereco || ctx.company.endereco,
+          logo: dadosEmpresaAtualizados.logo
+        });
+
+        const persistRes = await persistCompanyDelta(req, ctx, {
+          companyProfilePatch: buildCompanyProfilePatchForFirestore(ctx.company),
+          upserts: [
+            {
+              subcollection: 'settings',
+              id: 'company_ext_state',
+              recordType: 'company_ext',
+              data: {
+                pais: (ctx.company as any).pais,
+                sector_negocio: ctx.company.sector_negocio,
+                tamanho_empresa: ctx.company.tamanho_empresa,
+                regime_fiscal_pme: ctx.company.regime_fiscal_pme
+              }
+            }
+          ]
+        });
+        if (!persistRes.ok) {
+          Object.assign(ctx.company, prevCompany);
+          syncCompanyGlobalsIfActive(ctx.companyId);
+          throw new FirestorePersistenceHttpError(persistRes.statusCode, persistRes.error || 'Erro ao gravar perfil da empresa no Firestore.', persistRes.code);
+        }
+
+        syncCompanyGlobalsIfActive(ctx.companyId);
+        triggerAutomaticBackup();
+        return buildCompanyDataView(ctx.company);
       });
-
-      syncCompanyGlobalsIfActive(ctx.companyId);
-      saveRuntimeState();
-      triggerAutomaticBackup();
 
       return res.json({
         sucesso: true,
         mensagem: "Configurações fiscais da empresa actualizadas.",
-        dados: buildCompanyDataView(ctx.company)
+        dados: dadosResposta
       });
-    } catch (error) {
+    } catch (error: any) {
       console.error('Erro ao atualizar perfil da empresa:', error);
-      res.status(500).json({ erro: 'Erro interno ao processar registo fiscal.' });
+      return sendTenantError(res, error, 'Erro interno ao processar registo fiscal.', 500);
     }
   });
 
   // ROTA: EXTRAIR MÉTRICAS MENSAIS E TRIMESTRAIS DO DASHBOARD
-  app.get('/api/dashboard/historico-periodos', (req: Request, res: Response) => {
+  app.get('/api/dashboard/historico-periodos', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      const { ctx, vendasMes, comprasMes, caixaMes, apuramentoIVAMes, mesStr, triStr } = withTenantFinancialContext(
+      const { ctx, vendasMes, comprasMes, caixaMes, apuramentoIVAMes, mesStr, triStr } = await withTenantFinancialContextAsync(
         req,
         false,
         (tenantCtx) => {
@@ -12391,7 +13041,7 @@ Host: https://clickpay.co.mz
         resumoTrimestre.taxas += m.taxas_fintech;
       });
 
-      const trimestreAgg = withTenantFinancialContext(req, false, () => {
+      const trimestreAgg = await withTenantFinancialContextAsync(req, false, () => {
         let vTot = 0;
         let vIva = 0;
         let cTot = 0;
@@ -12461,118 +13111,164 @@ Host: https://clickpay.co.mz
   });
 
   // ROTA: LISTAR CONTRATOS AUDITADOS PELA LEI Nº 13/2023
-  app.get('/api/clientes/listar-contratos', verificarAcesso(['CLIENTE_EMPRESA']), (req: any, res: Response) => {
+  app.get('/api/clientes/listar-contratos', verificarAcesso(['CLIENTE_EMPRESA']), async (req: any, res: Response) => {
     try {
-      const ctx = resolveTenantContext(req);
-      const contratosAuditados = ctx.company.contratos.map(contrato => ({
-        ...contrato,
-        empresa_id: ctx.companyId,
-        auditoria: auditarContratoLei132023(contrato)
-      }));
+      const contratosAuditados = await runWithGlobalStoreLock(async () => {
+        const ctx = resolveTenantContext(req);
+        await ensureCompanyHydrated(req, ctx.companyId, ['contratos', 'employees']);
+        return ctx.company.contratos.map(contrato => ({
+          ...contrato,
+          empresa_id: ctx.companyId,
+          auditoria: auditarContratoLei132023(contrato)
+        }));
+      });
 
       return res.json(contratosAuditados);
-    } catch (e) {
-      res.status(500).json({ erro: 'Erro ao listar contratos laborais.' });
+    } catch (e: any) {
+      return sendTenantError(res, e, 'Erro ao listar contratos laborais.', 500);
     }
   });
 
   // ROTA: CRIAR CONTRATO LABORAL E SINCRONIZAR COM COLABORADOR
-  app.post('/api/clientes/criar-contrato', verificarAcesso(['CLIENTE_EMPRESA']), (req: any, res: Response) => {
+  app.post('/api/clientes/criar-contrato', verificarAcesso(['CLIENTE_EMPRESA']), async (req: any, res: Response) => {
     try {
-      const ctx = resolveTenantContext(req);
-      const { nome_funcionario, cargo, tipo_contrato, data_inicio, data_fim, salario_base, cargo_complexo } = req.body;
-      const nomeClean = String(nome_funcionario || '').trim();
-      const salarioNum = Number(salario_base);
-      const tiposValidos = new Set(['Indeterminado', 'Prazo Certo', 'Prazo Incerto']);
-      if (!nomeClean || !Number.isFinite(salarioNum) || salarioNum <= 0 || !tiposValidos.has(String(tipo_contrato || ''))) {
-        return res.status(400).json({ erro: 'Nome válido, Salário Base positivo e Tipo de Contrato (Indeterminado / Prazo Certo / Prazo Incerto) são obrigatórios.' });
-      }
-      if (!data_inicio || !/^\d{4}-\d{2}-\d{2}/.test(String(data_inicio))) {
-        return res.status(400).json({ erro: 'Informe uma data de início válida no formato AAAA-MM-DD.' });
-      }
-      if (tipo_contrato === 'Prazo Certo') {
-        if (!data_fim || !/^\d{4}-\d{2}-\d{2}/.test(String(data_fim))) {
-          return res.status(400).json({ erro: 'Contratos a Prazo Certo exigem data de término válida.' });
+      const novoCt = await runWithGlobalStoreLock(async () => {
+        const ctx = resolveTenantContext(req);
+        await ensureCompanyHydrated(req, ctx.companyId, ['contratos', 'employees']);
+        const { nome_funcionario, cargo, tipo_contrato, data_inicio, data_fim, salario_base, cargo_complexo } = req.body;
+        const nomeClean = String(nome_funcionario || '').trim();
+        const salarioNum = Number(salario_base);
+        const tiposValidos = new Set(['Indeterminado', 'Prazo Certo', 'Prazo Incerto']);
+        if (!nomeClean || !Number.isFinite(salarioNum) || salarioNum <= 0 || !tiposValidos.has(String(tipo_contrato || ''))) {
+          throw Object.assign(new Error('Nome válido, Salário Base positivo e Tipo de Contrato (Indeterminado / Prazo Certo / Prazo Incerto) são obrigatórios.'), { statusCode: 400 });
         }
-        if (String(data_fim).slice(0, 10) < String(data_inicio).slice(0, 10)) {
-          return res.status(400).json({ erro: 'A data de término não pode ser anterior à data de início do contrato.' });
+        if (!data_inicio || !/^\d{4}-\d{2}-\d{2}/.test(String(data_inicio))) {
+          throw Object.assign(new Error('Informe uma data de início válida no formato AAAA-MM-DD.'), { statusCode: 400 });
         }
-      }
+        if (tipo_contrato === 'Prazo Certo') {
+          if (!data_fim || !/^\d{4}-\d{2}-\d{2}/.test(String(data_fim))) {
+            throw Object.assign(new Error('Contratos a Prazo Certo exigem data de término válida.'), { statusCode: 400 });
+          }
+          if (String(data_fim).slice(0, 10) < String(data_inicio).slice(0, 10)) {
+            throw Object.assign(new Error('A data de término não pode ser anterior à data de início do contrato.'), { statusCode: 400 });
+          }
+        }
 
-      const novoCt: any = {
-        id: `ct_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
-        empresa_id: ctx.companyId,
-        nome_funcionario: nomeClean,
-        cargo: String(cargo || 'Trabalhador').trim() || 'Trabalhador',
-        tipo_contrato,
-        data_inicio: String(data_inicio).slice(0, 10),
-        data_fim: tipo_contrato === 'Prazo Certo' ? String(data_fim).slice(0, 10) : undefined,
-        salario_base: salarioNum,
-        cargo_complexo: !!cargo_complexo
-      };
-
-      ctx.company.contratos.push(novoCt);
-
-      const funcionarioExiste = ctx.company.employees.some(e => e.nome.toLowerCase() === nomeClean.toLowerCase());
-      if (!funcionarioExiste) {
-        ctx.company.employees.push({
-          id: `emp-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-          nome: nomeClean,
-          nuit: '',
-          inss_numero: '',
-          cargo: novoCt.cargo,
+        const created: any = {
+          id: `ct_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+          empresa_id: ctx.companyId,
+          nome_funcionario: nomeClean,
+          cargo: String(cargo || 'Trabalhador').trim() || 'Trabalhador',
+          tipo_contrato,
+          data_inicio: String(data_inicio).slice(0, 10),
+          data_fim: tipo_contrato === 'Prazo Certo' ? String(data_fim).slice(0, 10) : undefined,
           salario_base: salarioNum,
-          numero_dependentes: 0,
-          carteira_movel: ''
-        });
-      }
+          cargo_complexo: !!cargo_complexo
+        };
 
-      syncCompanyGlobalsIfActive(ctx.companyId);
-      saveRuntimeState();
+        const prevContratos = cloneJson(ctx.company.contratos);
+        const prevEmployees = cloneJson(ctx.company.employees);
+        const upserts: TenantWriteOp[] = [
+          { subcollection: 'contratos', id: created.id, recordType: 'contrato', data: created }
+        ];
+
+        ctx.company.contratos.push(created);
+
+        const funcionarioExiste = ctx.company.employees.some(e => e.nome.toLowerCase() === nomeClean.toLowerCase());
+        if (!funcionarioExiste) {
+          const newEmp: Employee = {
+            id: `emp-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            nome: nomeClean,
+            nuit: '',
+            inss_numero: '',
+            cargo: created.cargo,
+            salario_base: salarioNum,
+            numero_dependentes: 0,
+            carteira_movel: ''
+          };
+          ctx.company.employees.push(newEmp);
+          upserts.push({ subcollection: 'employees', id: newEmp.id, recordType: 'employee', data: newEmp });
+        }
+
+        const persistRes = await persistCompanyDelta(req, ctx, { upserts });
+        if (!persistRes.ok) {
+          ctx.company.contratos = prevContratos;
+          ctx.company.employees = prevEmployees;
+          syncCompanyGlobalsIfActive(ctx.companyId);
+          throw new FirestorePersistenceHttpError(persistRes.statusCode, persistRes.error || 'Erro ao criar contrato no Firestore.', persistRes.code);
+        }
+
+        syncCompanyGlobalsIfActive(ctx.companyId);
+        return created;
+      });
 
       return res.status(201).json(novoCt);
-    } catch (e) {
+    } catch (e: any) {
       console.error(e);
-      res.status(500).json({ erro: 'Erro ao criar contrato laboral.' });
+      return sendTenantError(res, e, 'Erro ao criar contrato laboral.', 500);
     }
   });
 
   // ROTA: REMOVER CONTRATO LABORAL
-  app.delete('/api/clientes/remover-contrato/:id', verificarAcesso(['CLIENTE_EMPRESA']), (req: any, res: Response) => {
+  app.delete('/api/clientes/remover-contrato/:id', verificarAcesso(['CLIENTE_EMPRESA']), async (req: any, res: Response) => {
     try {
-      const ctx = resolveTenantContext(req);
-      const { id } = req.params;
-      const ct = ctx.company.contratos.find(c => c.id === id);
-      if (!ct) {
-        return res.status(404).json({ erro: 'Contrato não encontrado.' });
-      }
-
-      const targetNameLower = String(ct.nome_funcionario || '').trim().toLowerCase();
-      ctx.company.contratos = ctx.company.contratos.filter(
-        c => c.id !== id && String(c.nome_funcionario || '').trim().toLowerCase() !== targetNameLower
-      );
-
-      const empMatch = ctx.company.employees.find(e => String(e.nome || '').trim().toLowerCase() === targetNameLower);
-      if (empMatch) {
-        if (['emp-gerson', 'emp-miguel', 'emp-cleton'].includes(empMatch.id) || ctx.companyId === 'cli_founders') {
-          deletedSeedEmployeeIds.add(empMatch.id);
+      await runWithGlobalStoreLock(async () => {
+        const ctx = resolveTenantContext(req);
+        await ensureCompanyHydrated(req, ctx.companyId, ['contratos', 'employees', 'payment_logs', 'vales']);
+        const { id } = req.params;
+        const ct = ctx.company.contratos.find(c => c.id === id);
+        if (!ct) {
+          throw Object.assign(new Error('Contrato não encontrado.'), { statusCode: 404 });
         }
-        ctx.company.employees = ctx.company.employees.filter(e => e.id !== empMatch.id);
-        ctx.company.paymentLogs = ctx.company.paymentLogs.filter(
-          l => l.employeeId !== empMatch.id && String(l.employeeName || '').trim().toLowerCase() !== targetNameLower
-        );
-        ctx.company.vales = ctx.company.vales.filter(
-          v => v.funcionario_id !== empMatch.id && String(v.nome || '').trim().toLowerCase() !== targetNameLower
-        );
-      }
 
-      syncCompanyGlobalsIfActive(ctx.companyId);
-      saveRuntimeState();
+        const prevContratos = cloneJson(ctx.company.contratos);
+        const prevEmployees = cloneJson(ctx.company.employees);
+        const prevLogs = cloneJson(ctx.company.paymentLogs);
+        const prevVales = cloneJson(ctx.company.vales);
+
+        const targetNameLower = String(ct.nome_funcionario || '').trim().toLowerCase();
+        ctx.company.contratos = ctx.company.contratos.filter(
+          c => c.id !== id && String(c.nome_funcionario || '').trim().toLowerCase() !== targetNameLower
+        );
+
+        const empMatch = ctx.company.employees.find(e => String(e.nome || '').trim().toLowerCase() === targetNameLower);
+        if (empMatch) {
+          if (['emp-gerson', 'emp-miguel', 'emp-cleton'].includes(empMatch.id) || ctx.companyId === 'cli_founders') {
+            deletedSeedEmployeeIds.add(empMatch.id);
+          }
+          ctx.company.employees = ctx.company.employees.filter(e => e.id !== empMatch.id);
+          ctx.company.paymentLogs = ctx.company.paymentLogs.filter(
+            l => l.employeeId !== empMatch.id && String(l.employeeName || '').trim().toLowerCase() !== targetNameLower
+          );
+          ctx.company.vales = ctx.company.vales.filter(
+            v => v.funcionario_id !== empMatch.id && String(v.nome || '').trim().toLowerCase() !== targetNameLower
+          );
+        }
+
+        const deletes: TenantDeleteOp[] = [
+          ...diffRecordsForFirestore('contratos', 'contrato', prevContratos, ctx.company.contratos).deletes,
+          ...diffRecordsForFirestore('employees', 'employee', prevEmployees, ctx.company.employees).deletes,
+          ...diffRecordsForFirestore('payment_logs', 'payment_log', prevLogs, ctx.company.paymentLogs).deletes,
+          ...diffRecordsForFirestore('vales', 'vale', prevVales, ctx.company.vales, 'vale_id').deletes
+        ];
+
+        const persistRes = await persistCompanyDelta(req, ctx, { deletes });
+        if (!persistRes.ok) {
+          ctx.company.contratos = prevContratos;
+          ctx.company.employees = prevEmployees;
+          ctx.company.paymentLogs = prevLogs;
+          ctx.company.vales = prevVales;
+          syncCompanyGlobalsIfActive(ctx.companyId);
+          throw new FirestorePersistenceHttpError(persistRes.statusCode, persistRes.error || 'Erro ao remover contrato no Firestore.', persistRes.code);
+        }
+
+        syncCompanyGlobalsIfActive(ctx.companyId);
+      });
 
       return res.json({ sucesso: true, mensagem: 'Contrato e Colaborador removidos permanentemente em total sincronia.' });
-    } catch (e) {
+    } catch (e: any) {
       console.error(e);
-      res.status(500).json({ erro: 'Erro ao remover contrato laboral.' });
+      return sendTenantError(res, e, 'Erro ao remover contrato laboral.', 500);
     }
   });
 
@@ -13996,62 +14692,120 @@ Host: https://clickpay.co.mz
     return alertHistoryByCompany[ctx.companyId];
   }
 
-  app.get('/api/alerts/config', (req: Request, res: Response) => {
-    const ctx = resolveTenantContext(req);
-    res.json(getTenantAlertConfig(ctx));
-  });
-
-  app.post('/api/alerts/config', verificarAcesso(['CLIENTE_EMPRESA', 'GESTOR_RH']), (req: Request, res: Response) => {
+  app.get('/api/alerts/config', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      const ctx = resolveTenantContext(req);
-      const currentCfg = getTenantAlertConfig(ctx);
-      const body = req.body || {};
-      const nextConfig = { ...currentCfg };
-      if (typeof body.email_destino === 'string') {
-        const parsedEmails = body.email_destino
-          .split(/[;,]/)
-          .map((e: string) => e.trim().toLowerCase())
-          .filter((e: string) => Boolean(e) && !NON_WORKING_FOUNDER_ALIASES.has(e));
-        if (parsedEmails.length === 0 || parsedEmails.some((em: string) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em))) {
-          return res.status(400).json({ erro: 'E-mail de destino inválido ou desativado. Utilize gersonjcumbane@gmail.com ou click@payrolltech.co.mz.' });
-        }
-        nextConfig.email_destino = Array.from(new Set(parsedEmails)).join(', ');
-      }
-      if (typeof body.enviar_expiracao_contrato === 'boolean') nextConfig.enviar_expiracao_contrato = body.enviar_expiracao_contrato;
-      if (typeof body.enviar_fim_experiencia === 'boolean') nextConfig.enviar_fim_experiencia = body.enviar_fim_experiencia;
-      if (typeof body.enviar_obrigacao_inss === 'boolean') nextConfig.enviar_obrigacao_inss = body.enviar_obrigacao_inss;
-      if (typeof body.enviar_obrigacao_irps === 'boolean') nextConfig.enviar_obrigacao_irps = body.enviar_obrigacao_irps;
-      if (typeof body.enviar_obrigacao_iva === 'boolean') nextConfig.enviar_obrigacao_iva = body.enviar_obrigacao_iva;
-      if (typeof body.frequencia === 'string' && ['diario', 'semanal', 'mensal'].includes(body.frequencia)) {
-        nextConfig.frequencia = body.frequencia;
-      }
-      if (body.dias_antecedencia_aviso !== undefined) {
-        const diasNum = Number(body.dias_antecedencia_aviso);
-        if (Number.isFinite(diasNum) && diasNum >= 1 && diasNum <= 180) {
-          nextConfig.dias_antecedencia_aviso = Math.round(diasNum);
-        }
-      }
-      if (ctx.companyId === 'cli_founders' && isVerifiedFounderSession(ctx.session)) {
-        alertConfig = nextConfig;
-      } else {
-        alertConfigByCompany[ctx.companyId] = nextConfig;
-      }
-      res.json({ sucesso: true, config: nextConfig });
+      const cfg = await runWithGlobalStoreLock(async () => {
+        const ctx = resolveTenantContext(req);
+        await ensureCompanyHydrated(req, ctx.companyId, ['treasury_records']);
+        return getTenantAlertConfig(ctx);
+      });
+      res.json(cfg);
     } catch (e: any) {
-      res.status(500).json({ erro: 'Erro ao atualizar configurações de alertas.' });
+      return sendTenantError(res, e, 'Erro ao obter configurações de alertas.', 500);
     }
   });
 
-  app.get('/api/alerts/history', (req: Request, res: Response) => {
-    const ctx = resolveTenantContext(req);
-    res.json(getTenantAlertHistory(ctx));
+  app.post('/api/alerts/config', verificarAcesso(['CLIENTE_EMPRESA', 'GESTOR_RH']), async (req: Request, res: Response) => {
+    try {
+      const savedConfig = await runWithGlobalStoreLock(async () => {
+        const ctx = resolveTenantContext(req);
+        await ensureCompanyHydrated(req, ctx.companyId, ['treasury_records']);
+        const currentCfg = getTenantAlertConfig(ctx);
+        const body = req.body || {};
+        const nextConfig = { ...currentCfg };
+        if (typeof body.email_destino === 'string') {
+          const parsedEmails = body.email_destino
+            .split(/[;,]/)
+            .map((e: string) => e.trim().toLowerCase())
+            .filter((e: string) => Boolean(e) && !NON_WORKING_FOUNDER_ALIASES.has(e));
+          if (parsedEmails.length === 0 || parsedEmails.some((em: string) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em))) {
+            throw Object.assign(new Error('E-mail de destino inválido ou desativado. Utilize gersonjcumbane@gmail.com ou click@payrolltech.co.mz.'), { statusCode: 400 });
+          }
+          nextConfig.email_destino = Array.from(new Set(parsedEmails)).join(', ');
+        }
+        if (typeof body.enviar_expiracao_contrato === 'boolean') nextConfig.enviar_expiracao_contrato = body.enviar_expiracao_contrato;
+        if (typeof body.enviar_fim_experiencia === 'boolean') nextConfig.enviar_fim_experiencia = body.enviar_fim_experiencia;
+        if (typeof body.enviar_obrigacao_inss === 'boolean') nextConfig.enviar_obrigacao_inss = body.enviar_obrigacao_inss;
+        if (typeof body.enviar_obrigacao_irps === 'boolean') nextConfig.enviar_obrigacao_irps = body.enviar_obrigacao_irps;
+        if (typeof body.enviar_obrigacao_iva === 'boolean') nextConfig.enviar_obrigacao_iva = body.enviar_obrigacao_iva;
+        if (typeof body.frequencia === 'string' && ['diario', 'semanal', 'mensal'].includes(body.frequencia)) {
+          nextConfig.frequencia = body.frequencia;
+        }
+        if (body.dias_antecedencia_aviso !== undefined) {
+          const diasNum = Number(body.dias_antecedencia_aviso);
+          if (Number.isFinite(diasNum) && diasNum >= 1 && diasNum <= 180) {
+            nextConfig.dias_antecedencia_aviso = Math.round(diasNum);
+          }
+        }
+
+        const persistRes = await persistCompanyDelta(req, ctx, {
+          upserts: [
+            {
+              subcollection: 'treasury_records',
+              id: 'alert_config_state',
+              recordType: 'alert',
+              data: { __kind: 'config', config: nextConfig }
+            }
+          ]
+        });
+        if (!persistRes.ok) {
+          throw new FirestorePersistenceHttpError(persistRes.statusCode, persistRes.error || 'Erro ao gravar alertas no Firestore.', persistRes.code);
+        }
+
+        if (ctx.companyId === 'cli_founders' && isVerifiedFounderSession(ctx.session)) {
+          alertConfig = nextConfig;
+        } else {
+          alertConfigByCompany[ctx.companyId] = nextConfig;
+        }
+        return nextConfig;
+      });
+      res.json({ sucesso: true, config: savedConfig });
+    } catch (e: any) {
+      return sendTenantError(res, e, 'Erro ao atualizar configurações de alertas.', 500);
+    }
   });
 
-  app.post('/api/alerts/clear-history', verificarAcesso(['CLIENTE_EMPRESA', 'GESTOR_RH']), (req: Request, res: Response) => {
-    const ctx = resolveTenantContext(req);
-    const history = getTenantAlertHistory(ctx);
-    history.length = 0;
-    res.json({ sucesso: true });
+  app.get('/api/alerts/history', requireAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const history = await runWithGlobalStoreLock(async () => {
+        const ctx = resolveTenantContext(req);
+        await ensureCompanyHydrated(req, ctx.companyId, ['treasury_records']);
+        return cloneJson(getTenantAlertHistory(ctx));
+      });
+      res.json(history);
+    } catch (e: any) {
+      return sendTenantError(res, e, 'Erro ao obter histórico de alertas.', 500);
+    }
+  });
+
+  app.post('/api/alerts/clear-history', verificarAcesso(['CLIENTE_EMPRESA', 'GESTOR_RH']), async (req: Request, res: Response) => {
+    try {
+      await runWithGlobalStoreLock(async () => {
+        const ctx = resolveTenantContext(req);
+        await ensureCompanyHydrated(req, ctx.companyId, ['treasury_records']);
+        const history = getTenantAlertHistory(ctx);
+        const prevHist = cloneJson(history);
+        const deletes = diffRecordsForFirestore('treasury_records', 'alert', prevHist, []).deletes;
+        const persistRes = await persistCompanyDelta(req, ctx, {
+          deletes,
+          upserts: [
+            {
+              subcollection: 'treasury_records',
+              id: 'alert_history_cleared',
+              recordType: 'alert',
+              data: { __kind: 'history_cleared', clearedAt: new Date().toISOString() }
+            }
+          ]
+        });
+        if (!persistRes.ok) {
+          throw new FirestorePersistenceHttpError(persistRes.statusCode, persistRes.error || 'Erro ao limpar histórico de alertas.', persistRes.code);
+        }
+        history.length = 0;
+      });
+      res.json({ sucesso: true });
+    } catch (e: any) {
+      return sendTenantError(res, e, 'Erro ao limpar histórico de alertas.', 500);
+    }
   });
 
   app.post('/api/alerts/trigger-manual', (req: Request, res: Response) => {
@@ -14385,25 +15139,51 @@ Host: https://clickpay.co.mz
   });
 
   // GET / DELETE transaction logs (strictly tenant-isolated)
-  app.get('/api/logs', (req: Request, res: Response) => {
-    const ctx = resolveTenantContext(req);
-    res.json(ctx.company.paymentLogs || []);
+  app.get('/api/logs', requireAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const logs = await runWithGlobalStoreLock(async () => {
+        const ctx = resolveTenantContext(req);
+        await ensureCompanyHydrated(req, ctx.companyId, ['payment_logs']);
+        return cloneJson(ctx.company.paymentLogs || []);
+      });
+      res.json(logs);
+    } catch (e: any) {
+      return sendTenantError(res, e, 'Erro ao listar histórico de pagamentos.', 500);
+    }
   });
 
-  app.delete('/api/logs/:id', (req: Request, res: Response) => {
-    const ctx = resolveTenantContext(req);
-    const { id } = req.params;
-    const before = ctx.company.paymentLogs.length;
-    ctx.company.paymentLogs = ctx.company.paymentLogs.filter(l => l.id !== id && l.txId !== id);
-    if (ctx.company.paymentLogs.length === before) {
-      return res.status(404).json({ error: 'Registo de pagamento não encontrado.' });
+  app.delete('/api/logs/:id', requireAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const { id } = req.params;
+      await runWithGlobalStoreLock(async () => {
+        const ctx = resolveTenantContext(req);
+        await ensureCompanyHydrated(req, ctx.companyId, ['payment_logs', 'treasury_records']);
+        const prevLogs = cloneJson(ctx.company.paymentLogs);
+        const prevAudit = cloneJson(auditLogsByCompany[ctx.companyId] || []);
+        ctx.company.paymentLogs = ctx.company.paymentLogs.filter(l => l.id !== id && l.txId !== id);
+        if (ctx.company.paymentLogs.length === prevLogs.length) {
+          throw Object.assign(new Error('Registo de pagamento não encontrado.'), { statusCode: 404 });
+        }
+        auditLogsByCompany[ctx.companyId] = (auditLogsByCompany[ctx.companyId] || []).filter(
+          a => a.id_transacao !== id
+        );
+        const deletes: TenantDeleteOp[] = [
+          ...diffRecordsForFirestore('payment_logs', 'payment_log', prevLogs, ctx.company.paymentLogs).deletes,
+          ...diffRecordsForFirestore('treasury_records', 'audit_log', prevAudit, auditLogsByCompany[ctx.companyId], 'id_transacao').deletes
+        ];
+        const persistRes = await persistCompanyDelta(req, ctx, { deletes });
+        if (!persistRes.ok) {
+          ctx.company.paymentLogs = prevLogs;
+          auditLogsByCompany[ctx.companyId] = prevAudit;
+          syncCompanyGlobalsIfActive(ctx.companyId);
+          throw new FirestorePersistenceHttpError(persistRes.statusCode, persistRes.error || 'Erro ao eliminar registo de pagamento.', persistRes.code);
+        }
+        syncCompanyGlobalsIfActive(ctx.companyId);
+      });
+      res.json({ success: true, removedId: id });
+    } catch (e: any) {
+      return sendTenantError(res, e, 'Erro ao eliminar registo de pagamento.', 500);
     }
-    auditLogsByCompany[ctx.companyId] = (auditLogsByCompany[ctx.companyId] || []).filter(
-      a => a.id_transacao !== id
-    );
-    syncCompanyGlobalsIfActive(ctx.companyId);
-    saveRuntimeState();
-    res.json({ success: true, removedId: id });
   });
 
   // --- API BACKUP ENDPOINTS (EXCLUSIVO SUPER ADMIN) ---
@@ -14687,58 +15467,58 @@ Host: https://clickpay.co.mz
   // =========================================================================
 
   // 1. Diário Geral & Lançamentos Contabilísticos Manuais
-  app.get('/api/contabilidade/diario', (req: Request, res: Response) => {
+  app.get('/api/contabilidade/diario', requireAuthenticated, async (req: Request, res: Response) => {
     try {
       const periodo = req.query.periodo as string | undefined;
-      res.json(withTenantFinancialContext(req, false, () => getLancamentosContabeis(periodo)));
-    } catch {
-      res.status(500).json({ error: 'Erro ao listar lançamentos do Diário Geral.' });
+      res.json(await withTenantFinancialContextAsync(req, false, () => getLancamentosContabeis(periodo)));
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao listar lançamentos do Diário Geral.', 500);
     }
   });
 
-  app.post('/api/contabilidade/diario', (req: Request, res: Response) => {
+  app.post('/api/contabilidade/diario', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      const result = withTenantFinancialContext(req, true, () => addLancamentoContabil(req.body));
+      const result = await withTenantFinancialContextAsync(req, true, () => addLancamentoContabil(req.body));
       if (!result.ok) {
         return res.status(400).json({ error: 'erro' in result ? result.erro : 'Lançamento inválido.' });
       }
       res.json(result.item);
     } catch (err: any) {
-      res.status(400).json({ error: err.message || 'Erro ao registar lançamento contabilístico.' });
+      return sendTenantError(res, err, 'Erro ao registar lançamento contabilístico.', 400);
     }
   });
 
-  app.delete('/api/contabilidade/diario/:id', (req: Request, res: Response) => {
+  app.delete('/api/contabilidade/diario/:id', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      const result = withTenantFinancialContext(req, true, () => deleteLancamentoContabil(req.params.id));
+      const result = await withTenantFinancialContextAsync(req, true, () => deleteLancamentoContabil(req.params.id));
       if (!result.ok) {
         return res.status(400).json({ error: result.erro || 'Não foi possível eliminar o lançamento.' });
       }
       res.json({ sucesso: true });
     } catch (err: any) {
-      res.status(400).json({ error: err.message || 'Erro ao eliminar lançamento contabilístico.' });
+      return sendTenantError(res, err, 'Erro ao eliminar lançamento contabilístico.', 400);
     }
   });
 
   // 2. Razão Geral / Extrato Cronológico por Conta PGC (com escolha de período ou datas)
-  app.get('/api/contabilidade/razao', (req: Request, res: Response) => {
+  app.get('/api/contabilidade/razao', requireAuthenticated, async (req: Request, res: Response) => {
     try {
       const conta = String(req.query.conta || '1.1').trim();
       const periodo = req.query.periodo ? String(req.query.periodo).trim() : undefined;
       const dataInicio = req.query.dataInicio ? String(req.query.dataInicio).trim() : '';
       const dataFim = req.query.dataFim ? String(req.query.dataFim).trim() : '';
       res.json(
-        withTenantFinancialContext(req, false, () =>
+        await withTenantFinancialContextAsync(req, false, () =>
           getRazaoGeralConta(conta, periodo, { dataInicio, dataFim })
         )
       );
-    } catch {
-      res.status(500).json({ error: 'Erro ao apurar Razão Geral da conta PGC.' });
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao apurar Razão Geral da conta PGC.', 500);
     }
   });
 
   // 2b. Extrato Geral de Movimentos (Caixa, Compras, Vendas, Diário, Folha) com escolha de período
-  app.get('/api/contabilidade/extratos-movimentos', (req: Request, res: Response) => {
+  app.get('/api/contabilidade/extratos-movimentos', requireAuthenticated, async (req: Request, res: Response) => {
     try {
       const periodo = req.query.periodo ? String(req.query.periodo).trim() : 'todos';
       const dataInicio = req.query.dataInicio ? String(req.query.dataInicio).trim() : '';
@@ -14750,7 +15530,7 @@ Host: https://clickpay.co.mz
       const pesquisa = req.query.pesquisa ? String(req.query.pesquisa).trim() : '';
 
       res.json(
-        withTenantFinancialContext(req, false, () =>
+        await withTenantFinancialContextAsync(req, false, () =>
           getExtratoMovimentosGeral({
             periodo,
             dataInicio,
@@ -14761,132 +15541,132 @@ Host: https://clickpay.co.mz
           })
         )
       );
-    } catch {
-      res.status(500).json({ error: 'Erro ao apurar Extrato Geral de Movimentos.' });
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao apurar Extrato Geral de Movimentos.', 500);
     }
   });
 
   // 3. Gestão de Ativo Imobilizado & Amortizações (Decreto nº 28/2014)
-  app.get('/api/contabilidade/ativos', (req: Request, res: Response) => {
+  app.get('/api/contabilidade/ativos', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      res.json(withTenantFinancialContext(req, false, () => getAtivosImobilizados()));
-    } catch {
-      res.status(500).json({ error: 'Erro ao listar bens do activo imobilizado.' });
+      res.json(await withTenantFinancialContextAsync(req, false, () => getAtivosImobilizados()));
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao listar bens do activo imobilizado.', 500);
     }
   });
 
-  app.post('/api/contabilidade/ativos', (req: Request, res: Response) => {
+  app.post('/api/contabilidade/ativos', requireAuthenticated, async (req: Request, res: Response) => {
     try {
       if (!req.body?.descricao || !String(req.body.descricao).trim()) {
         return res.status(400).json({ error: 'A designação do bem imobilizado é obrigatória.' });
       }
-      const novo = withTenantFinancialContext(req, true, () => addAtivoImobilizado(req.body));
+      const novo = await withTenantFinancialContextAsync(req, true, () => addAtivoImobilizado(req.body));
       res.json(novo);
     } catch (err: any) {
-      res.status(400).json({ error: err.message || 'Erro ao registar bem imobilizado.' });
+      return sendTenantError(res, err, 'Erro ao registar bem imobilizado.', 400);
     }
   });
 
-  app.delete('/api/contabilidade/ativos/:id', (req: Request, res: Response) => {
+  app.delete('/api/contabilidade/ativos/:id', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      const ok = withTenantFinancialContext(req, true, () => deleteAtivoImobilizado(req.params.id));
+      const ok = await withTenantFinancialContextAsync(req, true, () => deleteAtivoImobilizado(req.params.id));
       if (!ok) return res.status(404).json({ error: 'Bem imobilizado não encontrado.' });
       res.json({ sucesso: true });
-    } catch {
-      res.status(500).json({ error: 'Erro ao eliminar bem imobilizado.' });
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao eliminar bem imobilizado.', 500);
     }
   });
 
-  app.post('/api/contabilidade/ativos/amortizar', (req: Request, res: Response) => {
+  app.post('/api/contabilidade/ativos/amortizar', requireAuthenticated, async (req: Request, res: Response) => {
     try {
       const periodo = String(req.body?.periodo || getCurrentPeriod());
-      const result = withTenantFinancialContext(req, true, () => contabilizarAmortizacoesPeriodo(periodo));
+      const result = await withTenantFinancialContextAsync(req, true, () => contabilizarAmortizacoesPeriodo(periodo));
       if (!result.ok) {
         return res.status(400).json({ error: result.erro });
       }
       res.json(result);
     } catch (err: any) {
-      res.status(400).json({ error: err.message || 'Erro ao contabilizar amortizações do período.' });
+      return sendTenantError(res, err, 'Erro ao contabilizar amortizações do período.', 400);
     }
   });
 
   // 4. Reconciliação Bancária & Carteiras Móveis
-  app.get('/api/contabilidade/reconciliacao', (req: Request, res: Response) => {
+  app.get('/api/contabilidade/reconciliacao', requireAuthenticated, async (req: Request, res: Response) => {
     try {
       const periodo = req.query.periodo as string | undefined;
-      res.json(withTenantFinancialContext(req, false, () => getExtratosBancarios(periodo)));
-    } catch {
-      res.status(500).json({ error: 'Erro ao listar movimentos de extrato bancário.' });
+      res.json(await withTenantFinancialContextAsync(req, false, () => getExtratosBancarios(periodo)));
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao listar movimentos de extrato bancário.', 500);
     }
   });
 
-  app.post('/api/contabilidade/reconciliacao', (req: Request, res: Response) => {
+  app.post('/api/contabilidade/reconciliacao', requireAuthenticated, async (req: Request, res: Response) => {
     try {
       if (!req.body?.descricao_extrato || !String(req.body.descricao_extrato).trim()) {
         return res.status(400).json({ error: 'A descrição do movimento bancário é obrigatória.' });
       }
-      const novo = withTenantFinancialContext(req, true, () => addMovimentoExtratoBancario(req.body));
+      const novo = await withTenantFinancialContextAsync(req, true, () => addMovimentoExtratoBancario(req.body));
       res.json(novo);
     } catch (err: any) {
-      res.status(400).json({ error: err.message || 'Erro ao adicionar movimento de extrato.' });
+      return sendTenantError(res, err, 'Erro ao adicionar movimento de extrato.', 400);
     }
   });
 
-  app.put('/api/contabilidade/reconciliacao/:id', (req: Request, res: Response) => {
+  app.put('/api/contabilidade/reconciliacao/:id', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      const updated = withTenantFinancialContext(req, true, () =>
+      const updated = await withTenantFinancialContextAsync(req, true, () =>
         conciliarMovimentoBancario(req.params.id, req.body || {})
       );
       if (!updated) return res.status(404).json({ error: 'Movimento de extrato não encontrado.' });
       res.json(updated);
     } catch (err: any) {
-      res.status(400).json({ error: err.message || 'Erro ao conciliar movimento bancário.' });
+      return sendTenantError(res, err, 'Erro ao conciliar movimento bancário.', 400);
     }
   });
 
-  app.delete('/api/contabilidade/reconciliacao/:id', (req: Request, res: Response) => {
+  app.delete('/api/contabilidade/reconciliacao/:id', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      const ok = withTenantFinancialContext(req, true, () => deleteMovimentoExtratoBancario(req.params.id));
+      const ok = await withTenantFinancialContextAsync(req, true, () => deleteMovimentoExtratoBancario(req.params.id));
       if (!ok) return res.status(404).json({ error: 'Movimento de extrato não encontrado.' });
       res.json({ sucesso: true });
-    } catch {
-      res.status(500).json({ error: 'Erro ao eliminar movimento de extrato.' });
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao eliminar movimento de extrato.', 500);
     }
   });
 
   // 5. Dossier Fiscal, Obrigações AT/INSS & Fecho de Períodos
-  app.get('/api/contabilidade/obrigacoes', (req: Request, res: Response) => {
+  app.get('/api/contabilidade/obrigacoes', requireAuthenticated, async (req: Request, res: Response) => {
     try {
       const periodo = String(req.query.periodo || getCurrentPeriod());
-      res.json(withTenantFinancialContext(req, false, () => getObrigacoesFiscais(periodo)));
-    } catch {
-      res.status(500).json({ error: 'Erro ao consultar obrigações fiscais.' });
+      res.json(await withTenantFinancialContextAsync(req, false, () => getObrigacoesFiscais(periodo)));
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao consultar obrigações fiscais.', 500);
     }
   });
 
-  app.put('/api/contabilidade/obrigacoes/:id', (req: Request, res: Response) => {
+  app.put('/api/contabilidade/obrigacoes/:id', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      const updated = withTenantFinancialContext(req, true, () => atualizarObrigacaoFiscal(req.params.id, req.body || {}));
+      const updated = await withTenantFinancialContextAsync(req, true, () => atualizarObrigacaoFiscal(req.params.id, req.body || {}));
       if (!updated) return res.status(404).json({ error: 'Obrigação fiscal não encontrada.' });
       res.json(updated);
-    } catch {
-      res.status(500).json({ error: 'Erro ao atualizar obrigação fiscal.' });
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao atualizar obrigação fiscal.', 500);
     }
   });
 
-  app.get('/api/contabilidade/fecho-periodo', (req: Request, res: Response) => {
+  app.get('/api/contabilidade/fecho-periodo', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      res.json(withTenantFinancialContext(req, false, () => getPeriodosFecho()));
-    } catch {
-      res.status(500).json({ error: 'Erro ao consultar estados de fecho de período.' });
+      res.json(await withTenantFinancialContextAsync(req, false, () => getPeriodosFecho()));
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao consultar estados de fecho de período.', 500);
     }
   });
 
-  app.post('/api/contabilidade/fecho-periodo', (req: Request, res: Response) => {
+  app.post('/api/contabilidade/fecho-periodo', requireAuthenticated, async (req: Request, res: Response) => {
     try {
       const periodo = String(req.body?.periodo || getCurrentPeriod());
       const fechado = Boolean(req.body?.fechado);
-      const result = withTenantFinancialContext(req, true, (ctx) =>
+      const result = await withTenantFinancialContextAsync(req, true, (ctx) =>
         alternarFechoPeriodo(
           periodo,
           fechado,
@@ -14895,82 +15675,82 @@ Host: https://clickpay.co.mz
         )
       );
       res.json(result);
-    } catch {
-      res.status(500).json({ error: 'Erro ao atualizar estado de fecho do período.' });
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao atualizar estado de fecho do período.', 500);
     }
   });
 
   // 6. Orçamentação Empresarial & Rácios Económico-Financeiros
-  app.get('/api/contabilidade/orcamento', (req: Request, res: Response) => {
+  app.get('/api/contabilidade/orcamento', requireAuthenticated, async (req: Request, res: Response) => {
     try {
       const periodo = String(req.query.periodo || getCurrentPeriod());
-      res.json(withTenantFinancialContext(req, false, () => getOrcamentoComparativo(periodo)));
-    } catch {
-      res.status(500).json({ error: 'Erro ao calcular comparativo Orçado vs Realizado.' });
+      res.json(await withTenantFinancialContextAsync(req, false, () => getOrcamentoComparativo(periodo)));
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao calcular comparativo Orçado vs Realizado.', 500);
     }
   });
 
-  app.post('/api/contabilidade/orcamento', (req: Request, res: Response) => {
+  app.post('/api/contabilidade/orcamento', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      const saved = withTenantFinancialContext(req, true, () => salvarOrcamentoLinha(req.body));
+      const saved = await withTenantFinancialContextAsync(req, true, () => salvarOrcamentoLinha(req.body));
       res.json(saved);
     } catch (err: any) {
-      res.status(400).json({ error: err.message || 'Erro ao guardar meta orçamental.' });
+      return sendTenantError(res, err, 'Erro ao guardar meta orçamental.', 400);
     }
   });
 
-  app.delete('/api/contabilidade/orcamento/:id', (req: Request, res: Response) => {
+  app.delete('/api/contabilidade/orcamento/:id', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      const ok = withTenantFinancialContext(req, true, () => deleteOrcamentoLinha(req.params.id));
+      const ok = await withTenantFinancialContextAsync(req, true, () => deleteOrcamentoLinha(req.params.id));
       if (!ok) return res.status(404).json({ error: 'Rubrica orçamental não encontrada.' });
       res.json({ sucesso: true });
-    } catch {
-      res.status(500).json({ error: 'Erro ao eliminar rubrica orçamental.' });
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao eliminar rubrica orçamental.', 500);
     }
   });
 
-  app.get('/api/contabilidade/indicadores', (req: Request, res: Response) => {
+  app.get('/api/contabilidade/indicadores', requireAuthenticated, async (req: Request, res: Response) => {
     try {
       const periodo = String(req.query.periodo || getCurrentPeriod());
-      res.json(withTenantFinancialContext(req, false, () => getIndicadoresGestao(periodo)));
-    } catch {
-      res.status(500).json({ error: 'Erro ao calcular indicadores económico-financeiros.' });
+      res.json(await withTenantFinancialContextAsync(req, false, () => getIndicadoresGestao(periodo)));
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao calcular indicadores económico-financeiros.', 500);
     }
   });
 
   // 7. Centros de Custo Analíticos
-  app.get('/api/contabilidade/centros-custo', (req: Request, res: Response) => {
+  app.get('/api/contabilidade/centros-custo', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      res.json(withTenantFinancialContext(req, false, () => getCentrosCusto()));
-    } catch {
-      res.status(500).json({ error: 'Erro ao listar centros de custo.' });
+      res.json(await withTenantFinancialContextAsync(req, false, () => getCentrosCusto()));
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao listar centros de custo.', 500);
     }
   });
 
-  app.post('/api/contabilidade/centros-custo', (req: Request, res: Response) => {
+  app.post('/api/contabilidade/centros-custo', requireAuthenticated, async (req: Request, res: Response) => {
     try {
       if (!req.body?.nome || !String(req.body.nome).trim()) {
         return res.status(400).json({ error: 'Nome do centro de custo é obrigatório.' });
       }
-      const novo = withTenantFinancialContext(req, true, () => addCentroCusto(req.body));
+      const novo = await withTenantFinancialContextAsync(req, true, () => addCentroCusto(req.body));
       res.json(novo);
     } catch (err: any) {
-      res.status(400).json({ error: err.message || 'Erro ao criar centro de custo.' });
+      return sendTenantError(res, err, 'Erro ao criar centro de custo.', 400);
     }
   });
 
-  app.delete('/api/contabilidade/centros-custo/:id', (req: Request, res: Response) => {
+  app.delete('/api/contabilidade/centros-custo/:id', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      const ok = withTenantFinancialContext(req, true, () => deleteCentroCusto(req.params.id));
+      const ok = await withTenantFinancialContextAsync(req, true, () => deleteCentroCusto(req.params.id));
       if (!ok) return res.status(404).json({ error: 'Centro de custo não encontrado.' });
       res.json({ sucesso: true });
-    } catch {
-      res.status(500).json({ error: 'Erro ao eliminar centro de custo.' });
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao eliminar centro de custo.', 500);
     }
   });
 
   // 8. Reconciliação Bancária & Carteiras Móveis — Importação em Lote CSV
-  app.post('/api/contabilidade/reconciliacao/import-csv', (req: Request, res: Response) => {
+  app.post('/api/contabilidade/reconciliacao/import-csv', requireAuthenticated, async (req: Request, res: Response) => {
     try {
       const contaBancaria = String(req.body?.conta_bancaria || 'Millennium BIM (Conta Corrente)').trim().slice(0, 120);
       const periodoPadrao = String(req.body?.periodo || getCurrentPeriod()).trim();
@@ -14983,7 +15763,7 @@ Host: https://clickpay.co.mz
         return res.status(400).json({ error: 'Limite máximo de 500 linhas por importação CSV.' });
       }
 
-      const importados = withTenantFinancialContext(req, true, () => {
+      const importados = await withTenantFinancialContextAsync(req, true, () => {
         const added: any[] = [];
         for (const r of rows) {
           const desc = String(r?.descricao_extrato || '').trim().slice(0, 220);
@@ -15012,7 +15792,7 @@ Host: https://clickpay.co.mz
         movimentos: importados
       });
     } catch (err: any) {
-      return res.status(400).json({ error: err?.message || 'Erro ao importar movimentos do extrato CSV.' });
+      return sendTenantError(res, err, 'Erro ao importar movimentos do extrato CSV.', 400);
     }
   });
 
@@ -15108,29 +15888,33 @@ Host: https://clickpay.co.mz
     }
   });
 
-  app.get('/api/consultoria/documentos', (req: Request, res: Response) => {
+  app.get('/api/consultoria/documentos', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      const ctx = resolveTenantContext(req);
-      ensureTenantContainers(ctx.companyId);
-      const periodo = String(req.query.periodo || '').trim();
-      const docs = clientDocumentsByCompany[ctx.companyId] || [];
-      const filtered = (!periodo || periodo === 'todos' ? docs : docs.filter((d: any) => d.periodo === periodo))
-        .map((d: any) => {
-          const { fileDataUrl, ...rest } = d;
-          return {
-            ...rest,
-            hasAttachment: Boolean(d.hasAttachment || fileDataUrl)
-          };
-        });
+      const filtered = await runWithGlobalStoreLock(async () => {
+        const ctx = resolveTenantContext(req);
+        await ensureCompanyHydrated(req, ctx.companyId, ['treasury_records']);
+        ensureTenantContainers(ctx.companyId);
+        const periodo = String(req.query.periodo || '').trim();
+        const docs = clientDocumentsByCompany[ctx.companyId] || [];
+        return (!periodo || periodo === 'todos' ? docs : docs.filter((d: any) => d.periodo === periodo))
+          .map((d: any) => {
+            const { fileDataUrl, ...rest } = d;
+            return {
+              ...rest,
+              hasAttachment: Boolean(d.hasAttachment || fileDataUrl)
+            };
+          });
+      });
       return res.json(filtered);
-    } catch {
-      return res.status(500).json({ error: 'Erro ao listar documentos contabilísticos do cliente.' });
+    } catch (e: any) {
+      return sendTenantError(res, e, 'Erro ao listar documentos contabilísticos do cliente.', 500);
     }
   });
 
-  app.get('/api/consultoria/documentos/:id/anexo', async (req: Request, res: Response) => {
+  app.get('/api/consultoria/documentos/:id/anexo', requireAuthenticated, async (req: Request, res: Response) => {
     try {
       const ctx = resolveTenantContext(req);
+      await ensureCompanyHydrated(req, ctx.companyId, ['treasury_records']);
       ensureTenantContainers(ctx.companyId);
       const list = clientDocumentsByCompany[ctx.companyId] || [];
       const docItem = list.find((d: any) => d.id === req.params.id);
@@ -15153,190 +15937,248 @@ Host: https://clickpay.co.mz
         mimeType: docItem.mimeType || 'application/pdf',
         fileDataUrl
       });
-    } catch {
-      return res.status(500).json({ error: 'Erro ao obter anexo do documento.' });
+    } catch (e: any) {
+      return sendTenantError(res, e, 'Erro ao obter anexo do documento.', 500);
     }
   });
 
-  app.post('/api/consultoria/documentos', async (req: Request, res: Response) => {
+  app.post('/api/consultoria/documentos', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      const ctx = resolveTenantContext(req);
-      ensureTenantContainers(ctx.companyId);
-      const {
-        periodo,
-        titulo,
-        categoria,
-        valorMzn,
-        fornecedor,
-        fileName,
-        mimeType,
-        fileSizeBytes,
-        fileDataUrl,
-        notasContabilista
-      } = req.body || {};
+      const novo = await runWithGlobalStoreLock(async () => {
+        const ctx = resolveTenantContext(req);
+        await ensureCompanyHydrated(req, ctx.companyId, ['treasury_records']);
+        ensureTenantContainers(ctx.companyId);
+        const {
+          periodo,
+          titulo,
+          categoria,
+          valorMzn,
+          fornecedor,
+          fileName,
+          mimeType,
+          fileSizeBytes,
+          fileDataUrl,
+          notasContabilista
+        } = req.body || {};
 
-      const cleanTitle = String(titulo || '').trim().slice(0, 140);
-      if (!cleanTitle) {
-        return res.status(400).json({ error: 'Indique o título ou descrição do documento contabilístico.' });
-      }
-      const cleanDataUrl = typeof fileDataUrl === 'string' ? fileDataUrl.trim() : '';
-      if (cleanDataUrl.length > 3_200_000) {
-        return res.status(400).json({ error: 'O ficheiro excede o limite máximo permitido (~2.2 MB). Comprima o PDF ou imagem.' });
-      }
-      if (!isSafeDocumentDataUrl(cleanDataUrl)) {
-        return res.status(400).json({ error: 'Formato de ficheiro não suportado. Use PDF, PNG, JPG, CSV ou XLSX.' });
-      }
-
-      const validCats = ['Fatura_Compra', 'Recibo_Despesa', 'Extrato_Bancario', 'Guia_AT_INSS', 'Contrato', 'Outro'];
-      const cleanCat = validCats.includes(String(categoria)) ? String(categoria) : 'Fatura_Compra';
-      const nowIso = new Date().toISOString();
-      const docId = `doc_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
-
-      if (cleanDataUrl) {
-        const attachmentPath = resolveDocAttachmentPath(docId);
-        if (attachmentPath) {
-          await fs.promises.writeFile(attachmentPath, cleanDataUrl, { encoding: 'utf8', mode: 0o600 });
+        const cleanTitle = String(titulo || '').trim().slice(0, 140);
+        if (!cleanTitle) {
+          throw Object.assign(new Error('Indique o título ou descrição do documento contabilístico.'), { statusCode: 400 });
         }
-      }
+        const cleanDataUrl = typeof fileDataUrl === 'string' ? fileDataUrl.trim() : '';
+        if (cleanDataUrl.length > 3_200_000) {
+          throw Object.assign(new Error('O ficheiro excede o limite máximo permitido (~2.2 MB). Comprima o PDF ou imagem.'), { statusCode: 400 });
+        }
+        if (!isSafeDocumentDataUrl(cleanDataUrl)) {
+          throw Object.assign(new Error('Formato de ficheiro não suportado. Use PDF, PNG, JPG, CSV ou XLSX.'), { statusCode: 400 });
+        }
 
-      const novo = {
-        id: docId,
-        companyId: ctx.companyId,
-        periodo: String(periodo || getCurrentPeriod()).trim(),
-        titulo: cleanTitle,
-        categoria: cleanCat,
-        valorMzn: Math.round((Number(valorMzn) || 0) * 100) / 100,
-        fornecedor: String(fornecedor || '').trim().slice(0, 120),
-        fileName: String(fileName || 'documento.pdf').trim().slice(0, 140),
-        mimeType: String(mimeType || 'application/pdf').trim().slice(0, 100),
-        fileSizeBytes: Math.max(0, Number(fileSizeBytes) || 0),
-        hasAttachment: Boolean(cleanDataUrl),
-        status: 'PENDENTE',
-        notasContabilista: String(notasContabilista || '').trim().slice(0, 400),
-        enviadoPor: ctx.session?.email || ctx.company.email || 'Cliente',
-        criadoEm: nowIso,
-        atualizadoEm: nowIso
-      };
+        const validCats = ['Fatura_Compra', 'Recibo_Despesa', 'Extrato_Bancario', 'Guia_AT_INSS', 'Contrato', 'Outro'];
+        const cleanCat = validCats.includes(String(categoria)) ? String(categoria) : 'Fatura_Compra';
+        const nowIso = new Date().toISOString();
+        const docId = `doc_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
 
-      clientDocumentsByCompany[ctx.companyId].unshift(novo);
-      saveRuntimeState();
+        const created = {
+          id: docId,
+          companyId: ctx.companyId,
+          periodo: String(periodo || getCurrentPeriod()).trim(),
+          titulo: cleanTitle,
+          categoria: cleanCat,
+          valorMzn: Math.round((Number(valorMzn) || 0) * 100) / 100,
+          fornecedor: String(fornecedor || '').trim().slice(0, 120),
+          fileName: String(fileName || 'documento.pdf').trim().slice(0, 140),
+          mimeType: String(mimeType || 'application/pdf').trim().slice(0, 100),
+          fileSizeBytes: Math.max(0, Number(fileSizeBytes) || 0),
+          hasAttachment: Boolean(cleanDataUrl),
+          status: 'PENDENTE',
+          notasContabilista: String(notasContabilista || '').trim().slice(0, 400),
+          enviadoPor: ctx.session?.email || ctx.company.email || 'Cliente',
+          criadoEm: nowIso,
+          atualizadoEm: nowIso
+        };
+
+        const prevDocs = cloneJson(clientDocumentsByCompany[ctx.companyId] || []);
+        clientDocumentsByCompany[ctx.companyId].unshift(created);
+
+        const persistRes = await persistCompanyDelta(req, ctx, {
+          upserts: [
+            { subcollection: 'treasury_records', id: created.id, recordType: 'client_doc', data: created }
+          ]
+        });
+        if (!persistRes.ok) {
+          clientDocumentsByCompany[ctx.companyId] = prevDocs;
+          throw new FirestorePersistenceHttpError(persistRes.statusCode, persistRes.error || 'Erro ao gravar documento no Firestore.', persistRes.code);
+        }
+
+        if (cleanDataUrl) {
+          const attachmentPath = resolveDocAttachmentPath(docId);
+          if (attachmentPath) {
+            await fs.promises.writeFile(attachmentPath, cleanDataUrl, { encoding: 'utf8', mode: 0o600 });
+          }
+        }
+        return created;
+      });
       return res.json(novo);
     } catch (err: any) {
-      return res.status(400).json({ error: err?.message || 'Erro ao enviar documento para a contabilidade.' });
+      return sendTenantError(res, err, 'Erro ao enviar documento para a contabilidade.', 400);
     }
   });
 
-  app.patch('/api/consultoria/documentos/:id', requireSuperAdmin, (req: Request, res: Response) => {
+  app.patch('/api/consultoria/documentos/:id', requireSuperAdmin, async (req: Request, res: Response) => {
     try {
-      const ctx = resolveTenantContext(req);
-      ensureTenantContainers(ctx.companyId);
-      const list = clientDocumentsByCompany[ctx.companyId] || [];
-      const doc = list.find((d: any) => d.id === req.params.id);
-      if (!doc) {
-        return res.status(404).json({ error: 'Documento não encontrado.' });
-      }
-      const validStatuses = ['PENDENTE', 'EM_REVISAO', 'CONTABILIZADO', 'REJEITADO'];
-      if (req.body?.status && validStatuses.includes(String(req.body.status))) {
-        doc.status = String(req.body.status);
-      }
-      if (typeof req.body?.notasContabilista === 'string') {
-        doc.notasContabilista = req.body.notasContabilista.trim().slice(0, 400);
-      }
-      if (typeof req.body?.lancamentoId === 'string') {
-        doc.lancamentoId = req.body.lancamentoId.trim().slice(0, 80);
-      }
-      doc.atualizadoEm = new Date().toISOString();
-      saveRuntimeState();
-      return res.json(doc);
-    } catch {
-      return res.status(500).json({ error: 'Erro ao atualizar estado do documento.' });
+      const updated = await runWithGlobalStoreLock(async () => {
+        const ctx = resolveTenantContext(req);
+        await ensureCompanyHydrated(req, ctx.companyId, ['treasury_records']);
+        ensureTenantContainers(ctx.companyId);
+        const list = clientDocumentsByCompany[ctx.companyId] || [];
+        const doc = list.find((d: any) => d.id === req.params.id);
+        if (!doc) {
+          throw Object.assign(new Error('Documento não encontrado.'), { statusCode: 404 });
+        }
+        const prevDoc = cloneJson(doc);
+        const validStatuses = ['PENDENTE', 'EM_REVISAO', 'CONTABILIZADO', 'REJEITADO'];
+        if (req.body?.status && validStatuses.includes(String(req.body.status))) {
+          doc.status = String(req.body.status);
+        }
+        if (typeof req.body?.notasContabilista === 'string') {
+          doc.notasContabilista = req.body.notasContabilista.trim().slice(0, 400);
+        }
+        if (typeof req.body?.lancamentoId === 'string') {
+          doc.lancamentoId = req.body.lancamentoId.trim().slice(0, 80);
+        }
+        doc.atualizadoEm = new Date().toISOString();
+
+        const persistRes = await persistCompanyDelta(req, ctx, {
+          upserts: [
+            { subcollection: 'treasury_records', id: doc.id, recordType: 'client_doc', data: doc }
+          ]
+        });
+        if (!persistRes.ok) {
+          Object.assign(doc, prevDoc);
+          throw new FirestorePersistenceHttpError(persistRes.statusCode, persistRes.error || 'Erro ao atualizar documento no Firestore.', persistRes.code);
+        }
+        return doc;
+      });
+      return res.json(updated);
+    } catch (e: any) {
+      return sendTenantError(res, e, 'Erro ao atualizar estado do documento.', 500);
     }
   });
 
-  app.delete('/api/consultoria/documentos/:id', (req: Request, res: Response) => {
+  app.delete('/api/consultoria/documentos/:id', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      const ctx = resolveTenantContext(req);
-      ensureTenantContainers(ctx.companyId);
-      const list = clientDocumentsByCompany[ctx.companyId] || [];
-      const idx = list.findIndex((d: any) => d.id === req.params.id);
-      if (idx === -1) {
-        return res.status(404).json({ error: 'Documento não encontrado.' });
-      }
-      if (!isVerifiedFounderSession(ctx.session) && list[idx]?.status === 'CONTABILIZADO') {
-        return res.status(403).json({ error: 'Documentos já contabilizados não podem ser removidos pelo cliente.' });
-      }
-      const [removed] = list.splice(idx, 1);
-      if (removed?.id) {
-        deleteDocAttachmentFile(String(removed.id));
-      }
-      saveRuntimeState();
+      await runWithGlobalStoreLock(async () => {
+        const ctx = resolveTenantContext(req);
+        await ensureCompanyHydrated(req, ctx.companyId, ['treasury_records']);
+        ensureTenantContainers(ctx.companyId);
+        const list = clientDocumentsByCompany[ctx.companyId] || [];
+        const idx = list.findIndex((d: any) => d.id === req.params.id);
+        if (idx === -1) {
+          throw Object.assign(new Error('Documento não encontrado.'), { statusCode: 404 });
+        }
+        if (!isVerifiedFounderSession(ctx.session) && list[idx]?.status === 'CONTABILIZADO') {
+          throw Object.assign(new Error('Documentos já contabilizados não podem ser removidos pelo cliente.'), { statusCode: 403 });
+        }
+        const prevDocs = cloneJson(list);
+        const [removed] = list.splice(idx, 1);
+
+        const persistRes = await persistCompanyDelta(req, ctx, {
+          deletes: [{ subcollection: 'treasury_records', id: String(removed.id) }]
+        });
+        if (!persistRes.ok) {
+          clientDocumentsByCompany[ctx.companyId] = prevDocs;
+          throw new FirestorePersistenceHttpError(persistRes.statusCode, persistRes.error || 'Erro ao remover documento no Firestore.', persistRes.code);
+        }
+        if (removed?.id) {
+          deleteDocAttachmentFile(String(removed.id));
+        }
+      });
       return res.json({ sucesso: true });
-    } catch {
-      return res.status(500).json({ error: 'Erro ao remover documento.' });
+    } catch (e: any) {
+      return sendTenantError(res, e, 'Erro ao remover documento.', 500);
     }
   });
 
-  app.get('/api/consultoria/avenca', requireSuperAdmin, (req: Request, res: Response) => {
+  app.get('/api/consultoria/avenca', requireSuperAdmin, async (req: Request, res: Response) => {
     try {
-      const ctx = resolveTenantContext(req);
-      const canSeeAll = isConsultantOrFounder(req, ctx);
-      const requestedId = String(req.query.companyId || '').trim();
-      const targetId =
-        canSeeAll && requestedId && baseDadosClientes.some(c => c.id === requestedId)
-          ? requestedId
-          : ctx.companyId;
-      ensureTenantContainers(targetId);
-      return res.json(retainerBillingByCompany[targetId]);
-    } catch {
-      return res.status(500).json({ error: 'Erro ao obter configuração de avença.' });
+      const avenca = await runWithGlobalStoreLock(async () => {
+        const ctx = resolveTenantContext(req);
+        const canSeeAll = isConsultantOrFounder(req, ctx);
+        const requestedId = String(req.query.companyId || '').trim();
+        const targetId =
+          canSeeAll && requestedId && baseDadosClientes.some(c => c.id === requestedId)
+            ? requestedId
+            : ctx.companyId;
+        await ensureCompanyHydrated(req, targetId, ['treasury_records']);
+        ensureTenantContainers(targetId);
+        return cloneJson(retainerBillingByCompany[targetId]);
+      });
+      return res.json(avenca);
+    } catch (e: any) {
+      return sendTenantError(res, e, 'Erro ao obter configuração de avença.', 500);
     }
   });
 
-  app.post('/api/consultoria/avenca', requireSuperAdmin, (req: Request, res: Response) => {
+  app.post('/api/consultoria/avenca', requireSuperAdmin, async (req: Request, res: Response) => {
     try {
-      const ctx = resolveTenantContext(req);
-      const canSeeAll = isConsultantOrFounder(req, ctx);
-      const requestedId = String(req.body?.targetCompanyId || '').trim();
-      const targetId =
-        canSeeAll && requestedId && baseDadosClientes.some(c => c.id === requestedId)
-          ? requestedId
-          : ctx.companyId;
-      ensureTenantContainers(targetId);
-      const current = retainerBillingByCompany[targetId];
-      const {
-        pacoteNome,
-        valorMensalMzn,
-        diaVencimento,
-        msisdnCobranca,
-        metodoPreferido,
-        tecnicoResponsavel,
-        revisorOcam,
-        ativo
-      } = req.body || {};
+      const saved = await runWithGlobalStoreLock(async () => {
+        const ctx = resolveTenantContext(req);
+        const canSeeAll = isConsultantOrFounder(req, ctx);
+        const requestedId = String(req.body?.targetCompanyId || '').trim();
+        const targetId =
+          canSeeAll && requestedId && baseDadosClientes.some(c => c.id === requestedId)
+            ? requestedId
+            : ctx.companyId;
+        await ensureCompanyHydrated(req, targetId, ['treasury_records']);
+        ensureTenantContainers(targetId);
+        const current = retainerBillingByCompany[targetId];
+        const prev = cloneJson(current);
+        const {
+          pacoteNome,
+          valorMensalMzn,
+          diaVencimento,
+          msisdnCobranca,
+          metodoPreferido,
+          tecnicoResponsavel,
+          revisorOcam,
+          ativo
+        } = req.body || {};
 
-      const cleanValor = Math.max(0, Math.round((Number(valorMensalMzn) || 0) * 100) / 100);
-      const cleanDia = Math.min(28, Math.max(1, Math.round(Number(diaVencimento) || 5)));
-      const cleanMetodo = ['MPESA_C2B', 'DEBITO_DIRETO', 'TRANSFERENCIA'].includes(String(metodoPreferido))
-        ? String(metodoPreferido)
-        : current.metodoPreferido;
+        const cleanValor = Math.max(0, Math.round((Number(valorMensalMzn) || 0) * 100) / 100);
+        const cleanDia = Math.min(28, Math.max(1, Math.round(Number(diaVencimento) || 5)));
+        const cleanMetodo = ['MPESA_C2B', 'DEBITO_DIRETO', 'TRANSFERENCIA'].includes(String(metodoPreferido))
+          ? String(metodoPreferido)
+          : current.metodoPreferido;
 
-      retainerBillingByCompany[targetId] = {
-        ...current,
-        pacoteNome: String(pacoteNome || current.pacoteNome || 'Avença Contabilidade PME').trim().slice(0, 100),
-        valorMensalMzn: cleanValor,
-        diaVencimento: cleanDia,
-        msisdnCobranca: String(msisdnCobranca ?? current.msisdnCobranca ?? '').trim().slice(0, 20),
-        metodoPreferido: cleanMetodo,
-        tecnicoResponsavel: String(tecnicoResponsavel ?? current.tecnicoResponsavel ?? 'Equipa Contabilidade').trim().slice(0, 80),
-        revisorOcam: String(revisorOcam ?? current.revisorOcam ?? 'Contabilista Certificado OCAM').trim().slice(0, 80),
-        ativo: ativo !== undefined ? Boolean(ativo) : current.ativo,
-        atualizadoEm: new Date().toISOString()
-      };
+        const nextRetainer = {
+          ...current,
+          pacoteNome: String(pacoteNome || current.pacoteNome || 'Avença Contabilidade PME').trim().slice(0, 100),
+          valorMensalMzn: cleanValor,
+          diaVencimento: cleanDia,
+          msisdnCobranca: String(msisdnCobranca ?? current.msisdnCobranca ?? '').trim().slice(0, 20),
+          metodoPreferido: cleanMetodo,
+          tecnicoResponsavel: String(tecnicoResponsavel ?? current.tecnicoResponsavel ?? 'Equipa Contabilidade').trim().slice(0, 80),
+          revisorOcam: String(revisorOcam ?? current.revisorOcam ?? 'Contabilista Certificado OCAM').trim().slice(0, 80),
+          ativo: ativo !== undefined ? Boolean(ativo) : current.ativo,
+          atualizadoEm: new Date().toISOString()
+        };
 
-      saveRuntimeState();
-      return res.json(retainerBillingByCompany[targetId]);
+        retainerBillingByCompany[targetId] = nextRetainer;
+        const targetComp = baseDadosClientes.find(c => c.id === targetId) || ctx.company;
+        const persistRes = await persistCompanyDelta(req, { ...ctx, companyId: targetId, company: targetComp }, {
+          upserts: [
+            { subcollection: 'treasury_records', id: 'retainer_billing_state', recordType: 'retainer', data: nextRetainer }
+          ]
+        });
+        if (!persistRes.ok) {
+          retainerBillingByCompany[targetId] = prev;
+          throw new FirestorePersistenceHttpError(persistRes.statusCode, persistRes.error || 'Erro ao gravar avença no Firestore.', persistRes.code);
+        }
+        return nextRetainer;
+      });
+      return res.json(saved);
     } catch (err: any) {
-      return res.status(400).json({ error: err?.message || 'Erro ao guardar configuração da avença.' });
+      return sendTenantError(res, err, 'Erro ao guardar configuração da avença.', 400);
     }
   });
 

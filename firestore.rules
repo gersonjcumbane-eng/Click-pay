@@ -31,8 +31,6 @@ service cloud.firestore {
     function isFounderTargetEmail(email) {
       return email is string && email.lower() in [
         "gersonjcumbane@gmail.com",
-        "admin@clickpay.co.mz",
-        "admin@payrolltech.co.mz",
         "click@payrolltech.co.mz"
       ];
     }
@@ -47,6 +45,50 @@ service cloud.firestore {
       return isVerifiedFounder() || (
         isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
+    }
+
+    function hasAuthEmail() {
+      return isSignedIn() && request.auth.token.email is string && request.auth.token.email.size() > 0;
+    }
+
+    function isCoreTenantOwner(companyId) {
+      return hasAuthEmail() && (
+        (companyId == 'cli_mariah' && request.auth.token.email.lower() == 'mariah@clickpay.co.mz') ||
+        (companyId == 'cli_prototipo' && request.auth.token.email.lower() == 'prototipo@gmail.com')
+      );
+    }
+
+    function isTenantOwnerViaProfileOrClient(companyId) {
+      return isSignedIn() && (
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          && ('companyId' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.companyId == companyId) ||
+        (hasAuthEmail()
+          && exists(/databases/$(database)/documents/companies/$(companyId))
+          && ('email' in get(/databases/$(database)/documents/companies/$(companyId)).data)
+          && get(/databases/$(database)/documents/companies/$(companyId)).data.email is string
+          && get(/databases/$(database)/documents/companies/$(companyId)).data.email.lower() == request.auth.token.email.lower()) ||
+        (hasAuthEmail()
+          && exists(/databases/$(database)/documents/erp_clients/$(companyId))
+          && ('email' in get(/databases/$(database)/documents/erp_clients/$(companyId)).data)
+          && get(/databases/$(database)/documents/erp_clients/$(companyId)).data.email is string
+          && get(/databases/$(database)/documents/erp_clients/$(companyId)).data.email.lower() == request.auth.token.email.lower())
+      );
+    }
+
+    function canAccessCompanyData(companyId) {
+      return isSuperAdmin() || isCoreTenantOwner(companyId) || isTenantOwnerViaProfileOrClient(companyId);
+    }
+
+    function isValidTenantEnvelope(data, companyId, docId, allowedTypes) {
+      return data.keys().hasAll(['id', 'companyId', 'recordType', 'payloadJson', 'updatedAt', 'updatedBy'])
+        && data.keys().hasOnly(['id', 'companyId', 'recordType', 'payloadJson', 'updatedAt', 'updatedBy'])
+        && data.id is string && data.id == docId && isValidId(data.id)
+        && data.companyId is string && data.companyId == companyId && isValidId(data.companyId)
+        && data.recordType is string && data.recordType in allowedTypes
+        && data.payloadJson is string && data.payloadJson.size() > 0 && data.payloadJson.size() <= 800000
+        && data.updatedAt is string && data.updatedAt.size() > 0 && data.updatedAt.size() <= 64
+        && data.updatedBy is string && data.updatedBy.size() > 0 && data.updatedBy.size() <= 256;
     }
 
     // User entity validator
@@ -343,15 +385,119 @@ service cloud.firestore {
 
     // /companies/{companyId}
     match /companies/{companyId} {
-      allow get: if isValidId(companyId) && (isSuperAdmin() || (isSignedIn() && resource.data.email == request.auth.token.email));
-      allow list: if isVerifiedFounder() || (isSignedIn() && resource.data.email == request.auth.token.email);
+      allow get: if isValidId(companyId) && (isSuperAdmin() || isCoreTenantOwner(companyId) || (hasAuthEmail() && resource.data.email is string && resource.data.email.lower() == request.auth.token.email.lower()));
+      allow list: if isVerifiedFounder() || (hasAuthEmail() && resource.data.email is string && resource.data.email.lower() == request.auth.token.email.lower());
       allow create: if isValidId(companyId) && isValidCompanyProfile(incoming())
-        && (isSuperAdmin() || (companyId != 'cli_founders' && (!('id' in incoming()) || incoming().id != 'cli_founders') && (!('email' in incoming()) || !isFounderTargetEmail(incoming().email)) && (!('status' in incoming()) || incoming().status == 'pendente')));
+        && (isSuperAdmin() || (companyId != 'cli_founders' && (!('id' in incoming()) || incoming().id != 'cli_founders') && (!('email' in incoming()) || !isFounderTargetEmail(incoming().email)) && (isCoreTenantOwner(companyId) || !('status' in incoming()) || incoming().status == 'pendente')));
       allow update: if isValidId(companyId) && isValidCompanyProfile(incoming()) && (
         isSuperAdmin() ||
-        (companyId != 'cli_founders' && isSignedIn() && existing().email == request.auth.token.email && incoming().status == existing().status && incoming().diff(existing()).affectedKeys().hasOnly(['nome', 'nuit', 'endereco', 'pais', 'provincia', 'distrito', 'regime_iva', 'nuel', 'telefone', 'logo', 'updatedAt']))
+        (companyId != 'cli_founders' && (isCoreTenantOwner(companyId) || (hasAuthEmail() && existing().email is string && existing().email.lower() == request.auth.token.email.lower())) && incoming().status == existing().status && incoming().diff(existing()).affectedKeys().hasOnly(['nome', 'nuit', 'endereco', 'pais', 'provincia', 'distrito', 'regime_iva', 'sector_negocio', 'tamanho_empresa', 'regime_fiscal_pme', 'nuel', 'telefone', 'logo', 'updatedAt']))
       );
       allow delete: if isSuperAdmin();
+
+      match /employees/{recordId} {
+        allow get: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId);
+        allow list: if isValidId(companyId) && canAccessCompanyData(companyId);
+        allow create: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId) && isValidTenantEnvelope(incoming(), companyId, recordId, ['employee']);
+        allow update: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId) && isValidTenantEnvelope(incoming(), companyId, recordId, ['employee']) && incoming().diff(existing()).affectedKeys().hasOnly(['payloadJson', 'updatedAt', 'updatedBy']);
+        allow delete: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId);
+      }
+
+      match /contratos/{recordId} {
+        allow get: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId);
+        allow list: if isValidId(companyId) && canAccessCompanyData(companyId);
+        allow create: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId) && isValidTenantEnvelope(incoming(), companyId, recordId, ['contrato']);
+        allow update: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId) && isValidTenantEnvelope(incoming(), companyId, recordId, ['contrato']) && incoming().diff(existing()).affectedKeys().hasOnly(['payloadJson', 'updatedAt', 'updatedBy']);
+        allow delete: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId);
+      }
+
+      match /terceiros/{recordId} {
+        allow get: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId);
+        allow list: if isValidId(companyId) && canAccessCompanyData(companyId);
+        allow create: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId) && isValidTenantEnvelope(incoming(), companyId, recordId, ['terceiro']);
+        allow update: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId) && isValidTenantEnvelope(incoming(), companyId, recordId, ['terceiro']) && incoming().diff(existing()).affectedKeys().hasOnly(['payloadJson', 'updatedAt', 'updatedBy']);
+        allow delete: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId);
+      }
+
+      match /artigos/{recordId} {
+        allow get: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId);
+        allow list: if isValidId(companyId) && canAccessCompanyData(companyId);
+        allow create: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId) && isValidTenantEnvelope(incoming(), companyId, recordId, ['artigo']);
+        allow update: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId) && isValidTenantEnvelope(incoming(), companyId, recordId, ['artigo']) && incoming().diff(existing()).affectedKeys().hasOnly(['payloadJson', 'updatedAt', 'updatedBy']);
+        allow delete: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId);
+      }
+
+      match /vendas/{recordId} {
+        allow get: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId);
+        allow list: if isValidId(companyId) && canAccessCompanyData(companyId);
+        allow create: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId) && isValidTenantEnvelope(incoming(), companyId, recordId, ['venda']);
+        allow update: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId) && isValidTenantEnvelope(incoming(), companyId, recordId, ['venda']) && incoming().diff(existing()).affectedKeys().hasOnly(['payloadJson', 'updatedAt', 'updatedBy']);
+        allow delete: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId);
+      }
+
+      match /compras/{recordId} {
+        allow get: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId);
+        allow list: if isValidId(companyId) && canAccessCompanyData(companyId);
+        allow create: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId) && isValidTenantEnvelope(incoming(), companyId, recordId, ['compra']);
+        allow update: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId) && isValidTenantEnvelope(incoming(), companyId, recordId, ['compra']) && incoming().diff(existing()).affectedKeys().hasOnly(['payloadJson', 'updatedAt', 'updatedBy']);
+        allow delete: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId);
+      }
+
+      match /caixa/{recordId} {
+        allow get: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId);
+        allow list: if isValidId(companyId) && canAccessCompanyData(companyId);
+        allow create: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId) && isValidTenantEnvelope(incoming(), companyId, recordId, ['caixa']);
+        allow update: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId) && isValidTenantEnvelope(incoming(), companyId, recordId, ['caixa']) && incoming().diff(existing()).affectedKeys().hasOnly(['payloadJson', 'updatedAt', 'updatedBy']);
+        allow delete: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId);
+      }
+
+      match /payment_logs/{recordId} {
+        allow get: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId);
+        allow list: if isValidId(companyId) && canAccessCompanyData(companyId);
+        allow create: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId) && isValidTenantEnvelope(incoming(), companyId, recordId, ['payment_log']);
+        allow update: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId) && isValidTenantEnvelope(incoming(), companyId, recordId, ['payment_log']) && incoming().diff(existing()).affectedKeys().hasOnly(['payloadJson', 'updatedAt', 'updatedBy']);
+        allow delete: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId);
+      }
+
+      match /vales/{recordId} {
+        allow get: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId);
+        allow list: if isValidId(companyId) && canAccessCompanyData(companyId);
+        allow create: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId) && isValidTenantEnvelope(incoming(), companyId, recordId, ['vale']);
+        allow update: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId) && isValidTenantEnvelope(incoming(), companyId, recordId, ['vale']) && incoming().diff(existing()).affectedKeys().hasOnly(['payloadJson', 'updatedAt', 'updatedBy']);
+        allow delete: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId);
+      }
+
+      match /crm_records/{recordId} {
+        allow get: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId);
+        allow list: if isValidId(companyId) && canAccessCompanyData(companyId);
+        allow create: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId) && isValidTenantEnvelope(incoming(), companyId, recordId, ['lead', 'proposta', 'contrato_comercial']);
+        allow update: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId) && isValidTenantEnvelope(incoming(), companyId, recordId, ['lead', 'proposta', 'contrato_comercial']) && incoming().diff(existing()).affectedKeys().hasOnly(['payloadJson', 'updatedAt', 'updatedBy']);
+        allow delete: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId);
+      }
+
+      match /accounting_records/{recordId} {
+        allow get: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId);
+        allow list: if isValidId(companyId) && canAccessCompanyData(companyId);
+        allow create: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId) && isValidTenantEnvelope(incoming(), companyId, recordId, ['centro_custo', 'lancamento', 'ativo', 'extrato', 'obrigacao', 'fecho', 'orcamento']);
+        allow update: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId) && isValidTenantEnvelope(incoming(), companyId, recordId, ['centro_custo', 'lancamento', 'ativo', 'extrato', 'obrigacao', 'fecho', 'orcamento']) && incoming().diff(existing()).affectedKeys().hasOnly(['payloadJson', 'updatedAt', 'updatedBy']);
+        allow delete: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId);
+      }
+
+      match /treasury_records/{recordId} {
+        allow get: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId);
+        allow list: if isValidId(companyId) && canAccessCompanyData(companyId);
+        allow create: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId) && isValidTenantEnvelope(incoming(), companyId, recordId, ['wallet', 'bank_accounts', 'historico', 'retainer', 'alert', 'audit_log', 'client_doc']);
+        allow update: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId) && isValidTenantEnvelope(incoming(), companyId, recordId, ['wallet', 'bank_accounts', 'historico', 'retainer', 'alert', 'audit_log', 'client_doc']) && incoming().diff(existing()).affectedKeys().hasOnly(['payloadJson', 'updatedAt', 'updatedBy']);
+        allow delete: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId);
+      }
+
+      match /settings/{recordId} {
+        allow get: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId);
+        allow list: if isValidId(companyId) && canAccessCompanyData(companyId);
+        allow create: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId) && isValidTenantEnvelope(incoming(), companyId, recordId, ['fiscal_config', 'company_ext']);
+        allow update: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId) && isValidTenantEnvelope(incoming(), companyId, recordId, ['fiscal_config', 'company_ext']) && incoming().diff(existing()).affectedKeys().hasOnly(['payloadJson', 'updatedAt', 'updatedBy']);
+        allow delete: if isValidId(companyId) && isValidId(recordId) && canAccessCompanyData(companyId);
+      }
     }
 
     // /support_tickets/{ticketId}

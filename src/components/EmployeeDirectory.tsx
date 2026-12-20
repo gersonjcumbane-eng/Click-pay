@@ -39,7 +39,7 @@ import { useToast, useConfirm } from '../context/ToastContext';
 import { Employee, CompanyData } from '../types';
 import { calcularFolhaSalario, getEmpFaltasInjustificadas } from '../db_tax';
 import { scanFileForMalware } from '../lib/security';
-import { getAuthHeaders, PAYMENTS_MODULE_LOCKED } from '../lib/authSession';
+import { getAuthHeaders, syncActiveFirebaseToken, PAYMENTS_MODULE_LOCKED } from '../lib/authSession';
 import { downloadOrFallbackPdf, generatePayslipPdfBlob } from '../lib/clientPdf';
 import PayslipA4Modal, { PayslipA4Data } from './PayslipA4Modal';
 
@@ -151,9 +151,9 @@ export const getDefaultDayStatus = (day: number, period: string): 'Presenca' | '
 interface EmployeeDirectoryProps {
   employees: Employee[];
   company: CompanyData;
-  onAdd: (emp: Omit<Employee, 'id'>) => Promise<void>;
-  onUpdate: (id: string, emp: Partial<Employee>) => Promise<void>;
-  onDelete: (id: string) => Promise<void>;
+  onAdd: (emp: Omit<Employee, 'id'>) => Promise<boolean>;
+  onUpdate: (id: string, emp: Partial<Employee>) => Promise<boolean>;
+  onDelete: (id: string) => Promise<boolean>;
   selectedPeriod: string;
   onReload: () => void;
   onReset?: () => Promise<void>;
@@ -307,6 +307,7 @@ export default function EmployeeDirectory({
         }
       }, 700);
 
+      await syncActiveFirebaseToken(false);
       const res = await fetch('/api/employees/upload-parse', {
         method: 'POST',
         headers: getAuthHeaders({
@@ -321,9 +322,13 @@ export default function EmployeeDirectory({
 
       if (intervalId) clearInterval(intervalId);
 
+      const isJson = (res.headers.get('content-type') || '').includes('application/json');
+      if (!isJson) {
+        throw new Error('Resposta inválida do servidor ao processar o ficheiro.');
+      }
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || 'Erro ao processar ficheiro com a Inteligência Artificial.');
+        throw new Error(data.erro || data.error || 'Erro ao processar ficheiro com o servidor.');
       }
 
       if (data.sucesso) {
@@ -573,12 +578,21 @@ export default function EmployeeDirectory({
       carteira_movel: carteiraMovel
     };
 
+    let ok = false;
     if (editingEmp) {
-      await onUpdate(editingEmp.id, payload);
-      showSuccess(`Colaborador ${nome} atualizado com sucesso!`);
+      ok = await onUpdate(editingEmp.id, payload);
+      if (ok) {
+        showSuccess(`Colaborador ${nome} atualizado com sucesso!`);
+      }
     } else {
-      await onAdd(payload);
-      showSuccess(`Novo colaborador ${nome} adicionado com sucesso!`);
+      ok = await onAdd(payload);
+      if (ok) {
+        showSuccess(`Novo colaborador ${nome} adicionado com sucesso!`);
+      }
+    }
+
+    if (!ok) {
+      return;
     }
 
     setShowAddForm(false);
@@ -593,6 +607,7 @@ export default function EmployeeDirectory({
       const endpoint = PAYMENTS_MODULE_LOCKED
         ? '/api/payroll/simular-recibo'
         : '/api/payroll/process-and-pay';
+      await syncActiveFirebaseToken(false);
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
@@ -605,38 +620,20 @@ export default function EmployeeDirectory({
       });
 
       const isJson = (res.headers.get('content-type') || '').includes('application/json');
-      if (isJson) {
-        const data = await res.json();
-        if (data.sucesso) {
-          setCalcResult(data);
-          onReload();
-          return;
-        }
+      if (!isJson) {
+        showError('Resposta inválida do servidor ao gerar recibo salarial.');
+        return;
+      }
+      const data = await res.json();
+      if (!res.ok || !data.sucesso) {
         showError(data.error || data.erro || 'Erro ao gerar recibo salarial.');
         return;
       }
-
-      // Fallback estático (Firebase Hosting / offline) — apenas cálculo & emissão PDF (sem liquidação/pagamento)
-      const calc = calcularFolhaSalario(emp.salario_base, diasFaltas, emp.numero_dependentes || 0);
-      calc.periodo = selectedPeriod;
-
-      setCalcResult({
-        sucesso: true,
-        mensagem: `Recibo calculado para ${emp.nome}.`,
-        detalhesSalario: calc,
-        linkFicheiro: `/download/recibo_${emp.id}_${selectedPeriod.replace(/\s+/g, '_')}.pdf`
-      });
+      setCalcResult(data);
       onReload();
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
-      const calc = calcularFolhaSalario(emp.salario_base, diasFaltas, emp.numero_dependentes || 0);
-      calc.periodo = selectedPeriod;
-      setCalcResult({
-        sucesso: true,
-        mensagem: `Recibo calculado localmente para ${emp.nome}.`,
-        detalhesSalario: calc,
-        linkFicheiro: `/download/recibo_${emp.id}_${selectedPeriod.replace(/\s+/g, '_')}.pdf`
-      });
+      showError(err?.message || 'Erro de comunicação ao processar recibo salarial.');
     } finally {
       setLoadingPay(false);
     }
@@ -644,6 +641,7 @@ export default function EmployeeDirectory({
 
   const handleFillAllWorkingDays = async (empIdToFill?: string) => {
     setMarkingAllProcessing(true);
+    let allOk = true;
     try {
       const { mesIndex, ano } = getPeriodDetails(selectedPeriod);
       const daysInMonth = new Date(ano, mesIndex + 1, 0).getDate();
@@ -673,12 +671,18 @@ export default function EmployeeDirectory({
         }
 
         if (updated) {
-          await onUpdate(emp.id, { timesheet: currentTimesheet });
+          const ok = await onUpdate(emp.id, { timesheet: currentTimesheet });
+          if (!ok) {
+            allOk = false;
+          }
         }
       }
-      onReload();
+      if (allOk) {
+        onReload();
+      }
     } catch (err) {
       console.error("Erro ao preencher presenças:", err);
+      showError("Erro ao preencher presenças.");
     } finally {
       setMarkingAllProcessing(false);
     }
@@ -730,10 +734,13 @@ export default function EmployeeDirectory({
         });
       }
 
-      await onUpdate(emp.id, {
+      const ok = await onUpdate(emp.id, {
         timesheet: updatedTimesheet,
         faltas_historico: updatedHistorico
       });
+      if (!ok) {
+        return;
+      }
 
       setShowJustificationModal(false);
       setJustificationDocRef('');

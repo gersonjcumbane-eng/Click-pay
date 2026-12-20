@@ -41,6 +41,9 @@ import {
   getMemoryFirebaseToken,
   setMemoryFirebaseToken,
   setMemoryGoogleAccessToken,
+  clearAuthSession,
+  registerFirebaseTokenRefresher,
+  syncActiveFirebaseToken,
   isFounderUser,
   isFounderEmail,
   PAYMENTS_MODULE_LOCKED,
@@ -283,44 +286,38 @@ export default function App() {
   const [company, setCompany] = useState<CompanyData>({ nome: '', nuit: '', endereco: '' });
   const [availableCompanies, setAvailableCompanies] = useState<any[]>([]);
 
-  const syncActiveFirebaseToken = async (forceRefresh = false): Promise<string> => {
-    try {
-      if (typeof (auth as any).authStateReady === 'function') {
-        await (auth as any).authStateReady().catch(() => {});
-      }
-      const activeUserEmail = getAuthUserEmail();
-      if (auth.currentUser) {
-        const fbEmail = String(auth.currentUser.email || '').toLowerCase().trim();
-        if (!activeUserEmail || fbEmail === activeUserEmail) {
-          const freshTok = await auth.currentUser.getIdToken(forceRefresh).catch(() => '');
-          if (freshTok) {
-            setMemoryFirebaseToken(freshTok);
-            return freshTok;
-          }
-        } else {
-          setMemoryFirebaseToken('');
-          setMemoryGoogleAccessToken('');
-          return '';
+  useEffect(() => {
+    const refreshFbToken = async (forceRefresh = false): Promise<string> => {
+      try {
+        if (typeof (auth as any).authStateReady === 'function') {
+          await (auth as any).authStateReady().catch(() => {});
         }
+        const activeUserEmail = getAuthUserEmail();
+        if (auth.currentUser) {
+          const fbEmail = String(auth.currentUser.email || '').toLowerCase().trim();
+          if (!activeUserEmail || fbEmail === activeUserEmail) {
+            const freshTok = await auth.currentUser.getIdToken(forceRefresh).catch(() => '');
+            if (freshTok) {
+              setMemoryFirebaseToken(freshTok);
+              return freshTok;
+            }
+          } else {
+            setMemoryFirebaseToken('');
+            setMemoryGoogleAccessToken('');
+            return '';
+          }
+        }
+        return getMemoryFirebaseToken();
+      } catch {
+        return getMemoryFirebaseToken();
       }
-      return getMemoryFirebaseToken();
-    } catch {
-      return getMemoryFirebaseToken();
-    }
-  };
+    };
+    registerFirebaseTokenRefresher(refreshFbToken);
+    return () => registerFirebaseTokenRefresher(null);
+  }, []);
 
   const handleSessionExpired = () => {
-    localStorage.removeItem('paytek_auth');
-    localStorage.removeItem('paytek_role');
-    localStorage.removeItem('paytek_token');
-    localStorage.removeItem('paytek_user');
-    localStorage.removeItem('paytek_company_id');
-    localStorage.removeItem('paytek_company_name');
-    localStorage.removeItem('paytek_sub_plan');
-    localStorage.removeItem('paytek_sub_status');
-    localStorage.removeItem('paytek_sub_expire');
-    setMemoryFirebaseToken('');
-    setMemoryGoogleAccessToken('');
+    clearAuthSession();
     setAvailableCompanies([]);
     setAuthenticated(false);
     setShowLogin(true);
@@ -705,11 +702,21 @@ export default function App() {
           config: configData.configuracaoFiscal
         });
       } else {
-        loadLocalFallbackData();
+        const failedRes = [empRes, configRes, summaryRes, logsRes].find((r) => !isJson(r)) || null;
+        let serverMessage = 'Não foi possível sincronizar os dados com o servidor. Verifique a ligação e tente novamente.';
+        if (failedRes && (failedRes.headers.get('content-type') || '').includes('application/json')) {
+          const errBody = await failedRes.json().catch(() => null);
+          if (errBody?.erro || errBody?.error) {
+            serverMessage = String(errBody.erro || errBody.error);
+          }
+        }
+        setError(serverMessage);
+        showError(serverMessage);
       }
     } catch (err: any) {
-      console.warn('Ativando fallback de dados locais integrados:', err);
-      loadLocalFallbackData();
+      const msg = err?.message || 'Erro de comunicação ao carregar dados do servidor.';
+      setError(msg);
+      showError(msg);
     } finally {
       setLoading(false);
     }
@@ -899,8 +906,27 @@ export default function App() {
     }
   }, []);
 
+  const fetchWithAuthRetry = async (url: string, init: RequestInit): Promise<Response> => {
+    await syncActiveFirebaseToken(false);
+    let res = await fetch(url, {
+      ...init,
+      headers: getAuthHeaders(init.headers as Record<string, string> | undefined)
+    });
+    if (res.status === 401) {
+      const prevFb = getMemoryFirebaseToken();
+      const refreshed = await syncActiveFirebaseToken(true);
+      if (refreshed && refreshed !== prevFb) {
+        res = await fetch(url, {
+          ...init,
+          headers: getAuthHeaders(init.headers as Record<string, string> | undefined)
+        });
+      }
+    }
+    return res;
+  };
+
   // Employee actions
-  const handleAddEmployee = async (newEmp: Omit<Employee, 'id'>) => {
+  const handleAddEmployee = async (newEmp: Omit<Employee, 'id'>): Promise<boolean> => {
     // Check subscription plan limits
     const plan = company.subscription_plan || 'Bronze';
     const currentCount = employees.length;
@@ -915,61 +941,77 @@ export default function App() {
         plan === 'Silver' ? 'Profissional (Silver)' :
         plan === 'Gold' ? 'Empresarial (Gold)' : 'Starter'
       }) permite no máximo ${limit} colaboradores. Por favor, faça upgrade para expandir a sua equipa.`);
-      return;
+      return false;
     }
 
-    const cid = resolveActiveTenantId();
     try {
-      const res = await fetch('/api/employees', {
+      const res = await fetchWithAuthRetry('/api/employees', {
         method: 'POST',
-        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newEmp)
       });
       const isJson = (res.headers.get('content-type') || '').includes('application/json');
-      if (isJson) {
-        if (!res.ok) throw new Error('Não foi possível adicionar o colaborador.');
-        await loadData();
-      } else {
-        const localNew: Employee = { ...newEmp, id: `emp-${Date.now()}` };
-        const nextList = [...employees, localNew];
-        setEmployees(nextList);
-        setSummary(computeLocalSummary(nextList));
-        saveTenantSnapshot(cid, { employees: nextList });
+      if (!isJson) {
+        throw new Error('Resposta inválida do servidor ao adicionar colaborador.');
       }
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        if (res.status === 401) handleSessionExpired();
+        throw new Error(data?.erro || data?.error || 'Não foi possível adicionar o colaborador.');
+      }
+      if (!data?.id) {
+        throw new Error('O servidor não confirmou a criação do colaborador.');
+      }
+      await loadData();
+      return true;
     } catch (err: any) {
       showError(err.message || 'Não foi possível adicionar o colaborador.');
+      return false;
     }
   };
 
-  const handleUpdateEmployee = async (id: string, updatedFields: Partial<Employee>) => {
-    const cid = resolveActiveTenantId();
+  const handleUpdateEmployee = async (id: string, updatedFields: Partial<Employee>): Promise<boolean> => {
     try {
-      const res = await fetch(`/api/employees/${encodeURIComponent(id)}`, {
+      const res = await fetchWithAuthRetry(`/api/employees/${encodeURIComponent(id)}`, {
         method: 'PUT',
-        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updatedFields)
       });
       const isJson = (res.headers.get('content-type') || '').includes('application/json');
-      if (isJson) {
-        if (!res.ok) throw new Error('Não foi possível atualizar o colaborador.');
-        await loadData();
-      } else {
-        const nextList = employees.map(e => (e.id === id ? { ...e, ...updatedFields } : e));
-        setEmployees(nextList);
-        setSummary(computeLocalSummary(nextList));
-        saveTenantSnapshot(cid, { employees: nextList });
+      if (!isJson) {
+        throw new Error('Resposta inválida do servidor ao atualizar colaborador.');
       }
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        if (res.status === 401) handleSessionExpired();
+        throw new Error(data?.erro || data?.error || 'Não foi possível atualizar o colaborador.');
+      }
+      await loadData();
+      return true;
     } catch (err: any) {
       showError(err.message || 'Não foi possível atualizar o colaborador.');
+      return false;
     }
   };
 
-  const handleDeleteEmployee = async (id: string) => {
+  const handleDeleteEmployee = async (id: string): Promise<boolean> => {
     const cid = resolveActiveTenantId();
     const targetEmp = employees.find(e => e.id === id);
-    addDeletedSeedId(id);
 
-    const updateLocalTenantAfterDelete = () => {
+    try {
+      const res = await fetchWithAuthRetry(`/api/employees/${encodeURIComponent(id)}`, {
+        method: 'DELETE'
+      });
+      const isJson = (res.headers.get('content-type') || '').includes('application/json');
+      if (!isJson) {
+        throw new Error('Resposta inválida do servidor ao eliminar colaborador.');
+      }
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        if (res.status === 401) handleSessionExpired();
+        throw new Error(data?.erro || data?.error || 'Não foi possível eliminar o colaborador.');
+      }
+      addDeletedSeedId(id);
       const nextList = employees.filter(e => e.id !== id);
       const nextLogs = logs.filter(
         l => l.employeeId !== id && (!targetEmp || l.employeeName !== targetEmp.nome)
@@ -989,72 +1031,67 @@ export default function App() {
         contracts: nextContracts,
         deletedIds: nextDeleted
       });
-    };
-
-    try {
-      const res = await fetch(`/api/employees/${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-        headers: getAuthHeaders()
-      });
-      const isJson = (res.headers.get('content-type') || '').includes('application/json');
-      if (isJson && res.ok) {
-        updateLocalTenantAfterDelete();
-        await loadData();
-      } else {
-        updateLocalTenantAfterDelete();
-      }
+      await loadData();
       showSuccess('Colaborador e dados salariais associados eliminados.');
+      return true;
     } catch (err: any) {
-      updateLocalTenantAfterDelete();
-      showSuccess('Colaborador eliminado da sessão atual.');
+      showError(err.message || 'Não foi possível eliminar o colaborador.');
+      return false;
     }
   };
 
-  const handleDeleteLog = async (logId: string) => {
+  const handleDeleteLog = async (logId: string): Promise<boolean> => {
     const cid = resolveActiveTenantId();
     try {
-      const res = await fetch(`/api/logs/${encodeURIComponent(logId)}`, {
-        method: 'DELETE',
-        headers: getAuthHeaders()
+      const res = await fetchWithAuthRetry(`/api/logs/${encodeURIComponent(logId)}`, {
+        method: 'DELETE'
       });
       const isJson = (res.headers.get('content-type') || '').includes('application/json');
-      const nextLogs = logs.filter(l => l.id !== logId);
-      setLogs(nextLogs);
-      saveTenantSnapshot(cid, { logs: nextLogs });
-      if (isJson && res.ok) {
-        await loadData();
+      if (!isJson) {
+        throw new Error('Resposta inválida do servidor ao remover registo.');
       }
-      showSuccess('Registo de pagamento removido do histórico.');
-    } catch (err) {
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        if (res.status === 401) handleSessionExpired();
+        throw new Error(data?.erro || data?.error || 'Não foi possível remover o registo de pagamento.');
+      }
       const nextLogs = logs.filter(l => l.id !== logId);
       setLogs(nextLogs);
       saveTenantSnapshot(cid, { logs: nextLogs });
+      await loadData();
+      showSuccess('Registo de pagamento removido do histórico.');
+      return true;
+    } catch (err: any) {
+      showError(err.message || 'Não foi possível remover o registo de pagamento.');
+      return false;
     }
   };
 
   // Corporate Settings Actions
-  const handleSaveSettings = async (newConfig: ConfigFiscal, newCompany: CompanyData) => {
-    const cid = resolveActiveTenantId();
+  const handleSaveSettings = async (newConfig: ConfigFiscal, newCompany: CompanyData): Promise<boolean> => {
     try {
-      const res = await fetch('/api/config', {
+      const res = await fetchWithAuthRetry('/api/config', {
         method: 'POST',
-        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           config: newConfig,
           empresa: newCompany
         })
       });
       const isJson = (res.headers.get('content-type') || '').includes('application/json');
-      if (isJson) {
-        if (!res.ok) throw new Error('Erro ao guardar as configurações.');
-        await loadData();
-      } else {
-        setConfigFiscal(newConfig);
-        setCompany(newCompany);
-        saveTenantSnapshot(cid, { config: newConfig, company: newCompany });
+      if (!isJson) {
+        throw new Error('Resposta inválida do servidor ao guardar configurações.');
       }
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        if (res.status === 401) handleSessionExpired();
+        throw new Error(data?.erro || data?.error || 'Erro ao guardar as configurações.');
+      }
+      await loadData();
+      return true;
     } catch (err: any) {
       showError(err.message || 'Erro ao guardar as configurações.');
+      return false;
     }
   };
 
@@ -1286,11 +1323,7 @@ export default function App() {
           <div className="pt-2 flex justify-center gap-3">
             <button
               onClick={() => {
-                localStorage.removeItem('paytek_auth');
-                localStorage.removeItem('paytek_role');
-                localStorage.removeItem('paytek_token');
-                localStorage.removeItem('paytek_user');
-                localStorage.removeItem('paytek_company_id');
+                clearAuthSession();
                 signOutGoogleSession().catch(() => {});
                 setAuthenticated(false);
                 setShowLogin(false);
@@ -1324,15 +1357,7 @@ export default function App() {
   }
 
   const handleLogout = () => {
-    localStorage.removeItem('paytek_auth');
-    localStorage.removeItem('paytek_role');
-    localStorage.removeItem('paytek_token');
-    localStorage.removeItem('paytek_user');
-    localStorage.removeItem('paytek_company_id');
-    localStorage.removeItem('paytek_company_name');
-    localStorage.removeItem('paytek_sub_plan');
-    localStorage.removeItem('paytek_sub_status');
-    localStorage.removeItem('paytek_sub_expire');
+    clearAuthSession();
     signOutGoogleSession().catch(() => {});
     setAvailableCompanies([]);
     setAuthenticated(false);
@@ -1525,7 +1550,9 @@ export default function App() {
                       summary={summary}
                       logs={logs}
                       onReload={loadData}
-                      onDeleteLog={handleDeleteLog}
+                      onDeleteLog={async (id) => {
+                        await handleDeleteLog(id);
+                      }}
                       selectedPeriod={selectedPeriod}
                       financialRevision={financialRevision}
                       onResetCosts={isFounderUser(userRole) ? handleResetCosts : undefined}

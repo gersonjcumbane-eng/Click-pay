@@ -90,7 +90,7 @@ import {
 import A4DocumentModal, { DocumentItem } from './A4DocumentModal';
 import { SectorKeywordAutocomplete } from './SectorKeywordAutocomplete';
 import { BusinessSectorId, normalizeSearchText } from '../data/sectorKeywords';
-import { getAuthHeaders, PAYMENTS_MODULE_LOCKED, PAYMENTS_LOCKED_MESSAGE } from '../lib/authSession';
+import { getAuthHeaders, syncActiveFirebaseToken, PAYMENTS_MODULE_LOCKED, PAYMENTS_LOCKED_MESSAGE } from '../lib/authSession';
 import {
   downloadOrFallbackPdf,
   downloadOrFallbackCsv,
@@ -588,9 +588,17 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
     setShowAddVendaModal(true);
   };
 
-  const loadFinancialData = async () => {
+  const loadFinancialData = async (): Promise<{
+    ok: boolean;
+    compras: CompraItem[];
+    vendas: VendaItem[];
+    caixa: LivroCaixaItem[];
+    terceiros: TerceiroItem[];
+    artigos: ArtigoItem[];
+  }> => {
     setLoading(true);
     try {
+      await syncActiveFirebaseToken(false);
       const headers = getAuthHeaders();
       const [compRes, vendRes, cxRes, ivaRes, terRes, artRes, ispcRes] = await Promise.all([
         fetch(`/api/compras?periodo=${encodeURIComponent(selectedPeriod)}`, { headers }).catch(() => null),
@@ -602,15 +610,16 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
         fetch(`/api/financeiro/apuramento-ispc?periodo=${encodeURIComponent(selectedPeriod)}`, { headers }).catch(() => null)
       ]);
 
-      const isJson = (r: Response | null) => Boolean(r && r.ok && (r.headers.get('content-type') || '').includes('application/json'));
-      if (isJson(compRes) && isJson(vendRes) && isJson(cxRes) && isJson(ivaRes)) {
-        const compList = await compRes!.json();
-        const vendList = await vendRes!.json();
-        const cxList = await cxRes!.json();
-        const ivaObj = await ivaRes!.json();
-        const terList = isJson(terRes) ? await terRes!.json() : getTerceiros();
-        const artList = isJson(artRes) ? await artRes!.json() : getArtigos();
-        const ispcObj = isJson(ispcRes) ? await ispcRes!.json() : getApuramentoISPC(selectedPeriod);
+      const isJson = (r: Response | null): r is Response =>
+        Boolean(r && r.ok && (r.headers.get('content-type') || '').includes('application/json'));
+      if (isJson(compRes) && isJson(vendRes) && isJson(cxRes) && isJson(ivaRes) && isJson(terRes) && isJson(artRes)) {
+        const compList: CompraItem[] = await compRes.json();
+        const vendList: VendaItem[] = await vendRes.json();
+        const cxList: LivroCaixaItem[] = await cxRes.json();
+        const ivaObj = await ivaRes.json();
+        const terList: TerceiroItem[] = await terRes.json();
+        const artList: ArtigoItem[] = await artRes.json();
+        const ispcObj = isJson(ispcRes) ? await ispcRes.json() : getApuramentoISPC(selectedPeriod);
 
         syncFinancialStores({
           compras: compList,
@@ -627,24 +636,28 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
         setTerceiros(terList);
         setArtigos(artList);
         setApuramentoIspc(ispcObj);
-      } else {
-        setCompras(getCompras(selectedPeriod));
-        setVendas(getVendas(selectedPeriod));
-        setCaixa(getCaixa(selectedPeriod));
-        setApuramentoIva(getApuramentoIVA(selectedPeriod));
-        setTerceiros([...getTerceiros()]);
-        setArtigos([...getArtigos()]);
-        setApuramentoIspc(getApuramentoISPC(selectedPeriod));
+        return {
+          ok: true,
+          compras: Array.isArray(compList) ? compList : [],
+          vendas: Array.isArray(vendList) ? vendList : [],
+          caixa: Array.isArray(cxList) ? cxList : [],
+          terceiros: Array.isArray(terList) ? terList : [],
+          artigos: Array.isArray(artList) ? artList : []
+        };
       }
-    } catch (err) {
+
+      const failed = [compRes, vendRes, cxRes, ivaRes, terRes, artRes].find((r) => !isJson(r)) || null;
+      let errMsg = 'Não foi possível sincronizar os dados financeiros com o servidor.';
+      if (failed && (failed.headers.get('content-type') || '').includes('application/json')) {
+        const body = await failed.json().catch(() => null);
+        if (body?.erro || body?.error) errMsg = String(body.erro || body.error);
+      }
+      showError(errMsg);
+      return { ok: false, compras: [], vendas: [], caixa: [], terceiros: [], artigos: [] };
+    } catch (err: any) {
       console.error('Erro ao carregar dados financeiros:', err);
-      setCompras(getCompras(selectedPeriod));
-      setVendas(getVendas(selectedPeriod));
-      setCaixa(getCaixa(selectedPeriod));
-      setApuramentoIva(getApuramentoIVA(selectedPeriod));
-      setTerceiros([...getTerceiros()]);
-      setArtigos([...getArtigos()]);
-      setApuramentoIspc(getApuramentoISPC(selectedPeriod));
+      showError(err?.message || 'Erro de comunicação ao carregar dados financeiros.');
+      return { ok: false, compras: [], vendas: [], caixa: [], terceiros: [], artigos: [] };
     } finally {
       setLoading(false);
     }
@@ -744,27 +757,29 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
         periodo: selectedPeriod
       };
 
+      await syncActiveFirebaseToken(false);
       const res = await fetch('/api/compras', {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(payload)
       });
       const isJson = (res.headers.get('content-type') || '').includes('application/json');
-      if (isJson) {
-        if (!res.ok) {
-          const errData = await res.json().catch(() => ({}));
-          throw new Error(errData.erro || errData.error || 'Não foi possível guardar a compra.');
-        }
-      } else {
-        addCompra({
-          ...payload,
-          valor_iva: Number(((payload.valor_base * payload.taxa_iva) / 100).toFixed(2)),
-          total_com_iva: Number((payload.valor_base * (1 + payload.taxa_iva / 100)).toFixed(2))
-        } as any);
+      if (!isJson) {
+        throw new Error('Resposta inválida do servidor ao guardar compra.');
+      }
+      const created = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(created?.erro || created?.error || 'Não foi possível guardar a compra.');
+      }
+      if (!created?.id) {
+        throw new Error('O servidor não confirmou a gravação da compra.');
+      }
+      const reloaded = await loadFinancialData();
+      if (!reloaded.ok || !reloaded.compras.some((c) => c.id === created.id)) {
+        throw new Error('Compra enviada, mas não confirmada na recarga do servidor.');
       }
       setShowAddCompraModal(false);
       showSuccess('Documento de compra registado e stock atualizado com sucesso!');
-      await loadFinancialData();
       onFinancialChange?.();
     } catch (err: any) {
       showError(err.message || 'Erro ao guardar compra.');
@@ -802,27 +817,29 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
         periodo: selectedPeriod
       };
 
+      await syncActiveFirebaseToken(false);
       const res = await fetch('/api/vendas', {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(payload)
       });
       const isJson = (res.headers.get('content-type') || '').includes('application/json');
-      if (isJson) {
-        if (!res.ok) {
-          const errData = await res.json().catch(() => ({}));
-          throw new Error(errData.erro || errData.error || 'Não foi possível guardar a venda.');
-        }
-      } else {
-        addVenda({
-          ...payload,
-          valor_iva: Number(((payload.valor_base * payload.taxa_iva) / 100).toFixed(2)),
-          total_com_iva: Number((payload.valor_base * (1 + payload.taxa_iva / 100)).toFixed(2))
-        } as any);
+      if (!isJson) {
+        throw new Error('Resposta inválida do servidor ao guardar venda.');
+      }
+      const created = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(created?.erro || created?.error || 'Não foi possível guardar a venda.');
+      }
+      if (!created?.id) {
+        throw new Error('O servidor não confirmou a gravação da venda.');
+      }
+      const reloaded = await loadFinancialData();
+      if (!reloaded.ok || !reloaded.vendas.some((v) => v.id === created.id)) {
+        throw new Error('Venda enviada, mas não confirmada na recarga do servidor.');
       }
       setShowAddVendaModal(false);
       showSuccess('Documento comercial emitido e integrado no PGC!');
-      await loadFinancialData();
       onFinancialChange?.();
     } catch (err: any) {
       showError(err.message || 'Erro ao guardar venda.');
@@ -836,21 +853,19 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
       return;
     }
     try {
-      const res = await fetch(`/api/vendas/${v.id}/liquidar`, {
+      await syncActiveFirebaseToken(false);
+      const res = await fetch(`/api/vendas/${encodeURIComponent(v.id)}/liquidar`, {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ metodo: v.metodo_recebimento || 'Transferencia_Bancaria' })
       });
       const isJson = (res.headers.get('content-type') || '').includes('application/json');
-      let reciboNum = '';
-      if (isJson) {
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || 'Erro ao liquidar fatura.');
-        reciboNum = data?.venda?.recibo_numero || '';
-      } else {
-        const result = liquidarVenda(v.id, v.metodo_recebimento);
-        reciboNum = result?.venda?.recibo_numero || '';
+      if (!isJson) {
+        throw new Error('Resposta inválida do servidor ao liquidar fatura.');
       }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.erro || data.error || 'Erro ao liquidar fatura.');
+      const reciboNum = data?.venda?.recibo_numero || '';
       showSuccess(`Factura ${v.numero_factura} liquidada com sucesso (${reciboNum || 'RC'}) e lançada em Caixa!`);
       await loadFinancialData();
       onFinancialChange?.();
@@ -865,21 +880,19 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
       return;
     }
     try {
-      const res = await fetch(`/api/compras/${c.id}/liquidar`, {
+      await syncActiveFirebaseToken(false);
+      const res = await fetch(`/api/compras/${encodeURIComponent(c.id)}/liquidar`, {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ metodo: c.metodo_pagamento || 'Transferencia_Bancaria' })
       });
       const isJson = (res.headers.get('content-type') || '').includes('application/json');
-      let reciboNum = '';
-      if (isJson) {
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || 'Erro ao liquidar compra.');
-        reciboNum = data?.compra?.recibo_numero || '';
-      } else {
-        const result = liquidarCompra(c.id, c.metodo_pagamento);
-        reciboNum = result?.compra?.recibo_numero || '';
+      if (!isJson) {
+        throw new Error('Resposta inválida do servidor ao liquidar compra.');
       }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.erro || data.error || 'Erro ao liquidar compra.');
+      const reciboNum = data?.compra?.recibo_numero || '';
       showSuccess(`Compra ${c.numero_factura} paga e liquidada (${reciboNum || 'PG'}) no Livro de Caixa!`);
       await loadFinancialData();
       onFinancialChange?.();
@@ -893,6 +906,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
     e.preventDefault();
     if (!formTerceiro.nome.trim()) return;
     try {
+      await syncActiveFirebaseToken(false);
       const res = await fetch('/api/terceiros', {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
@@ -900,14 +914,21 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
       });
       const isJson = (res.headers.get('content-type') || '').includes('application/json');
       if (!isJson) {
-        addTerceiro(formTerceiro);
-      } else if (!res.ok) {
-        const d = await res.json().catch(() => ({}));
-        throw new Error(d.error || 'Erro ao gravar terceiro.');
+        throw new Error('Resposta inválida do servidor ao gravar terceiro.');
+      }
+      const created = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(created?.erro || created?.error || 'Erro ao gravar terceiro.');
+      }
+      if (!created?.id) {
+        throw new Error('O servidor não confirmou a criação do terceiro.');
+      }
+      const reloaded = await loadFinancialData();
+      if (!reloaded.ok || !reloaded.terceiros.some((t) => t.id === created.id)) {
+        throw new Error('Terceiro enviado, mas não confirmado na base de dados.');
       }
       setFormTerceiro({ tipo: 'Cliente', nome: '', nuit: '', telefone: '', email: '', endereco: '', condicao_pagamento: 'Pronto' });
       showSuccess('Terceiro registado na ficha Primavera MPME!');
-      await loadFinancialData();
       onFinancialChange?.();
     } catch (err: any) {
       showError(err.message || 'Erro ao gravar terceiro.');
@@ -916,16 +937,21 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
 
   const handleDeleteTerceiro = async (id: string) => {
     try {
-      const res = await fetch(`/api/terceiros/${id}`, { method: 'DELETE', headers: getAuthHeaders() });
+      await syncActiveFirebaseToken(false);
+      const res = await fetch(`/api/terceiros/${encodeURIComponent(id)}`, { method: 'DELETE', headers: getAuthHeaders() });
       const isJson = (res.headers.get('content-type') || '').includes('application/json');
-      if (!isJson) deleteTerceiro(id);
-      if (res.ok || !isJson) {
-        showSuccess('Terceiro removido.');
-        await loadFinancialData();
-        onFinancialChange?.();
+      if (!isJson) {
+        throw new Error('Resposta inválida do servidor ao remover terceiro.');
       }
-    } catch {
-      showError('Erro ao remover terceiro.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.erro || data?.error || 'Erro ao remover terceiro.');
+      }
+      showSuccess('Terceiro removido.');
+      await loadFinancialData();
+      onFinancialChange?.();
+    } catch (err: any) {
+      showError(err?.message || 'Erro ao remover terceiro.');
     }
   };
 
@@ -933,6 +959,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
     e.preventDefault();
     if (!formArtigo.nome.trim()) return;
     try {
+      await syncActiveFirebaseToken(false);
       const res = await fetch('/api/artigos', {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
@@ -940,14 +967,21 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
       });
       const isJson = (res.headers.get('content-type') || '').includes('application/json');
       if (!isJson) {
-        addArtigo(formArtigo);
-      } else if (!res.ok) {
-        const d = await res.json().catch(() => ({}));
-        throw new Error(d.error || 'Erro ao gravar artigo.');
+        throw new Error('Resposta inválida do servidor ao gravar artigo.');
+      }
+      const created = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(created?.erro || created?.error || 'Erro ao gravar artigo.');
+      }
+      if (!created?.id) {
+        throw new Error('O servidor não confirmou a criação do artigo.');
+      }
+      const reloaded = await loadFinancialData();
+      if (!reloaded.ok || !reloaded.artigos.some((a) => a.id === created.id)) {
+        throw new Error('Artigo enviado, mas não confirmado na base de dados.');
       }
       setFormArtigo({ tipo: 'Produto', nome: '', unidade: 'Un', preco_compra: 0, preco_venda: 0, stock_atual: 0, stock_minimo: 5, taxa_iva: defaultTaxRate });
       showSuccess('Artigo / Serviço adicionado ao inventário MPME!');
-      await loadFinancialData();
       onFinancialChange?.();
     } catch (err: any) {
       showError(err.message || 'Erro ao gravar artigo.');
@@ -956,16 +990,21 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
 
   const handleDeleteArtigo = async (id: string) => {
     try {
-      const res = await fetch(`/api/artigos/${id}`, { method: 'DELETE', headers: getAuthHeaders() });
+      await syncActiveFirebaseToken(false);
+      const res = await fetch(`/api/artigos/${encodeURIComponent(id)}`, { method: 'DELETE', headers: getAuthHeaders() });
       const isJson = (res.headers.get('content-type') || '').includes('application/json');
-      if (!isJson) deleteArtigo(id);
-      if (res.ok || !isJson) {
-        showSuccess('Artigo removido do catálogo.');
-        await loadFinancialData();
-        onFinancialChange?.();
+      if (!isJson) {
+        throw new Error('Resposta inválida do servidor ao remover artigo.');
       }
-    } catch {
-      showError('Erro ao remover artigo.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.erro || data?.error || 'Erro ao remover artigo.');
+      }
+      showSuccess('Artigo removido do catálogo.');
+      await loadFinancialData();
+      onFinancialChange?.();
+    } catch (err: any) {
+      showError(err?.message || 'Erro ao remover artigo.');
     }
   };
 
@@ -977,6 +1016,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
         showError(PAYMENTS_LOCKED_MESSAGE);
         return;
       }
+      await syncActiveFirebaseToken(false);
       const res = await fetch('/api/caixa', {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
@@ -986,13 +1026,19 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
         })
       });
       const isJson = (res.headers.get('content-type') || '').includes('application/json');
-      if (isJson) {
-        if (!res.ok) {
-          const errData = await res.json().catch(() => ({}));
-          throw new Error(errData.erro || errData.error || 'Não foi possível guardar movimento de caixa.');
-        }
-      } else {
-        addCaixaItem({ ...formCaixa, periodo: selectedPeriod } as any);
+      if (!isJson) {
+        throw new Error('Resposta inválida do servidor ao guardar movimento de caixa.');
+      }
+      const created = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(created?.erro || created?.error || 'Não foi possível guardar movimento de caixa.');
+      }
+      if (!created?.id) {
+        throw new Error('O servidor não confirmou a gravação do movimento de caixa.');
+      }
+      const reloaded = await loadFinancialData();
+      if (!reloaded.ok || !reloaded.caixa.some((cx) => cx.id === created.id)) {
+        throw new Error('Movimento enviado, mas não confirmado na base de dados.');
       }
       setShowAddCaixaModal(false);
       setFormCaixa({
@@ -1005,7 +1051,6 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
         entidade: ''
       });
       showSuccess('Lançamento no Livro de Caixa efetuado com sucesso!');
-      await loadFinancialData();
       onFinancialChange?.();
     } catch (err: any) {
       showError(err.message || 'Erro ao guardar lançamento.');
@@ -1021,16 +1066,21 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
     });
     if (!confirmed) return;
     try {
-      const res = await fetch(`/api/compras/${id}`, { method: 'DELETE', headers: getAuthHeaders() });
+      await syncActiveFirebaseToken(false);
+      const res = await fetch(`/api/compras/${encodeURIComponent(id)}`, { method: 'DELETE', headers: getAuthHeaders() });
       const isJson = (res.headers.get('content-type') || '').includes('application/json');
-      if (!isJson) deleteCompra(id);
-      if (res.ok || !isJson) {
-        showSuccess('Registo de compra removido.');
-        await loadFinancialData();
-        onFinancialChange?.();
+      if (!isJson) {
+        throw new Error('Resposta inválida do servidor ao eliminar compra.');
       }
-    } catch (err) {
-      showError('Erro ao eliminar compra.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.erro || data?.error || 'Erro ao eliminar compra.');
+      }
+      showSuccess('Registo de compra removido.');
+      await loadFinancialData();
+      onFinancialChange?.();
+    } catch (err: any) {
+      showError(err?.message || 'Erro ao eliminar compra.');
     }
   };
 
@@ -1043,16 +1093,21 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
     });
     if (!confirmed) return;
     try {
-      const res = await fetch(`/api/vendas/${id}`, { method: 'DELETE', headers: getAuthHeaders() });
+      await syncActiveFirebaseToken(false);
+      const res = await fetch(`/api/vendas/${encodeURIComponent(id)}`, { method: 'DELETE', headers: getAuthHeaders() });
       const isJson = (res.headers.get('content-type') || '').includes('application/json');
-      if (!isJson) deleteVenda(id);
-      if (res.ok || !isJson) {
-        showSuccess('Registo de venda removido.');
-        await loadFinancialData();
-        onFinancialChange?.();
+      if (!isJson) {
+        throw new Error('Resposta inválida do servidor ao eliminar venda.');
       }
-    } catch (err) {
-      showError('Erro ao eliminar venda.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.erro || data?.error || 'Erro ao eliminar venda.');
+      }
+      showSuccess('Registo de venda removido.');
+      await loadFinancialData();
+      onFinancialChange?.();
+    } catch (err: any) {
+      showError(err?.message || 'Erro ao eliminar venda.');
     }
   };
 
@@ -1065,16 +1120,21 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
     });
     if (!confirmed) return;
     try {
-      const res = await fetch(`/api/caixa/${id}`, { method: 'DELETE', headers: getAuthHeaders() });
+      await syncActiveFirebaseToken(false);
+      const res = await fetch(`/api/caixa/${encodeURIComponent(id)}`, { method: 'DELETE', headers: getAuthHeaders() });
       const isJson = (res.headers.get('content-type') || '').includes('application/json');
-      if (!isJson) deleteCaixaItem(id);
-      if (res.ok || !isJson) {
-        showSuccess('Movimento de caixa removido.');
-        await loadFinancialData();
-        onFinancialChange?.();
+      if (!isJson) {
+        throw new Error('Resposta inválida do servidor ao eliminar movimento.');
       }
-    } catch (err) {
-      showError('Erro ao eliminar movimento.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.erro || data?.error || 'Erro ao eliminar movimento.');
+      }
+      showSuccess('Movimento de caixa removido.');
+      await loadFinancialData();
+      onFinancialChange?.();
+    } catch (err: any) {
+      showError(err?.message || 'Erro ao eliminar movimento.');
     }
   };
 
