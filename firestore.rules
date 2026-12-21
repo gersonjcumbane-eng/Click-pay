@@ -17,7 +17,7 @@ service cloud.firestore {
     }
 
     function isValidId(id) {
-      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
     }
 
     function incoming() {
@@ -29,15 +29,23 @@ service cloud.firestore {
     }
 
     function isFounderTargetEmail(email) {
-      return email is string && email.lower() in [
-        "gersonjcumbane@gmail.com",
-        "click@payrolltech.co.mz"
-      ];
+      return email is string && (
+        email.lower() == "gersonjcumbane@gmail.com" ||
+        email.lower() == "click@payrolltech.co.mz"
+      );
+    }
+
+    function hasAuthEmail() {
+      return isSignedIn()
+        && ('email' in request.auth.token)
+        && request.auth.token.email is string
+        && request.auth.token.email.size() > 0;
     }
 
     function isVerifiedFounder() {
-      return isSignedIn()
+      return hasAuthEmail()
         && isFounderTargetEmail(request.auth.token.email)
+        && ('email_verified' in request.auth.token)
         && request.auth.token.email_verified == true;
     }
 
@@ -45,10 +53,6 @@ service cloud.firestore {
       return isVerifiedFounder() || (
         isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
-    }
-
-    function hasAuthEmail() {
-      return isSignedIn() && request.auth.token.email is string && request.auth.token.email.size() > 0;
     }
 
     function isCoreTenantOwner(companyId) {
@@ -77,7 +81,7 @@ service cloud.firestore {
     }
 
     function canAccessCompanyData(companyId) {
-      return isSuperAdmin() || isCoreTenantOwner(companyId) || isTenantOwnerViaProfileOrClient(companyId);
+      return isVerifiedFounder() || isSuperAdmin() || isCoreTenantOwner(companyId) || isTenantOwnerViaProfileOrClient(companyId);
     }
 
     function isValidTenantEnvelope(data, companyId, docId, allowedTypes) {

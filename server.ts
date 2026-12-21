@@ -3179,8 +3179,10 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       const diagEmail = hydrated.tokenEmail || tokenClaims.email || 'unknown';
       const diagVerified = hydrated.tokenEmailVerified ?? tokenClaims.emailVerified;
       const diagSub = hydrated.failedSubcollection || 'all';
+      const diagAud = hydrated.tokenAud || tokenClaims.aud || 'none';
+      const diagProvider = hydrated.tokenProvider || tokenClaims.signInProvider || 'none';
       console.warn(
-        `[Firestore Hydrate Error] company=${companyId} sub=${diagSub} status=${statusCode} email=${diagEmail} email_verified=${String(diagVerified)}: ${hydrated.error}`
+        `[Firestore Hydrate Error] company=${companyId} sub=${diagSub} status=${statusCode} email=${diagEmail} email_verified=${String(diagVerified)} aud=${diagAud} provider=${diagProvider} db=${firebaseConfig?.firestoreDatabaseId}: ${hydrated.error}`
       );
       if (hasSessionHeader) {
         const isUnverifiedFounder =

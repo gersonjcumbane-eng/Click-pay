@@ -25,6 +25,7 @@
     ]
   },
   "firestore": {
+    "database": "ai-studio-payrolltechmz-673532dd-d855-41df-b5e3-8559e94940a5",
     "rules": "firestore.rules"
   }
 }

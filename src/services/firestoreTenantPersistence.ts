@@ -89,6 +89,9 @@ export interface HydratedTenantPayload {
   failedSubcollection?: TenantSubcollection;
   tokenEmail?: string;
   tokenEmailVerified?: boolean;
+  tokenAud?: string;
+  tokenIss?: string;
+  tokenProvider?: string;
   companyProfile?: Record<string, any> | null;
   employees?: any[];
   contratos?: any[];
@@ -182,6 +185,9 @@ export interface DecodedFirebaseTokenClaims {
   email?: string;
   emailVerified?: boolean;
   sub?: string;
+  aud?: string;
+  iss?: string;
+  signInProvider?: string;
   exp?: number;
 }
 
@@ -199,6 +205,9 @@ export function decodeFirebaseTokenClaimsUnsafe(token?: string | null): DecodedF
       email: typeof json?.email === 'string' ? json.email.toLowerCase().trim() : undefined,
       emailVerified: json?.email_verified === true,
       sub: typeof json?.sub === 'string' ? json.sub : typeof json?.user_id === 'string' ? json.user_id : undefined,
+      aud: typeof json?.aud === 'string' ? json.aud : undefined,
+      iss: typeof json?.iss === 'string' ? json.iss : undefined,
+      signInProvider: typeof json?.firebase?.sign_in_provider === 'string' ? json.firebase.sign_in_provider : undefined,
       exp: typeof json?.exp === 'number' ? json.exp : undefined
     };
   } catch {
@@ -329,15 +338,31 @@ async function listSubcollectionEnvelopes(
   subcollection: TenantSubcollection
 ): Promise<{ ok: boolean; statusCode: number; error?: string; items: Array<{ id: string; recordType: string; updatedAt: string; payload: any }> }> {
   const safeCompId = sanitizeFirestoreDocId(companyId, 'cli');
-  const baseUrl = `${getBaseDocumentsUrl(cfg)}/companies/${encodeURIComponent(safeCompId)}/${subcollection}`;
+  const queryUrl = `${getBaseDocumentsUrl(cfg)}/companies/${encodeURIComponent(safeCompId)}:runQuery`;
   const items: Array<{ id: string; recordType: string; updatedAt: string; payload: any }> = [];
-  let pageToken = '';
+  const PAGE_SIZE = 300;
+  let lastDocName = '';
 
   for (let page = 0; page < 20; page += 1) {
-    const url = `${baseUrl}?pageSize=300${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
-    const res = await fetchWithTimeoutLocal(url, {
-      method: 'GET',
-      headers: { Authorization: `Bearer ${bearerToken}` }
+    const structuredQuery: Record<string, any> = {
+      from: [{ collectionId: subcollection }],
+      orderBy: [{ field: { fieldPath: '__name__' }, direction: 'ASCENDING' }],
+      limit: PAGE_SIZE
+    };
+    if (lastDocName) {
+      structuredQuery.startAt = {
+        values: [{ referenceValue: lastDocName }],
+        before: false
+      };
+    }
+
+    const res = await fetchWithTimeoutLocal(queryUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${bearerToken}`
+      },
+      body: JSON.stringify({ structuredQuery })
     });
 
     if (res.status === 404) {
@@ -345,19 +370,40 @@ async function listSubcollectionEnvelopes(
     }
     if (!res.ok) {
       const errBody: any = await res.json().catch(() => ({}));
-      const msg = errBody?.error?.message || `Firestore HTTP ${res.status}`;
+      const firstArrErr = Array.isArray(errBody) ? errBody.find((r: any) => r?.error)?.error : undefined;
+      const errObj = errBody?.error || firstArrErr;
+      const msg = errObj?.message || `Firestore HTTP ${res.status}`;
       return { ok: false, statusCode: res.status, error: msg, items: [] };
     }
 
-    const data: any = await res.json().catch(() => ({}));
-    const docs = Array.isArray(data?.documents) ? data.documents : [];
-    for (const d of docs) {
-      const parsed = parseEnvelopeDocument(d);
+    const data: any = await res.json().catch(() => []);
+    const rows = Array.isArray(data) ? data : [];
+    const inlineErr = rows.find((r: any) => r?.error)?.error;
+    if (inlineErr) {
+      const sc = typeof inlineErr.code === 'number' ? inlineErr.code : 503;
+      return {
+        ok: false,
+        statusCode: sc,
+        error: inlineErr.message || `Firestore HTTP ${sc}`,
+        items: []
+      };
+    }
+
+    let pageDocCount = 0;
+    let pageLastDocName = '';
+    for (const row of rows) {
+      const doc = row?.document;
+      if (!doc) continue;
+      pageDocCount += 1;
+      if (typeof doc.name === 'string' && doc.name) {
+        pageLastDocName = doc.name;
+      }
+      const parsed = parseEnvelopeDocument(doc);
       if (parsed) items.push(parsed);
     }
 
-    if (typeof data?.nextPageToken === 'string' && data.nextPageToken) {
-      pageToken = data.nextPageToken;
+    if (pageDocCount >= PAGE_SIZE && pageLastDocName && pageLastDocName !== lastDocName) {
+      lastDocName = pageLastDocName;
     } else {
       break;
     }
@@ -472,6 +518,9 @@ export async function fetchCompanyDataFromFirestore(
           failedSubcollection: subcollections[firstErrorIdx],
           tokenEmail: claims.email,
           tokenEmailVerified: claims.emailVerified,
+          tokenAud: claims.aud,
+          tokenIss: claims.iss,
+          tokenProvider: claims.signInProvider,
           error: firstError.error || 'Erro ao ler dados do Firestore.'
         };
       }
