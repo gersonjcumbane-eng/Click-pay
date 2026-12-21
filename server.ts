@@ -158,6 +158,7 @@ import {
   runWithGlobalStoreLock,
   sanitizeFirestoreDocId,
   extractFirebaseIdTokenFromRequest,
+  decodeFirebaseTokenClaimsUnsafe,
   fetchCompanyDataFromFirestore,
   commitTenantFirestoreChanges,
   shouldHydrateCompanyNow,
@@ -3145,8 +3146,24 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     force = false
   ): Promise<void> {
     if (!companyId || companyId === 'cli_unauthenticated_isolated') return;
-    if (!force && !shouldHydrateCompanyNow(companyId, 800)) return;
+    if (!force && !shouldHydrateCompanyNow(companyId, 800, subcollections)) return;
     const explicitToken = extractFirebaseIdTokenFromRequest(req);
+    const session = ((req as any).authSession as AuthSessionPayload | undefined) || extractSessionFromRequest(req);
+    const sessionEmail = String(session?.email || '').toLowerCase().trim();
+    const tokenClaims = explicitToken ? decodeFirebaseTokenClaimsUnsafe(explicitToken) : {};
+
+    // Impedir envio de token Firebase de outra conta ao hidratar a empresa da sessão atual
+    if (explicitToken && sessionEmail && tokenClaims.email && tokenClaims.email !== sessionEmail) {
+      console.warn(
+        `[Firestore Hydrate Error] company=${companyId} status=401: Token Firebase (${tokenClaims.email}) não corresponde à sessão (${sessionEmail}).`
+      );
+      throw new FirestorePersistenceHttpError(
+        401,
+        'A sessão Firebase não corresponde à conta autenticada. Inicie sessão novamente.',
+        'FIREBASE_TOKEN_MISMATCH'
+      );
+    }
+
     const hydrated = await fetchCompanyDataFromFirestore(
       firebaseConfig,
       companyId,
@@ -3157,7 +3174,33 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     if (hydrated.ok && hydrated.fromFirestore) {
       applyHydratedFirestoreData(companyId, hydrated);
     } else if (!hydrated.ok) {
-      console.warn(`[Firestore Hydrate Warning] company=${companyId}: ${hydrated.error}`);
+      const hasSessionHeader = Boolean(explicitToken || String(req.headers.authorization || '').trim());
+      const statusCode = hydrated.statusCode === 401 || hydrated.statusCode === 403 ? hydrated.statusCode : 503;
+      const diagEmail = hydrated.tokenEmail || tokenClaims.email || 'unknown';
+      const diagVerified = hydrated.tokenEmailVerified ?? tokenClaims.emailVerified;
+      const diagSub = hydrated.failedSubcollection || 'all';
+      console.warn(
+        `[Firestore Hydrate Error] company=${companyId} sub=${diagSub} status=${statusCode} email=${diagEmail} email_verified=${String(diagVerified)}: ${hydrated.error}`
+      );
+      if (hasSessionHeader) {
+        const isUnverifiedFounder =
+          statusCode === 403 &&
+          isFounderEmail(diagEmail) &&
+          diagVerified === false;
+        throw new FirestorePersistenceHttpError(
+          statusCode,
+          isUnverifiedFounder
+            ? 'O e-mail do Fundador ainda não está verificado no Firebase. Entre com a Conta Google verificada para sincronizar os dados na nuvem.'
+            : statusCode === 401 || statusCode === 403
+              ? 'Sessão Firebase expirada ou sem permissão para carregar os dados da empresa. Inicie sessão novamente.'
+              : `Base de dados Firestore indisponível ao carregar os dados: ${hydrated.error || 'tente novamente'}.`,
+          isUnverifiedFounder
+            ? 'FIREBASE_EMAIL_UNVERIFIED'
+            : statusCode === 401 || statusCode === 403
+              ? 'FIREBASE_HYDRATE_AUTH_ERROR'
+              : 'FIRESTORE_HYDRATE_UNAVAILABLE'
+        );
+      }
     }
   }
 
@@ -3465,6 +3508,10 @@ export async function createApp(options?: { skipStatic?: boolean }) {
           syncCompanyGlobalsIfActive("cli_founders");
           const founderComp = baseDadosClientes.find(c => c.id === 'cli_founders');
 
+          const founderFbClaims = capturedFirebaseIdToken
+            ? decodeFirebaseTokenClaimsUnsafe(capturedFirebaseIdToken)
+            : {};
+
           const sessionPayload = {
             sucesso: true,
             pagamentos_bloqueados: PAYMENTS_MODULE_LOCKED,
@@ -3472,6 +3519,9 @@ export async function createApp(options?: { skipStatic?: boolean }) {
             mensagem: "Acesso de Fundador Autorizado com Sucesso!",
             token: signSessionToken({ email: emailNorm, role: "SUPER_ADMIN_PAYROLL", empresa_id: "cli_founders" }),
             ...(capturedFirebaseIdToken ? { firebaseIdToken: capturedFirebaseIdToken } : {}),
+            ...(typeof founderFbClaims.emailVerified === 'boolean'
+              ? { firebaseEmailVerified: founderFbClaims.emailVerified }
+              : {}),
             usuario: {
               nome: "Gerson Cumbane (Fundador ClickPay)",
               email: emailNorm,
@@ -9169,7 +9219,7 @@ Fórmula da hora normal: (Salário Base * 12 meses) / (52 semanas * Horas Semana
       const { periodo, company, totalIvaLiquidado, totalIvaDedutivel, totalVendasComIVA, totalComprasComIVA, comprasSemNuit, vendasSemNuit } = req.body;
 
       const mes = periodo || 'Actual';
-      const { ctx, apuramentoIVA, compras, vendas } = withTenantFinancialContext(req, false, (tenantCtx) => ({
+      const { ctx, apuramentoIVA, compras, vendas } = await withTenantFinancialContextAsync(req, false, (tenantCtx) => ({
         ctx: tenantCtx,
         apuramentoIVA: getApuramentoIVA(mes),
         compras: getCompras(mes),
@@ -10041,7 +10091,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
     return 'Transferencia_Bancaria';
   }
 
-  function findDuplicateAndPendingMatch(
+  async function findDuplicateAndPendingMatch(
     req: Request,
     opts: {
       naturezaOperacao: 'COMPRA' | 'VENDA';
@@ -10052,7 +10102,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
       valorTotalMzn: number;
     }
   ) {
-    return withTenantFinancialContext(req, false, () => {
+    return await withTenantFinancialContextAsync(req, false, () => {
       const numNorm = String(opts.numeroDocumento || '').trim().toLowerCase();
       const refNorm = String(opts.numeroFacturaReferencia || '').trim().toLowerCase();
       const nuitNorm = normalizeCleanNuit(opts.contraparteNuit);
@@ -10192,7 +10242,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
     const numDoc = String(input.numeroDocumento || '').trim() || `${tipoRaw === 'RC' ? 'FR' : tipoRaw}-${Date.now().toString().slice(-6)}`;
 
     if (!input.forcarDuplicado) {
-      const check = findDuplicateAndPendingMatch(req, {
+      const check = await findDuplicateAndPendingMatch(req, {
         naturezaOperacao: natureza,
         numeroDocumento: numDoc,
         contraparteNuit: cleanNuit,
@@ -10328,7 +10378,7 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
         }
       }
 
-      const tenantInfo = withTenantFinancialContext(req, false, (ctx) => ({
+      const tenantInfo = await withTenantFinancialContextAsync(req, false, (ctx) => ({
         nome: String(ctx.company?.nome || 'ClickPay Moçambique').trim(),
         nuit: normalizeCleanNuit(ctx.company?.nuit),
         regime: String(ctx.company?.regime_iva || ctx.company?.regime_fiscal_pme || 'Geral (16%)').trim()
@@ -10682,7 +10732,7 @@ REGRAS DE CLASSIFICAÇÃO E AUDITORIA AUTOMÁTICA (MOÇAMBIQUE):
         };
       }
 
-      const dupAndPending = findDuplicateAndPendingMatch(req, {
+      const dupAndPending = await findDuplicateAndPendingMatch(req, {
         naturezaOperacao: parsedData.naturezaOperacao,
         numeroDocumento: parsedData.numeroFactura,
         numeroFacturaReferencia: parsedData.numeroFacturaReferencia,
@@ -10827,7 +10877,7 @@ REGRAS DE CLASSIFICAÇÃO E AUDITORIA AUTOMÁTICA (MOÇAMBIQUE):
         notaExtra
       } = req.body || {};
 
-      const tenantName = withTenantFinancialContext(req, false, (ctx) => ctx.company?.nome || 'ClickPay Moçambique');
+      const tenantName = await withTenantFinancialContextAsync(req, false, (ctx) => ctx.company?.nome || 'ClickPay Moçambique');
       const remetente = String(empresaNome || tenantName).trim();
       const valorFormatado = (Number(valorMzn) || 0).toLocaleString('pt-MZ', { minimumFractionDigits: 2 });
       const dias = Math.max(0, Number(diasAtraso) || 0);
@@ -10933,7 +10983,7 @@ Responda apenas com o texto da mensagem pronta para copiar e enviar.`;
         }
       }
 
-      const tenantName = withTenantFinancialContext(req, false, (ctx) => ctx.company?.nome || 'ClickPay Moçambique');
+      const tenantName = await withTenantFinancialContextAsync(req, false, (ctx) => ctx.company?.nome || 'ClickPay Moçambique');
       let analiseJson: any = null;
 
       if (cleanBase64 === 'demo_contract') {
@@ -11043,7 +11093,7 @@ Extraia em JSON válido:
         return res.status(400).json({ error: 'A questão é obrigatória.' });
       }
 
-      const tenantContext = withTenantFinancialContext(req, false, (ctx) => ({
+      const tenantContext = await withTenantFinancialContextAsync(req, false, (ctx) => ({
         nome: String(ctx.company?.nome || 'ClickPay Moçambique').trim(),
         nuit: normalizeCleanNuit(ctx.company?.nuit) || 'Não configurado',
         regime: String(ctx.company?.regime_iva || ctx.company?.regime_fiscal_pme || 'Geral (IVA 16%)').trim()
@@ -11118,7 +11168,7 @@ Questão do Gestor/Colaborador: "${String(pergunta).trim()}"`;
       const periodo = (req.query.periodo as string) || 'Geral';
       const tipo = (req.query.tipo as string) || 'custos_despesas';
 
-      const { ctx, dados } = withTenantFinancialContext(req, false, (tenantCtx) => {
+      const { ctx, dados } = await withTenantFinancialContextAsync(req, false, (tenantCtx) => {
         let reportDados: any = {};
         if (tipo === 'custos_despesas') reportDados = getRelatorioCustosEDespesas(periodo);
         else if (tipo === 'vendas') reportDados = getRelatorioVendasAgrupadas(periodo);
@@ -11154,12 +11204,12 @@ Questão do Gestor/Colaborador: "${String(pergunta).trim()}"`;
     }
   });
 
-  app.get('/api/relatorios/exportar-excel', (req: Request, res: Response) => {
+  app.get('/api/relatorios/exportar-excel', async (req: Request, res: Response) => {
     try {
       const periodo = (req.query.periodo as string) || 'Geral';
       const tipo = (req.query.tipo as string) || 'custos_despesas';
 
-      const csvContent = withTenantFinancialContext(req, false, () => {
+      const csvContent = await withTenantFinancialContextAsync(req, false, () => {
         let out = "\uFEFF"; // UTF-8 BOM
 
         if (tipo === 'custos_despesas') {

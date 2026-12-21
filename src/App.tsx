@@ -634,16 +634,20 @@ export default function App() {
 
       let [empRes, configRes, summaryRes, logsRes, vendRes, compRes, cxRes, terRes, artRes, diarioRes, ativosRes, fechoRes, ccRes] = await fetchAllData();
 
-      const has401 =
+      const hasAuthRetryStatus =
         empRes?.status === 401 ||
+        empRes?.status === 403 ||
         configRes?.status === 401 ||
+        configRes?.status === 403 ||
         summaryRes?.status === 401 ||
-        logsRes?.status === 401;
+        summaryRes?.status === 403 ||
+        logsRes?.status === 401 ||
+        logsRes?.status === 403;
 
       const currentTok = getAuthToken();
       const isStaticFallbackTok = currentTok.startsWith('token_google_') || currentTok.startsWith('token_cloud_');
 
-      if (!isStaticFallbackTok && has401) {
+      if (!isStaticFallbackTok && hasAuthRetryStatus) {
         const prevFb = getMemoryFirebaseToken();
         const refreshed = await syncActiveFirebaseToken(true);
         if (refreshed && refreshed !== prevFb) {

@@ -21,7 +21,7 @@ import {
   Briefcase
 } from 'lucide-react';
 import { Employee, CompanyData } from '../types';
-import { getAuthHeaders, syncActiveFirebaseToken } from '../lib/authSession';
+import { getAuthHeaders, getMemoryFirebaseToken, syncActiveFirebaseToken } from '../lib/authSession';
 import { downloadOrFallbackPdf, generateAvisoPrevioPdfBlob } from '../lib/clientPdf';
 import { useToast, useConfirm } from '../context/ToastContext';
 
@@ -48,7 +48,7 @@ interface ContractManagementProps {
 }
 
 export default function ContractManagement({ company, employees, onReload }: ContractManagementProps) {
-  const { showError, showInfo } = useToast();
+  const { showError, showSuccess, showInfo } = useToast();
   const confirmAction = useConfirm();
   const [contratos, setContratos] = useState<Contract[]>([]);
   const [loading, setLoading] = useState(true);
@@ -265,23 +265,38 @@ export default function ContractManagement({ company, employees, onReload }: Con
 
     try {
       await syncActiveFirebaseToken(false);
-      const res = await fetch('/api/clientes/criar-contrato', {
+      let res = await fetch('/api/clientes/criar-contrato', {
         method: 'POST',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(payload)
       });
+      if (res.status === 401) {
+        const prevFb = getMemoryFirebaseToken();
+        const refreshed = await syncActiveFirebaseToken(true);
+        if (refreshed && refreshed !== prevFb) {
+          res = await fetch('/api/clientes/criar-contrato', {
+            method: 'POST',
+            headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify(payload)
+          });
+        }
+      }
 
       const isJson = (res.headers.get('content-type') || '').includes('application/json');
       if (!isJson) {
         throw new Error('Resposta inválida do servidor ao criar contrato.');
       }
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
       if (!res.ok) {
         throw new Error(data?.erro || data?.error || 'Erro ao criar contrato no servidor.');
+      }
+      if (!data?.contrato?.id && !data?.id) {
+        throw new Error('O servidor não confirmou a gravação do contrato.');
       }
       await carregarContratos();
       if (onReload) onReload();
 
+      showSuccess(`Contrato de ${payload.nome_funcionario} registado e gravado na base de dados!`);
       setShowAddModal(false);
       setNovoFuncionario('');
       setNovoCargo('');
@@ -304,20 +319,31 @@ export default function ContractManagement({ company, employees, onReload }: Con
     if (confirmed) {
       try {
         await syncActiveFirebaseToken(false);
-        const res = await fetch(`/api/clientes/remover-contrato/${encodeURIComponent(id)}`, {
+        let res = await fetch(`/api/clientes/remover-contrato/${encodeURIComponent(id)}`, {
           method: 'DELETE',
           headers: getAuthHeaders()
         });
+        if (res.status === 401) {
+          const prevFb = getMemoryFirebaseToken();
+          const refreshed = await syncActiveFirebaseToken(true);
+          if (refreshed && refreshed !== prevFb) {
+            res = await fetch(`/api/clientes/remover-contrato/${encodeURIComponent(id)}`, {
+              method: 'DELETE',
+              headers: getAuthHeaders()
+            });
+          }
+        }
         const isJson = (res.headers.get('content-type') || '').includes('application/json');
         if (!isJson) {
           throw new Error('Resposta inválida do servidor ao remover contrato.');
         }
-        const data = await res.json();
+        const data = await res.json().catch(() => null);
         if (!res.ok) {
           throw new Error(data?.erro || data?.error || 'Erro ao remover contrato.');
         }
         await carregarContratos();
         if (onReload) onReload();
+        showSuccess(`Contrato de ${nome} removido com sucesso.`);
       } catch (err: any) {
         showError(err?.message || 'Erro ao remover contrato.');
       }

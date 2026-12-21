@@ -21,6 +21,46 @@ function readStoredFirebaseToken(): string {
   }
 }
 
+interface ClientJwtClaims {
+  email?: string;
+  emailVerified?: boolean;
+  exp?: number;
+}
+
+export function decodeJwtClaimsUnsafe(token?: string | null): ClientJwtClaims | null {
+  const clean = typeof token === 'string' ? token.trim() : '';
+  const parts = clean.split('.');
+  if (parts.length !== 3 || !parts[1]) return null;
+  try {
+    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+    const decoded = typeof atob === 'function' ? atob(padded) : '';
+    if (!decoded) return null;
+    const json = JSON.parse(decoded);
+    return {
+      email: typeof json?.email === 'string' ? json.email.toLowerCase().trim() : undefined,
+      emailVerified: json?.email_verified === true,
+      exp: typeof json?.exp === 'number' ? json.exp : undefined
+    };
+  } catch {
+    return null;
+  }
+}
+
+function isTokenUsableForCurrentUser(token: string): boolean {
+  if (!token || token.length < 20) return false;
+  const claims = decodeJwtClaimsUnsafe(token);
+  if (!claims) return true;
+  if (typeof claims.exp === 'number' && claims.exp * 1000 <= Date.now() + 5_000) {
+    return false;
+  }
+  const activeEmail = getAuthUserEmail();
+  if (activeEmail && claims.email && claims.email !== activeEmail) {
+    return false;
+  }
+  return true;
+}
+
 let memoryFirebaseIdToken = readStoredFirebaseToken();
 let memoryGoogleAccessToken = '';
 let registeredFirebaseTokenRefresher: ((forceRefresh?: boolean) => Promise<string>) | null = null;
@@ -51,6 +91,15 @@ export function getMemoryFirebaseToken(): string {
   if (!memoryFirebaseIdToken) {
     memoryFirebaseIdToken = readStoredFirebaseToken();
   }
+  if (memoryFirebaseIdToken && !isTokenUsableForCurrentUser(memoryFirebaseIdToken)) {
+    const claims = decodeJwtClaimsUnsafe(memoryFirebaseIdToken);
+    const activeEmail = getAuthUserEmail();
+    // Se pertencer a outro utilizador, limpar imediatamente para evitar erros 403 entre sessões
+    if (activeEmail && claims?.email && claims.email !== activeEmail) {
+      setMemoryFirebaseToken('');
+    }
+    return '';
+  }
   return memoryFirebaseIdToken;
 }
 
@@ -59,8 +108,10 @@ export async function syncActiveFirebaseToken(forceRefresh = false): Promise<str
     try {
       const fresh = await registeredFirebaseTokenRefresher(forceRefresh);
       if (typeof fresh === 'string' && fresh.trim()) {
-        setMemoryFirebaseToken(fresh.trim());
-        return fresh.trim();
+        if (isTokenUsableForCurrentUser(fresh.trim())) {
+          setMemoryFirebaseToken(fresh.trim());
+          return fresh.trim();
+        }
       }
     } catch {
       // fall through to stored token

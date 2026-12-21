@@ -25,7 +25,14 @@ import SupportTicketModal, {
   CLICKPAY_SUPPORT
 } from './SupportTicketModal';
 import SystemQrModal from './SystemQrModal';
-import { isFounderEmail, isFounderUser, setMemoryFirebaseToken, setMemoryGoogleAccessToken } from '../lib/authSession';
+import {
+  decodeJwtClaimsUnsafe,
+  getMemoryFirebaseToken,
+  isFounderEmail,
+  isFounderUser,
+  setMemoryFirebaseToken,
+  setMemoryGoogleAccessToken
+} from '../lib/authSession';
 
 interface LoginProps {
   selectedPlan?: 'Bronze' | 'Silver' | 'Gold' | null;
@@ -148,6 +155,10 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
     localStorage.setItem('paytek_sub_expire', usuario?.next_billing_date || defaultExp);
     localStorage.setItem('paytek_company_name', usuario?.nome_empresa || '');
     localStorage.setItem('paytek_payments_locked', 'false');
+    const existingFbClaims = decodeJwtClaimsUnsafe(getMemoryFirebaseToken());
+    if (existingFbClaims?.email && resolvedEmail && existingFbClaims.email !== resolvedEmail) {
+      setMemoryFirebaseToken('');
+    }
   };
 
   const syncClientFirebaseEmailSession = async (
@@ -583,6 +594,8 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
       if (res.ok && data.sucesso) {
         if (typeof data.firebaseIdToken === 'string' && data.firebaseIdToken.length >= 20) {
           setMemoryFirebaseToken(data.firebaseIdToken);
+        } else if (typeof gRes.idToken === 'string' && gRes.idToken.length >= 20) {
+          setMemoryFirebaseToken(gRes.idToken);
         }
         persistUserSession(data.token, data.usuario, gRes.email);
         onLoginSuccess();

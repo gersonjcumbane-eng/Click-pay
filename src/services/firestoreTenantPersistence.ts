@@ -84,7 +84,11 @@ export interface PersistResult {
 export interface HydratedTenantPayload {
   ok: boolean;
   fromFirestore: boolean;
+  statusCode?: number;
   error?: string;
+  failedSubcollection?: TenantSubcollection;
+  tokenEmail?: string;
+  tokenEmailVerified?: boolean;
   companyProfile?: Record<string, any> | null;
   employees?: any[];
   contratos?: any[];
@@ -172,6 +176,34 @@ export function extractFirebaseIdTokenFromRequest(req: Request): string {
   const bodyToken = String((req.body as any)?.firebaseIdToken || '').trim();
   if (bodyToken.length >= 20) return bodyToken;
   return '';
+}
+
+export interface DecodedFirebaseTokenClaims {
+  email?: string;
+  emailVerified?: boolean;
+  sub?: string;
+  exp?: number;
+}
+
+/**
+ * Descortina claims de um JWT apenas para diagnóstico/prevenção de token trocado.
+ * Nunca usar para conceder autorização (a verificação criptográfica é sempre feita pelo Firestore/Firebase).
+ */
+export function decodeFirebaseTokenClaimsUnsafe(token?: string | null): DecodedFirebaseTokenClaims {
+  const clean = String(token || '').trim();
+  const parts = clean.split('.');
+  if (parts.length !== 3 || !parts[1]) return {};
+  try {
+    const json = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+    return {
+      email: typeof json?.email === 'string' ? json.email.toLowerCase().trim() : undefined,
+      emailVerified: json?.email_verified === true,
+      sub: typeof json?.sub === 'string' ? json.sub : typeof json?.user_id === 'string' ? json.user_id : undefined,
+      exp: typeof json?.exp === 'number' ? json.exp : undefined
+    };
+  } catch {
+    return {};
+  }
 }
 
 function getBaseDocumentsUrl(cfg: FirebaseRuntimeConfig): string {
@@ -360,20 +392,36 @@ async function fetchCompanyProfileDoc(
   }
 }
 
-// Cache leve por instância (invalidado imediatamente a cada escrita ou após 800ms)
-const lastHydratedAtByCompany = new Map<string, number>();
-const inFlightHydrationByCompany = new Map<string, Promise<HydratedTenantPayload>>();
+// Cache leve por instância (invalidado imediatamente a cada escrita ou após 800ms), indexado por subcoleção e sessão
+const lastHydratedAtByKey = new Map<string, number>();
+const inFlightHydrationByKey = new Map<string, Promise<HydratedTenantPayload>>();
+
+function tokenFingerprint(token: string): string {
+  if (!token) return 'none';
+  return crypto.createHash('sha256').update(token).digest('hex').slice(0, 12);
+}
 
 export function invalidateCompanyHydrationCache(companyId: string): void {
   const safeId = sanitizeFirestoreDocId(companyId, 'cli');
-  lastHydratedAtByCompany.delete(safeId);
-  lastHydratedAtByCompany.delete(companyId);
+  const prefixes = [`${safeId}::`, `${companyId}::`];
+  for (const key of Array.from(lastHydratedAtByKey.keys())) {
+    if (prefixes.some((p) => key.startsWith(p))) {
+      lastHydratedAtByKey.delete(key);
+    }
+  }
 }
 
-export function shouldHydrateCompanyNow(companyId: string, ttlMs = 800): boolean {
+export function shouldHydrateCompanyNow(
+  companyId: string,
+  ttlMs = 800,
+  subcollections: TenantSubcollection[] = ALL_TENANT_SUBCOLLECTIONS
+): boolean {
   const safeId = sanitizeFirestoreDocId(companyId, 'cli');
-  const last = lastHydratedAtByCompany.get(safeId) || 0;
-  return Date.now() - last > ttlMs;
+  const now = Date.now();
+  return subcollections.some((sub) => {
+    const last = lastHydratedAtByKey.get(`${safeId}::${sub}`) || 0;
+    return now - last > ttlMs;
+  });
 }
 
 export async function fetchCompanyDataFromFirestore(
@@ -392,12 +440,16 @@ export async function fetchCompanyDataFromFirestore(
     return {
       ok: false,
       fromFirestore: false,
+      statusCode: 401,
       error: 'Token Firebase ausente para hidratar dados da empresa.'
     };
   }
 
+  const claims = decodeFirebaseTokenClaimsUnsafe(bearer);
   const safeCompId = sanitizeFirestoreDocId(companyId, 'cli');
-  const existingFlight = !forceRefresh ? inFlightHydrationByCompany.get(safeCompId) : undefined;
+  const subKey = [...subcollections].sort().join(',');
+  const flightKey = `${safeCompId}::${tokenFingerprint(bearer)}::${subKey}`;
+  const existingFlight = !forceRefresh ? inFlightHydrationByKey.get(flightKey) : undefined;
   if (existingFlight) {
     return existingFlight;
   }
@@ -409,11 +461,17 @@ export async function fetchCompanyDataFromFirestore(
         ...subcollections.map((sub) => listSubcollectionEnvelopes(cfg, bearer, safeCompId, sub))
       ]);
 
-      const firstError = subResults.find((r) => !r.ok);
-      if (firstError) {
+      const firstErrorIdx = subResults.findIndex((r) => !r.ok);
+      if (firstErrorIdx !== -1) {
+        const firstError = subResults[firstErrorIdx];
+        const sc = firstError.statusCode === 401 || firstError.statusCode === 403 ? firstError.statusCode : 503;
         return {
           ok: false,
           fromFirestore: false,
+          statusCode: sc,
+          failedSubcollection: subcollections[firstErrorIdx],
+          tokenEmail: claims.email,
+          tokenEmailVerified: claims.emailVerified,
           error: firstError.error || 'Erro ao ler dados do Firestore.'
         };
       }
@@ -502,7 +560,10 @@ export async function fetchCompanyDataFromFirestore(
         if (extRec?.payload) payload.companyExt = extRec.payload;
       }
 
-      lastHydratedAtByCompany.set(safeCompId, Date.now());
+      const now = Date.now();
+      for (const sub of subcollections) {
+        lastHydratedAtByKey.set(`${safeCompId}::${sub}`, now);
+      }
       return payload;
     } catch (err: any) {
       return {
@@ -511,11 +572,11 @@ export async function fetchCompanyDataFromFirestore(
         error: err?.message || 'Falha ao comunicar com Firestore.'
       };
     } finally {
-      inFlightHydrationByCompany.delete(safeCompId);
+      inFlightHydrationByKey.delete(flightKey);
     }
   })();
 
-  inFlightHydrationByCompany.set(safeCompId, task);
+  inFlightHydrationByKey.set(flightKey, task);
   return task;
 }
 
