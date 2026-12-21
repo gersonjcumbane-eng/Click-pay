@@ -6,7 +6,10 @@ import {
   numeroParaExtenso,
   BankAccountDetails,
   computeDocumentHashCode,
-  CLICKPAY_COMPUTER_NOTE
+  CLICKPAY_COMPUTER_NOTE,
+  CLICKPAY_OFFICIAL_CONTACT,
+  isClickPayIssuer,
+  resolveClickPayDocumentIssuer
 } from '../utils/documentUtils';
 import { downloadBlobAsFile, generateA4CommercialDocPdfBlob } from '../lib/clientPdf';
 import { getCompanyInitials, isRenderableLogoUrl } from '../lib/logoUtils';
@@ -92,9 +95,12 @@ export default function A4DocumentModal({
     window.print();
   };
 
+  const issuer = resolveClickPayDocumentIssuer(empresa);
+  const issuerIsClickPay = isClickPayIssuer(issuer);
+
   const contas =
-    empresa.contasBancarias && empresa.contasBancarias.length > 0
-      ? empresa.contasBancarias
+    issuer.contasBancarias && issuer.contasBancarias.length > 0
+      ? issuer.contasBancarias
       : DEFAULT_BANK_ACCOUNTS;
 
   const getTituloDocumento = () => {
@@ -238,17 +244,20 @@ export default function A4DocumentModal({
 
                 <div className="text-[10.5px] text-slate-700 space-y-0.5 leading-snug">
                   <p>
-                    {empresa.endereco || 'Av. Julius Nyerere, Edifício Jat V'}, {empresa.cidade || 'Maputo Cidade'}, Moçambique
+                    {issuerIsClickPay && issuer.endereco === CLICKPAY_OFFICIAL_CONTACT.endereco
+                      ? CLICKPAY_OFFICIAL_CONTACT.localizacaoLinha
+                      : `${issuer.endereco || CLICKPAY_OFFICIAL_CONTACT.endereco}, ${issuer.cidade || CLICKPAY_OFFICIAL_CONTACT.cidade}, Moçambique`}
                   </p>
                   <p className="font-mono tabular-nums">
-                    <span className="font-semibold text-slate-900">NUIT:</span> {empresa.nuit || '402302399'}
+                    <span className="font-semibold text-slate-900">NUIT:</span> {issuer.nuit || CLICKPAY_OFFICIAL_CONTACT.nuit}
                     {' · '}
-                    <span className="font-semibold text-slate-900">NUEL:</span> {empresa.nuel || '105086659'}
+                    <span className="font-semibold text-slate-900">NUEL:</span> {issuer.nuel || CLICKPAY_OFFICIAL_CONTACT.nuel}
                   </p>
                   <p>
-                    <span className="font-semibold text-slate-900">Tel:</span> {empresa.telefone || '+258 86 139 0061'}
-                    {' · '}
-                    <span className="font-semibold text-slate-900">E-mail:</span> {empresa.email || 'gersonjcumbane@gmail.com'}
+                    <span className="font-semibold text-slate-900">Tel:</span> {issuer.telefone || CLICKPAY_OFFICIAL_CONTACT.telefone}
+                  </p>
+                  <p>
+                    <span className="font-semibold text-slate-900">E-mail:</span> {issuer.email || CLICKPAY_OFFICIAL_CONTACT.email}
                   </p>
                 </div>
               </div>

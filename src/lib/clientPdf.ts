@@ -8,10 +8,13 @@ import { getAuthHeaders } from './authSession';
 import { getCachedLogoDataUrl } from './logoUtils';
 import {
   CLICKPAY_COMPUTER_NOTE,
+  CLICKPAY_OFFICIAL_CONTACT,
   DEFAULT_BANK_ACCOUNTS,
   DEFAULT_MOBILE_WALLETS,
   computeDocumentHashCode,
-  numeroParaExtenso
+  isClickPayIssuer,
+  numeroParaExtenso,
+  resolveClickPayDocumentIssuer
 } from '../utils/documentUtils';
 import { CompanyData, Employee, PaymentLog } from '../types';
 import { calcularFolhaSalario, getEmpFaltasInjustificadas } from '../db_tax';
@@ -75,31 +78,42 @@ function drawHeaderFrame(
   const margin = 14;
   const contentWidth = pageWidth - margin * 2;
 
-  const logoOffset = drawPdfCompanyLogo(doc, company, margin, 13, 21, 18);
+  const resolvedCompany = resolveClickPayDocumentIssuer(company);
+  const companyIsClickPay = isClickPayIssuer(resolvedCompany);
+
+  const logoOffset = drawPdfCompanyLogo(doc, resolvedCompany, margin, 13, 21, 18);
   const textX = margin + logoOffset;
   const maxNameChars = logoOffset > 0 ? 34 : 44;
-  const maxDetailChars = logoOffset > 0 ? 48 : 62;
+  const maxDetailChars = logoOffset > 0 ? 60 : 74;
 
   // Company Identity (Left)
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(logoOffset > 0 ? 11 : 12);
+  doc.setFontSize(logoOffset > 0 ? 10.5 : 12);
   doc.setTextColor(15, 23, 42);
-  doc.text((company.nome || 'EMPRESA').toUpperCase().slice(0, maxNameChars), textX, 18);
+  doc.text((resolvedCompany.nome || 'EMPRESA').toUpperCase().slice(0, maxNameChars), textX, 17.5);
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.0);
+  doc.setFontSize(7.2);
   doc.setTextColor(71, 85, 105);
-  const endereco = `${company.endereco || 'Moçambique'}${company.provincia ? ` · ${company.provincia}` : ''}`;
-  doc.text(endereco.slice(0, maxDetailChars), textX, 23.5);
+  const endereco =
+    companyIsClickPay && resolvedCompany.endereco === CLICKPAY_OFFICIAL_CONTACT.endereco
+      ? CLICKPAY_OFFICIAL_CONTACT.localizacaoLinha
+      : `${resolvedCompany.endereco || 'Moçambique'}${resolvedCompany.provincia ? ` · ${resolvedCompany.provincia}` : ''}`;
+  doc.text(endereco.slice(0, maxDetailChars), textX, 22.5);
   doc.text(
-    `NUIT: ${company.nuit || 'N/D'}${company.nuel ? ` · NUEL: ${company.nuel}` : ''}`.slice(0, maxDetailChars),
+    `NUIT: ${resolvedCompany.nuit || 'N/D'}${resolvedCompany.nuel ? ` · NUEL: ${resolvedCompany.nuel}` : ''}`.slice(0, maxDetailChars),
     textX,
-    28
+    26.5
   );
   doc.text(
-    `Tel: ${company.telefone || 'N/D'} · E-mail: ${company.email || 'N/D'}`.slice(0, maxDetailChars),
+    `Tel: ${resolvedCompany.telefone || 'N/D'}`.slice(0, maxDetailChars),
     textX,
-    32.5
+    30.5
+  );
+  doc.text(
+    `E-mail: ${resolvedCompany.email || 'N/D'}`.slice(0, maxDetailChars),
+    textX,
+    34.5
   );
 
   // Document Metadata Box (Right)

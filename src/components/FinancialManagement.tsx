@@ -96,6 +96,10 @@ import {
   downloadOrFallbackCsv,
   generateRelatorioErpPdfBlob
 } from '../lib/clientPdf';
+import {
+  CLICKPAY_OFFICIAL_CONTACT,
+  resolveClickPayDocumentIssuer
+} from '../utils/documentUtils';
 
 type FinancialSubTab = 'caixa' | 'compras' | 'vendas' | 'iva' | 'cadastros' | 'relatorios' | 'conformidade' | 'plano_contas';
 
@@ -4780,14 +4784,17 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
           dataVencimento={selectedDocA4.dataVencimento}
           estadoPagamento={selectedDocA4.estadoPagamento}
           metodoPagamento={selectedDocA4.metodoPagamento}
-          empresa={{
-            nome: company.nome || 'CLICKPAY MOÇAMBIQUE, LDA',
-            nuit: company.nuit || '400990887',
-            endereco: company.endereco || 'Av. Julius Nyerere, Jat V, Maputo',
-            email: company.email || 'gersonjcumbane@gmail.com',
-            telefone: company.telefone || '+258 861390061',
+          empresa={resolveClickPayDocumentIssuer({
+            nome: company.nome || CLICKPAY_OFFICIAL_CONTACT.nome.toUpperCase(),
+            nuit: company.nuit || CLICKPAY_OFFICIAL_CONTACT.nuit,
+            nuel: company.nuel || CLICKPAY_OFFICIAL_CONTACT.nuel,
+            endereco: company.endereco || CLICKPAY_OFFICIAL_CONTACT.endereco,
+            cidade: company.distrito || CLICKPAY_OFFICIAL_CONTACT.cidade,
+            provincia: company.provincia || CLICKPAY_OFFICIAL_CONTACT.provincia,
+            email: company.email || CLICKPAY_OFFICIAL_CONTACT.email,
+            telefone: company.telefone || CLICKPAY_OFFICIAL_CONTACT.telefone,
             logo: company.logo
-          }}
+          })}
           entidade={selectedDocA4.entidade}
           itens={selectedDocA4.itens}
           valorBase={selectedDocA4.valorBase}

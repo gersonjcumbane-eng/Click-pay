@@ -83,7 +83,7 @@ export default function CorporateSettings({
   const [nuel, setNuel] = useState(company.nuel || "");
   const [nuit, setNuit] = useState(company.nuit || "400111222");
   const [email, setEmail] = useState(company.email || "click@payrolltech.co.mz");
-  const [telefone, setTelefone] = useState(company.telefone || "+258 861390061");
+  const [telefone, setTelefone] = useState(company.telefone || "+258 84 201 4173 / +258 86 139 0061");
   const [logo, setLogo] = useState(company.logo || "");
 
   useEffect(() => {

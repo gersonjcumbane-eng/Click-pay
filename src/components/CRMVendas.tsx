@@ -31,7 +31,11 @@ import { useConfirm } from '../context/ToastContext';
 import {
   computeDocumentHashCode,
   numeroParaExtenso,
-  CLICKPAY_COMPUTER_NOTE
+  CLICKPAY_COMPUTER_NOTE,
+  CLICKPAY_OFFICIAL_CONTACT,
+  DEFAULT_MOBILE_WALLETS,
+  isClickPayIssuer,
+  resolveClickPayDocumentIssuer
 } from '../utils/documentUtils';
 import { getAuthHeaders, syncActiveFirebaseToken } from '../lib/authSession';
 import { downloadBlobAsFile, generateA4CommercialDocPdfBlob } from '../lib/clientPdf';
@@ -1431,18 +1435,31 @@ export const CRMVendas: React.FC<CRMVendasProps> = ({ companyData, onNavigateToF
                         </span>
                       </div>
                     )}
-                    <div className="space-y-1">
-                      <h2 className="text-base font-bold text-slate-950 uppercase tracking-tight">
-                        {companyData.nome || 'EMPRESA CLIENTE'}
-                      </h2>
-                      <p className="text-[10px] text-slate-700">
-                        {companyData.endereco || 'Moçambique'}
-                      </p>
-                      <p className="text-[10px] text-slate-700 font-mono tabular-nums">
-                        <b>NUIT:</b> {companyData.nuit || 'N/D'}
-                        {companyData.telefone ? ` · Tel: ${companyData.telefone}` : ''}
-                      </p>
-                    </div>
+                    {(() => {
+                      const issuer = resolveClickPayDocumentIssuer(companyData);
+                      const issuerIsClickPay = isClickPayIssuer(issuer);
+                      return (
+                        <div className="space-y-1">
+                          <h2 className="text-base font-bold text-slate-950 uppercase tracking-tight">
+                            {issuer.nome || 'EMPRESA CLIENTE'}
+                          </h2>
+                          <p className="text-[10px] text-slate-700">
+                            {issuerIsClickPay && issuer.endereco === CLICKPAY_OFFICIAL_CONTACT.endereco
+                              ? CLICKPAY_OFFICIAL_CONTACT.localizacaoLinha
+                              : issuer.endereco || 'Moçambique'}
+                          </p>
+                          <p className="text-[10px] text-slate-700 font-mono tabular-nums">
+                            <b>NUIT:</b> {issuer.nuit || 'N/D'}
+                            {issuer.telefone ? ` · Tel: ${issuer.telefone}` : ''}
+                          </p>
+                          {issuer.email && (
+                            <p className="text-[10px] text-slate-700">
+                              <b>E-mail:</b> {issuer.email}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   {/* Metadata Box ClickPay ERP Enterprise */}
@@ -1559,7 +1576,7 @@ export const CRMVendas: React.FC<CRMVendasProps> = ({ companyData, onNavigateToF
                     </div>
                     <div className="bg-white p-1.5 border border-slate-200">
                       <b className="text-slate-950 block">CARTEIRAS MÓVEIS</b>
-                      M-Pesa: +258 861390061 · E-Mola: +258 871234567
+                      M-Pesa: {DEFAULT_MOBILE_WALLETS.mpesa} · E-Mola: {DEFAULT_MOBILE_WALLETS.emola}
                     </div>
                   </div>
                 </div>

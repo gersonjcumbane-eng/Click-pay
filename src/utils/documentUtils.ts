@@ -28,10 +28,96 @@ export const DEFAULT_BANK_ACCOUNTS: BankAccountDetails[] = [
 ];
 
 export const DEFAULT_MOBILE_WALLETS = {
-  mpesa: '+258 861390061',
+  mpesa: '+258 84 201 4173',
   emola: '+258 871234567',
   mkesh: '+258 821234567'
 };
+
+export const CLICKPAY_OFFICIAL_CONTACT = {
+  nome: 'ClickPay Moçambique, Lda',
+  nuit: '402302399',
+  nuel: '105086659',
+  endereco: 'Bairro São Dâmaso, Machava Q4',
+  cidade: 'Matola',
+  distrito: 'Matola',
+  provincia: 'Maputo Província',
+  pais: 'Moçambique',
+  localizacaoLinha: 'Bairro São Dâmaso, Machava Q4 · Matola, Moçambique',
+  telefonePrimario: '+258 84 201 4173',
+  telefoneSecundario: '+258 86 139 0061',
+  telefone: '+258 84 201 4173 / +258 86 139 0061',
+  emailPrimario: 'click@payrolltech.co.mz',
+  emailSecundario: 'gersonjcumbane@gmail.com',
+  email: 'click@payrolltech.co.mz / gersonjcumbane@gmail.com'
+} as const;
+
+const STALE_CLICKPAY_ADDRESS_RE = /(24\s*de\s*julho|julius\s*nyerere|edif[ií]cio\s*jat|\bjat\s*v\b|5[ºo°]\s*andar)/i;
+
+export function isClickPayIssuer(empresa?: {
+  nome?: string;
+  nuit?: string;
+  nuel?: string;
+  id?: string;
+}): boolean {
+  if (!empresa) return false;
+  if (empresa.id === 'cli_founders') return true;
+  const nuit = String(empresa.nuit || '').replace(/\D/g, '');
+  const nuel = String(empresa.nuel || '').replace(/\D/g, '');
+  const nome = String(empresa.nome || '').toLowerCase();
+  return (
+    nuit === CLICKPAY_OFFICIAL_CONTACT.nuit ||
+    nuel === CLICKPAY_OFFICIAL_CONTACT.nuel ||
+    nome.includes('clickpay') ||
+    nome.includes('payroll tech')
+  );
+}
+
+export function isStaleClickPayAddress(endereco?: string): boolean {
+  const val = String(endereco || '').trim();
+  if (!val) return true;
+  return STALE_CLICKPAY_ADDRESS_RE.test(val);
+}
+
+export function resolveClickPayDocumentIssuer<
+  T extends {
+    id?: string;
+    nome?: string;
+    nuit?: string;
+    nuel?: string;
+    endereco?: string;
+    cidade?: string;
+    distrito?: string;
+    provincia?: string;
+    email?: string;
+    telefone?: string;
+  }
+>(empresa: T): T {
+  if (!isClickPayIssuer(empresa)) return empresa;
+
+  const useOfficialAddress = isStaleClickPayAddress(empresa.endereco);
+  const rawTel = String(empresa.telefone || '').trim();
+  const rawEmail = String(empresa.email || '').trim().toLowerCase();
+  const useOfficialPhone =
+    !rawTel ||
+    rawTel.replace(/\D/g, '') === '258861390061' ||
+    rawTel.replace(/\D/g, '') === '258842014173';
+  const useOfficialEmail =
+    !rawEmail ||
+    rawEmail === CLICKPAY_OFFICIAL_CONTACT.emailPrimario ||
+    rawEmail === CLICKPAY_OFFICIAL_CONTACT.emailSecundario;
+
+  return {
+    ...empresa,
+    nuit: empresa.nuit || CLICKPAY_OFFICIAL_CONTACT.nuit,
+    nuel: empresa.nuel || CLICKPAY_OFFICIAL_CONTACT.nuel,
+    endereco: useOfficialAddress ? CLICKPAY_OFFICIAL_CONTACT.endereco : empresa.endereco,
+    cidade: useOfficialAddress ? CLICKPAY_OFFICIAL_CONTACT.cidade : empresa.cidade,
+    distrito: useOfficialAddress ? CLICKPAY_OFFICIAL_CONTACT.distrito : empresa.distrito,
+    provincia: useOfficialAddress ? CLICKPAY_OFFICIAL_CONTACT.cidade : empresa.provincia,
+    telefone: useOfficialPhone ? CLICKPAY_OFFICIAL_CONTACT.telefone : empresa.telefone,
+    email: useOfficialEmail ? CLICKPAY_OFFICIAL_CONTACT.email : empresa.email
+  };
+}
 
 /**
  * Converte um valor numérico em meticais para formato extenso em português.

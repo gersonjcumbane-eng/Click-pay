@@ -9,7 +9,9 @@ export const CLICKPAY_SUPPORT = {
   whatsappPrimaryDisplay: '+258 84 201 4173',
   whatsappSecondaryNumber: '258861390061',
   whatsappSecondaryDisplay: '+258 86 139 0061',
-  address: 'Bairro São Dâmaso, Machava Q4'
+  address: 'Bairro São Dâmaso, Machava Q4',
+  city: 'Matola',
+  country: 'Moçambique'
 } as const;
 
 export function buildSupportMailtoUrl(params?: {

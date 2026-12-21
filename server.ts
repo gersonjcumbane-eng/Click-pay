@@ -2409,6 +2409,19 @@ export async function createApp(options?: { skipStatic?: boolean }) {
               paymentLogs: Array.isArray(c.paymentLogs) ? c.paymentLogs : [],
               vales: Array.isArray(c.vales) ? c.vales : []
             };
+            // Normalizar morada/telefone legado da ClickPay (cli_founders) para os dados oficiais da Landing Page
+            if (baseObj.id === 'cli_founders') {
+              const staleAddr = /(24\s*de\s*julho|julius\s*nyerere|edif[ií]cio\s*jat|\bjat\s*v\b|5[ºo°]\s*andar)/i;
+              if (!baseObj.endereco || staleAddr.test(String(baseObj.endereco))) {
+                baseObj.endereco = 'Bairro São Dâmaso, Machava Q4';
+                baseObj.provincia = 'Maputo Província';
+                baseObj.distrito = 'Matola';
+              }
+              const rawTelDigits = String(baseObj.telefone || '').replace(/\D/g, '');
+              if (!rawTelDigits || rawTelDigits === '258861390061' || rawTelDigits === '258842014173') {
+                baseObj.telefone = '+258 84 201 4173 / +258 86 139 0061';
+              }
+            }
             // Remover senhas demo antigas em texto limpo ao carregar estado legado
             if (typeof baseObj.password === 'string' && ['bronze2026', 'silver2026', 'gold2026'].includes(baseObj.password)) {
               const { password: _drop, ...cleanClient } = baseObj;
@@ -6334,12 +6347,12 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         nome: 'ClickPay - Payroll Tech Mz Lda',
         nuit: '402302399',
         nuel: '105086659',
-        provincia: 'Maputo Cidade',
-        distrito: 'KaMpfumo',
-        endereco: 'Av. 24 de Julho, nº 1500, 5º Andar, Maputo',
+        provincia: 'Maputo Província',
+        distrito: 'Matola',
+        endereco: 'Bairro São Dâmaso, Machava Q4',
         regime_iva: 'IVA Normal (16%)',
         email: 'click@payrolltech.co.mz',
-        telefone: '+258 86 139 0061'
+        telefone: '+258 84 201 4173 / +258 86 139 0061'
       },
       '100123456': {
         nome: 'Workshop Demo Lda',
@@ -6356,12 +6369,12 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         nome: 'Payroll Tech MZ Lda',
         nuit: '402302399',
         nuel: '105086659',
-        provincia: 'Maputo Cidade',
-        distrito: 'KaMpfumo',
-        endereco: 'Av. 24 de Julho Nr. 1500, Maputo',
+        provincia: 'Maputo Província',
+        distrito: 'Matola',
+        endereco: 'Bairro São Dâmaso, Machava Q4',
         regime_iva: 'IVA Normal (16%)',
         email: 'click@payrolltech.co.mz',
-        telefone: '+258 86 139 0061'
+        telefone: '+258 84 201 4173 / +258 86 139 0061'
       }
     };
 

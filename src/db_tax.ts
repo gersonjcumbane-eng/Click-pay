@@ -1790,17 +1790,17 @@ export let configuracaoFiscal: ConfigFiscal = {
 export let empresaAtual: CompanyData = {
   nome: "ClickPay Moçambique, Lda",
   nuit: "402302399",
-  endereco: "Av. 24 de Julho, nº 1500, 5º Andar, Maputo",
+  endereco: "Bairro São Dâmaso, Machava Q4",
   pais: "Moçambique",
-  provincia: "Maputo Cidade",
-  distrito: "KaMpfumo",
+  provincia: "Maputo Província",
+  distrito: "Matola",
   regime_iva: "Geral (16%)",
   sector_negocio: "Prestação de Serviços & Tecnologia",
   tamanho_empresa: "Pequena Empresa (6-20 Colaboradores)",
   regime_fiscal_pme: "Regime Geral IVA (16%)",
   nuel: "105086659",
   email: "click@payrolltech.co.mz",
-  telefone: "+258 86 139 0061",
+  telefone: "+258 84 201 4173 / +258 86 139 0061",
   logo: "/assets/brand/clickpay-logo.png",
   subscription_status: "ativo",
   subscription_plan: "Platinum",
@@ -2374,13 +2374,13 @@ export function seedDemoData() {
   // Restaura os dados da empresa fundadora principal como empresa ativa por defeito
   empresaAtual.nome = "ClickPay Moçambique, Lda";
   empresaAtual.nuit = "402302399";
-  empresaAtual.endereco = "Av. 24 de Julho, nº 1500, 5º Andar, Maputo";
-  empresaAtual.provincia = "Maputo Cidade";
-  empresaAtual.distrito = "KaMpfumo";
+  empresaAtual.endereco = "Bairro São Dâmaso, Machava Q4";
+  empresaAtual.provincia = "Maputo Província";
+  empresaAtual.distrito = "Matola";
   empresaAtual.regime_iva = "Geral (16%)";
   empresaAtual.nuel = "105086659";
   empresaAtual.email = "click@payrolltech.co.mz";
-  empresaAtual.telefone = "+258 86 139 0061";
+  empresaAtual.telefone = "+258 84 201 4173 / +258 86 139 0061";
   empresaAtual.logo = "/assets/brand/clickpay-logo.png";
   empresaAtual.subscription_status = "ativo";
   empresaAtual.subscription_plan = "Platinum";
@@ -2425,13 +2425,13 @@ export let baseDadosClientes: ClienteEmpresaRegisto[] = [
     id: "cli_founders",
     nome: "ClickPay Moçambique, Lda",
     nuit: "402302399",
-    endereco: "Av. 24 de Julho, nº 1500, 5º Andar, Maputo",
-    provincia: "Maputo Cidade",
-    distrito: "KaMpfumo",
+    endereco: "Bairro São Dâmaso, Machava Q4",
+    provincia: "Maputo Província",
+    distrito: "Matola",
     regime_iva: "Geral (16%)",
     nuel: "105086659",
     email: "click@payrolltech.co.mz",
-    telefone: "+258 86 139 0061",
+    telefone: "+258 84 201 4173 / +258 86 139 0061",
     logo: "/assets/brand/clickpay-logo.png",
     fee_base: 0,
     fee_por_slip: 0,

@@ -3,7 +3,10 @@ import { Printer, X, ShieldCheck, QrCode, Download } from 'lucide-react';
 import {
   computeDocumentHashCode,
   numeroParaExtenso,
-  CLICKPAY_COMPUTER_NOTE
+  CLICKPAY_COMPUTER_NOTE,
+  CLICKPAY_OFFICIAL_CONTACT,
+  isClickPayIssuer,
+  resolveClickPayDocumentIssuer
 } from '../utils/documentUtils';
 import {
   downloadBlobAsFile,
@@ -58,7 +61,9 @@ interface PayslipA4ModalProps {
 export default function PayslipA4Modal({ isOpen, onClose, data }: PayslipA4ModalProps) {
   if (!isOpen || !data) return null;
 
-  const { empresa, colaborador, valores } = data;
+  const { empresa: rawEmpresa, colaborador, valores } = data;
+  const empresa = resolveClickPayDocumentIssuer(rawEmpresa);
+  const empresaIsClickPay = isClickPayIssuer(empresa);
   const faltas = Number(valores.descontoFaltas || 0);
   const vales = Number(valores.descontoVales || 0);
   const inssPatronal =
@@ -163,8 +168,9 @@ export default function PayslipA4Modal({ isOpen, onClose, data }: PayslipA4Modal
 
                 <div className="text-[10.5px] text-slate-700 space-y-0.5 leading-snug">
                   <p>
-                    {empresa.endereco || 'Maputo, Moçambique'}
-                    {empresa.provincia ? ` · ${empresa.provincia}` : ''}
+                    {empresaIsClickPay && empresa.endereco === CLICKPAY_OFFICIAL_CONTACT.endereco
+                      ? CLICKPAY_OFFICIAL_CONTACT.localizacaoLinha
+                      : `${empresa.endereco || 'Maputo, Moçambique'}${empresa.provincia ? ` · ${empresa.provincia}` : ''}`}
                   </p>
                   <p className="font-mono tabular-nums">
                     <span className="font-semibold text-slate-900">NUIT:</span> {empresa.nuit || 'N/D'}

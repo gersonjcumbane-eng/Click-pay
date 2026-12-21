@@ -7,6 +7,11 @@ import PDFDocument from 'pdfkit';
 import fs from 'fs';
 import path from 'path';
 import { PayrollCalculation, CompanyData, Employee } from './types';
+import {
+  CLICKPAY_OFFICIAL_CONTACT,
+  isClickPayIssuer,
+  resolveClickPayDocumentIssuer
+} from './utils/documentUtils';
 
 function computePdfHashCode(refCode: string, total: number, nuit?: string): string {
   const seed = `${refCode}|${Number(total || 0).toFixed(2)}|${nuit || '402302399'}|CLICKPAY`;
@@ -131,19 +136,36 @@ export function criarReciboSalarioPDF(
         'EMPRESA CLIENTE'
       ).toUpperCase();
 
-      const nuitEmp = (dadosEmpresa as any).identificadores_legais?.nuit || dadosEmpresa.nuit || 'N/A';
-      const nuelEmp = (dadosEmpresa as any).identificadores_legais?.nuel || dadosEmpresa.nuel || 'N/A';
-      const dist = (dadosEmpresa as any).localizacao?.distrito || dadosEmpresa.distrito || 'Maputo';
-      const prov = (dadosEmpresa as any).localizacao?.provincia || dadosEmpresa.provincia || 'Maputo Cidade';
+      const resolvedEmp = resolveClickPayDocumentIssuer({
+        ...dadosEmpresa,
+        nuit: (dadosEmpresa as any).identificadores_legais?.nuit || dadosEmpresa.nuit,
+        nuel: (dadosEmpresa as any).identificadores_legais?.nuel || dadosEmpresa.nuel,
+        distrito: (dadosEmpresa as any).localizacao?.distrito || dadosEmpresa.distrito,
+        provincia: (dadosEmpresa as any).localizacao?.provincia || dadosEmpresa.provincia,
+        email: (dadosEmpresa as any).contacto?.email || dadosEmpresa.email,
+        telefone: (dadosEmpresa as any).contacto?.telefone || dadosEmpresa.telefone
+      });
+      const empIsClickPay = isClickPayIssuer(resolvedEmp);
+      const nuitEmp = resolvedEmp.nuit || 'N/A';
+      const nuelEmp = resolvedEmp.nuel || 'N/A';
+      const dist = resolvedEmp.distrito || 'Maputo';
+      const prov = resolvedEmp.provincia || 'Maputo Cidade';
       const regimeIvaStr = (dadosEmpresa as any).enquadramento_fiscal?.regime || dadosEmpresa.regime_iva || 'IVA Normal';
-      const emailEmp = (dadosEmpresa as any).contacto?.email || dadosEmpresa.email || 'N/A';
-      const telfEmp = (dadosEmpresa as any).contacto?.telefone || dadosEmpresa.telefone || 'N/A';
+      const emailEmp = resolvedEmp.email || 'N/A';
+      const telfEmp = resolvedEmp.telefone || 'N/A';
 
       doc.fontSize(11).font('Helvetica-Bold').fillColor('#0f172a').text(nomeEmpresa, textX, 40, { width: textW });
       doc.fontSize(7.5).font('Helvetica').fillColor('#475569');
       doc.text(`NUIT: ${nuitEmp}  |  NUEL: ${nuelEmp}`, textX, 56, { width: textW });
-      doc.text(`Regime: ${regimeIvaStr}  |  ${dist}, ${prov}`, textX, 68, { width: textW });
-      doc.text(`Contacto: ${emailEmp}  |  Tel: ${telfEmp}`, textX, 80, { width: textW });
+      doc.text(
+        empIsClickPay && resolvedEmp.endereco === CLICKPAY_OFFICIAL_CONTACT.endereco
+          ? `Regime: ${regimeIvaStr}  |  ${CLICKPAY_OFFICIAL_CONTACT.localizacaoLinha}`
+          : `Regime: ${regimeIvaStr}  |  ${dist}, ${prov}`,
+        textX,
+        68,
+        { width: textW }
+      );
+      doc.text(`Tel: ${telfEmp}  |  E-mail: ${emailEmp}`, textX, 80, { width: textW });
 
       // Quadro Direito ClickPay ERP Enterprise: RECIBO DE VENCIMENTO (ORIGINAL)
       const boxX = 355;
@@ -1841,25 +1863,27 @@ export function criarGuiaIrpsPDF(
         doc.fontSize(7.5).font('Helvetica-Bold').fillColor('#000000').text(val, x + 3, y + 10);
       };
 
-      writeAddrCell('Rua / Praça / Avenida', dadosEmpresa.endereco || 'Av. 24 de Julho', startX, rowY1);
-      writeAddrCell('n.º', '1500', 285, rowY1);
-      writeAddrCell('Andar', '4º', 335, rowY1);
-      writeAddrCell('Localidade', dadosEmpresa.distrito || 'Maputo', 395, rowY1);
+      const resolvedAddrEmp = resolveClickPayDocumentIssuer(dadosEmpresa);
+      const isCpAddr = isClickPayIssuer(resolvedAddrEmp);
+      writeAddrCell('Rua / Praça / Avenida', resolvedAddrEmp.endereco || CLICKPAY_OFFICIAL_CONTACT.endereco, startX, rowY1);
+      writeAddrCell('n.º', isCpAddr ? 'Q4' : 'S/N', 285, rowY1);
+      writeAddrCell('Andar', isCpAddr ? '—' : '—', 335, rowY1);
+      writeAddrCell('Localidade', resolvedAddrEmp.distrito || CLICKPAY_OFFICIAL_CONTACT.distrito, 395, rowY1);
 
-      writeAddrCell('Bairro', 'Central C', startX, rowY2);
-      writeAddrCell('Quarteirão', '14', 195, rowY2);
-      writeAddrCell('Célula', 'A', 295, rowY2);
-      writeAddrCell('Flat Nr', '402', 395, rowY2);
+      writeAddrCell('Bairro', isCpAddr ? 'São Dâmaso, Machava' : (resolvedAddrEmp.distrito || 'N/D'), startX, rowY2);
+      writeAddrCell('Quarteirão', isCpAddr ? '4' : '—', 195, rowY2);
+      writeAddrCell('Célula', '—', 295, rowY2);
+      writeAddrCell('Flat Nr', '—', 395, rowY2);
 
-      writeAddrCell('Província', dadosEmpresa.provincia || 'Cidade de Maputo', startX, rowY3);
-      writeAddrCell('Distrito', dadosEmpresa.distrito || 'Maputo', 195, rowY3);
-      writeAddrCell('Fax', '+258 21 333 444', 335, rowY3);
-      writeAddrCell('Cód. Postal', '1100', 435, rowY3);
+      writeAddrCell('Província', resolvedAddrEmp.provincia || CLICKPAY_OFFICIAL_CONTACT.provincia, startX, rowY3);
+      writeAddrCell('Distrito', resolvedAddrEmp.distrito || CLICKPAY_OFFICIAL_CONTACT.distrito, 195, rowY3);
+      writeAddrCell('Fax', '—', 335, rowY3);
+      writeAddrCell('Cód. Postal', isCpAddr ? '1114' : '1100', 435, rowY3);
 
       writeAddrCell('DAF', 'Primeira DAF', startX, rowY4);
-      writeAddrCell('Telefone Fixo', '+258 21 000 111', 135, rowY4);
-      writeAddrCell('Telemóvel', '+258 84 123 4567', 255, rowY4);
-      writeAddrCell('E-Mail', dadosEmpresa.email || 'N/D', 395, rowY4);
+      writeAddrCell('Telefone Fixo', '—', 135, rowY4);
+      writeAddrCell('Telemóvel', resolvedAddrEmp.telefone || CLICKPAY_OFFICIAL_CONTACT.telefonePrimario, 255, rowY4);
+      writeAddrCell('E-Mail', resolvedAddrEmp.email || CLICKPAY_OFFICIAL_CONTACT.emailPrimario, 395, rowY4);
 
       // --- SECÇÃO 5: IMPOSTO A PAGAR ---
       const s5Y = 325;

@@ -69,7 +69,8 @@ import {
 import { GATEWAY_TRANSFER_FEE_MZN, formatMzn, getPlanExtraSlipFeeMzn, getPlanFeeMzn } from '../lib/pricing';
 import {
   computeDocumentHashCode,
-  CLICKPAY_COMPUTER_NOTE
+  CLICKPAY_COMPUTER_NOTE,
+  CLICKPAY_OFFICIAL_CONTACT
 } from '../utils/documentUtils';
 import { downloadBlobAsFile, generateA4CommercialDocPdfBlob } from '../lib/clientPdf';
 import {
@@ -2891,12 +2892,13 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
                       dataEmissao: dd(now),
                       dataVencimento: documentType === 'fatura' ? dd(due) : undefined,
                       empresa: {
-                        nome: 'ClickPay Moçambique, Lda',
-                        nuit: '402302399',
-                        nuel: '105086659',
-                        endereco: 'Av. 24 de Julho, nº 1500, 5º Andar, Maputo',
-                        telefone: '+258 86 139 0061',
-                        email: 'gersonjcumbane@gmail.com',
+                        nome: CLICKPAY_OFFICIAL_CONTACT.nome,
+                        nuit: CLICKPAY_OFFICIAL_CONTACT.nuit,
+                        nuel: CLICKPAY_OFFICIAL_CONTACT.nuel,
+                        endereco: CLICKPAY_OFFICIAL_CONTACT.endereco,
+                        provincia: CLICKPAY_OFFICIAL_CONTACT.cidade,
+                        telefone: CLICKPAY_OFFICIAL_CONTACT.telefone,
+                        email: CLICKPAY_OFFICIAL_CONTACT.email,
                         logo: '/assets/brand/clickpay-logo.png'
                       },
                       entidade: {
@@ -3003,9 +3005,9 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
                           </div>
                         </div>
                         <p className="text-[10px] text-slate-700 leading-snug">
-                          Av. 24 de Julho, nº 1500, 5º Andar · Maputo Cidade, Moçambique<br />
-                          <span className="font-mono tabular-nums"><b>NUIT:</b> 402302399</span> | <b>Tel:</b> +258 86 139 0061<br />
-                          <b>E-mail:</b> gersonjcumbane@gmail.com
+                          {CLICKPAY_OFFICIAL_CONTACT.localizacaoLinha}<br />
+                          <span className="font-mono tabular-nums"><b>NUIT:</b> {CLICKPAY_OFFICIAL_CONTACT.nuit}</span> | <b>Tel:</b> {CLICKPAY_OFFICIAL_CONTACT.telefone}<br />
+                          <b>E-mail:</b> {CLICKPAY_OFFICIAL_CONTACT.email}
                         </p>
                       </div>
 
