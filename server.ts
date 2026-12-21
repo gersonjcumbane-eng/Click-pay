@@ -170,6 +170,17 @@ import {
   type HydratedTenantPayload,
   type PersistResult
 } from './src/services/firestoreTenantPersistence';
+import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import {
+  getOrCreateSqlUser,
+  getSqlCompanyById,
+  listSqlCompaniesForEmailOrUid,
+  listSqlCompaniesForFounder,
+  listSqlTenantRecords,
+  upsertSqlCompany,
+  upsertSqlTenantRecord,
+  deleteSqlTenantRecord,
+} from './src/db/repository.ts';
 
 const DEFAULT_PUBLIC_FIREBASE_CONFIG = {
   projectId: 'future-charter-96ppv',
@@ -13867,30 +13878,67 @@ Host: https://clickpay.co.mz
     }
     lastFirestoreHydrationAt = nowMs;
 
+    const tokenClaims = decodeFirebaseTokenClaimsUnsafe(idToken);
+    const tokenEmail = String(tokenClaims.email || '').toLowerCase().trim();
+    const isVerifiedFounderToken = Boolean(tokenEmail && isFounderEmail(tokenEmail) && tokenClaims.emailVerified === true);
+    if (!isVerifiedFounderToken && !tokenEmail) {
+      return { hydratedCount: 0 };
+    }
+
     const dbId = firebaseConfig.firestoreDatabaseId || 'ai-studio-payrolltechmz-673532dd-d855-41df-b5e3-8559e94940a5';
     const baseDocUrl = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${dbId}/documents`;
+    const runQueryUrl = `${baseDocUrl}:runQuery?key=${firebaseConfig.apiKey}`;
     let hydratedCount = 0;
 
     for (const colName of ['erp_clients', 'saas_clients']) {
       try {
+        const structuredQuery: Record<string, any> = isVerifiedFounderToken
+          ? {
+              from: [{ collectionId: colName }],
+              orderBy: [{ field: { fieldPath: '__name__' }, direction: 'ASCENDING' }],
+              limit: 200
+            }
+          : {
+              from: [{ collectionId: colName }],
+              where: {
+                fieldFilter: {
+                  field: { fieldPath: 'email' },
+                  op: 'EQUAL',
+                  value: { stringValue: tokenEmail }
+                }
+              },
+              limit: 200
+            };
+
         const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
         const timer = controller ? setTimeout(() => controller.abort(), 3500) : null;
-        const fsRes = await fetch(
-          `${baseDocUrl}/${colName}?pageSize=200&key=${firebaseConfig.apiKey}`,
-          {
-            method: 'GET',
-            headers: {
-              Authorization: `Bearer ${idToken}`
-            },
-            ...(controller ? { signal: controller.signal } : {})
-          }
-        ).finally(() => {
+        const fsRes = await fetch(runQueryUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`
+          },
+          body: JSON.stringify({ structuredQuery }),
+          ...(controller ? { signal: controller.signal } : {})
+        }).finally(() => {
           if (timer) clearTimeout(timer);
         });
-        if (!fsRes.ok) continue;
+        if (!fsRes.ok) {
+          const errPayload: any = await fsRes.json().catch(() => ({}));
+          const firstArrErr = Array.isArray(errPayload) ? errPayload.find((r: any) => r?.error)?.error : undefined;
+          const errMsg = errPayload?.error?.message || firstArrErr?.message || `HTTP ${fsRes.status}`;
+          console.warn(`[Firestore Registry Hydrate Warning] col=${colName} status=${fsRes.status}: ${errMsg}`);
+          continue;
+        }
 
-        const payload: any = await fsRes.json().catch(() => ({}));
-        const docs: any[] = Array.isArray(payload?.documents) ? payload.documents : [];
+        const payload: any = await fsRes.json().catch(() => []);
+        const rows: any[] = Array.isArray(payload) ? payload : [];
+        const inlineErr = rows.find((r: any) => r?.error)?.error;
+        if (inlineErr) {
+          console.warn(`[Firestore Registry Hydrate Warning] col=${colName} status=${inlineErr.code || 503}: ${inlineErr.message || 'Erro inline Firestore'}`);
+          continue;
+        }
+        const docs: any[] = rows.map((r: any) => r?.document).filter(Boolean);
         for (const d of docs) {
           const f = d?.fields;
           if (!f) continue;
@@ -16313,6 +16361,227 @@ Host: https://clickpay.co.mz
       });
     } catch (err: any) {
       return res.status(500).json({ error: err?.message || 'Erro ao iniciar cobrança de avença M-Pesa.' });
+    }
+  });
+
+  // Cloud SQL (PostgreSQL / Drizzle) — Rotas protegidas por Firebase Auth (verifyIdToken)
+  const ALLOWED_SQL_SUBCOLLECTIONS = new Set<string>([
+    'employees',
+    'contratos',
+    'terceiros',
+    'artigos',
+    'vendas',
+    'compras',
+    'caixa',
+    'payment_logs',
+    'vales',
+    'crm_records',
+    'accounting_records',
+    'treasury_records',
+    'settings',
+  ]);
+
+  const isValidSqlIdentifier = (value: unknown): value is string =>
+    typeof value === 'string' && value.length > 0 && value.length <= 128 && /^[a-zA-Z0-9_-]+$/.test(value);
+
+  const authorizeSqlCompanyAccess = async (
+    req: AuthRequest,
+    companyId: string,
+  ): Promise<{ allowed: boolean; status: number; error?: string; userRow?: Awaited<ReturnType<typeof getOrCreateSqlUser>> }> => {
+    const uid = req.user?.uid;
+    const email = String(req.user?.email || '').toLowerCase().trim();
+    const emailVerified = req.user?.email_verified === true;
+    if (!uid || !email) {
+      return { allowed: false, status: 401, error: 'Unauthorized: Missing user claims' };
+    }
+    const founder = isFounderEmail(email) && emailVerified;
+    const userRow = await getOrCreateSqlUser({
+      uid,
+      email,
+      role: founder ? 'SUPER_ADMIN_PAYROLL' : 'CLIENTE_EMPRESA',
+    });
+    if (founder) {
+      return { allowed: true, status: 200, userRow };
+    }
+    if (companyId === 'cli_founders') {
+      return { allowed: false, status: 403, error: 'Forbidden' };
+    }
+    const company = await getSqlCompanyById(companyId);
+    if (!company) {
+      return { allowed: false, status: 403, error: 'Forbidden' };
+    }
+    if (company.ownerUserId === userRow.id || (emailVerified && company.email.toLowerCase() === email)) {
+      return { allowed: true, status: 200, userRow };
+    }
+    return { allowed: false, status: 403, error: 'Forbidden' };
+  };
+
+  app.get('/api/sql/me', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const uid = req.user!.uid;
+      const email = String(req.user!.email || '').toLowerCase().trim();
+      const founder = isFounderEmail(email) && req.user!.email_verified === true;
+      const user = await getOrCreateSqlUser({
+        uid,
+        email,
+        role: founder ? 'SUPER_ADMIN_PAYROLL' : 'CLIENTE_EMPRESA',
+      });
+      return res.json({ user });
+    } catch (error) {
+      console.error('Failed to sync SQL user:', error);
+      return res.status(500).json({ error: 'Falha ao consultar utilizador na base de dados SQL.' });
+    }
+  });
+
+  app.get('/api/sql/companies', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const uid = req.user!.uid;
+      const email = String(req.user!.email || '').toLowerCase().trim();
+      const founder = isFounderEmail(email) && req.user!.email_verified === true;
+      await getOrCreateSqlUser({
+        uid,
+        email,
+        role: founder ? 'SUPER_ADMIN_PAYROLL' : 'CLIENTE_EMPRESA',
+      });
+      const rows = founder
+        ? await listSqlCompaniesForFounder()
+        : await listSqlCompaniesForEmailOrUid(uid, email);
+      return res.json({ companies: rows });
+    } catch (error) {
+      console.error('Failed to list SQL companies:', error);
+      return res.status(500).json({ error: 'Falha ao listar empresas na base de dados SQL.' });
+    }
+  });
+
+  app.put('/api/sql/companies/:companyId', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const companyId = String(req.params.companyId || '').trim();
+      if (!isValidSqlIdentifier(companyId)) {
+        return res.status(400).json({ error: 'Identificador de empresa inválido.' });
+      }
+      const uid = req.user!.uid;
+      const email = String(req.user!.email || '').toLowerCase().trim();
+      const emailVerified = req.user!.email_verified === true;
+      const founder = isFounderEmail(email) && emailVerified;
+      const userRow = await getOrCreateSqlUser({
+        uid,
+        email,
+        role: founder ? 'SUPER_ADMIN_PAYROLL' : 'CLIENTE_EMPRESA',
+      });
+
+      const existing = await getSqlCompanyById(companyId);
+      if (!founder) {
+        if (companyId === 'cli_founders') {
+          return res.status(403).json({ error: 'Forbidden' });
+        }
+        if (existing && existing.ownerUserId !== userRow.id && (!emailVerified || existing.email.toLowerCase() !== email)) {
+          return res.status(403).json({ error: 'Forbidden' });
+        }
+      }
+
+      const body = sanitizeObjectDeep(req.body || {});
+      const nome = String(body.nome || '').trim().slice(0, 256);
+      if (!nome) {
+        return res.status(400).json({ error: 'O nome da empresa é obrigatório.' });
+      }
+
+      const company = await upsertSqlCompany({
+        id: companyId,
+        nome,
+        nuit: String(body.nuit || '').trim().slice(0, 32),
+        email: founder ? String(body.email || email).trim().slice(0, 256) : email,
+        telefone: String(body.telefone || '').trim().slice(0, 64),
+        endereco: String(body.endereco || '').trim().slice(0, 512),
+        subscriptionPlan: founder ? String(body.subscriptionPlan || 'Starter').slice(0, 64) : existing?.subscriptionPlan ?? 'Starter',
+        subscriptionStatus: founder ? String(body.subscriptionStatus || 'ativo').slice(0, 32) : existing?.subscriptionStatus ?? 'pendente',
+        feeBase: founder ? Number(body.feeBase || 0) : existing?.feeBase ?? 0,
+        ownerUserId: existing?.ownerUserId ?? userRow.id,
+      });
+
+      return res.json({ company });
+    } catch (error) {
+      console.error('Failed to upsert SQL company:', error);
+      return res.status(500).json({ error: 'Falha ao guardar empresa na base de dados SQL.' });
+    }
+  });
+
+  app.get('/api/sql/companies/:companyId/records', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const companyId = String(req.params.companyId || '').trim();
+      const subcollection = typeof req.query.subcollection === 'string' ? req.query.subcollection.trim() : undefined;
+      if (!isValidSqlIdentifier(companyId)) {
+        return res.status(400).json({ error: 'Identificador de empresa inválido.' });
+      }
+      if (subcollection && !ALLOWED_SQL_SUBCOLLECTIONS.has(subcollection)) {
+        return res.status(400).json({ error: 'Subcolecção inválida.' });
+      }
+      const authz = await authorizeSqlCompanyAccess(req, companyId);
+      if (!authz.allowed) {
+        return res.status(authz.status).json({ error: authz.error });
+      }
+      const records = await listSqlTenantRecords(companyId, subcollection);
+      return res.json({ records });
+    } catch (error) {
+      console.error('Failed to list SQL tenant records:', error);
+      return res.status(500).json({ error: 'Falha ao consultar registos na base de dados SQL.' });
+    }
+  });
+
+  app.put('/api/sql/companies/:companyId/records/:subcollection/:recordId', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const companyId = String(req.params.companyId || '').trim();
+      const subcollection = String(req.params.subcollection || '').trim();
+      const recordId = String(req.params.recordId || '').trim();
+      if (!isValidSqlIdentifier(companyId) || !isValidSqlIdentifier(recordId) || !ALLOWED_SQL_SUBCOLLECTIONS.has(subcollection)) {
+        return res.status(400).json({ error: 'Parâmetros de registo inválidos.' });
+      }
+      const authz = await authorizeSqlCompanyAccess(req, companyId);
+      if (!authz.allowed) {
+        return res.status(authz.status).json({ error: authz.error });
+      }
+
+      const body = sanitizeObjectDeep(req.body || {});
+      const recordType = String(body.recordType || '').trim().slice(0, 64);
+      const payloadJson = body.payload;
+      if (!recordType || !payloadJson || typeof payloadJson !== 'object' || Array.isArray(payloadJson)) {
+        return res.status(400).json({ error: 'recordType e payload (objecto) são obrigatórios.' });
+      }
+
+      const record = await upsertSqlTenantRecord({
+        companyId,
+        subcollection,
+        recordId,
+        recordType,
+        payloadJson: payloadJson as Record<string, unknown>,
+        updatedBy: String(req.user?.email || req.user?.uid || 'unknown').slice(0, 256),
+      });
+      return res.json({ record });
+    } catch (error) {
+      console.error('Failed to upsert SQL tenant record:', error);
+      return res.status(500).json({ error: 'Falha ao guardar registo na base de dados SQL.' });
+    }
+  });
+
+  app.delete('/api/sql/companies/:companyId/records/:subcollection/:recordId', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const companyId = String(req.params.companyId || '').trim();
+      const subcollection = String(req.params.subcollection || '').trim();
+      const recordId = String(req.params.recordId || '').trim();
+      if (!isValidSqlIdentifier(companyId) || !isValidSqlIdentifier(recordId) || !ALLOWED_SQL_SUBCOLLECTIONS.has(subcollection)) {
+        return res.status(400).json({ error: 'Parâmetros de registo inválidos.' });
+      }
+      const authz = await authorizeSqlCompanyAccess(req, companyId);
+      if (!authz.allowed) {
+        return res.status(authz.status).json({ error: authz.error });
+      }
+      const deleted = await deleteSqlTenantRecord(companyId, subcollection, recordId);
+      if (!deleted) {
+        return res.status(404).json({ error: 'Registo não encontrado.' });
+      }
+      return res.json({ deleted: true, record: deleted });
+    } catch (error) {
+      console.error('Failed to delete SQL tenant record:', error);
+      return res.status(500).json({ error: 'Falha ao remover registo na base de dados SQL.' });
     }
   });
 

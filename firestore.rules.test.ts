@@ -85,6 +85,17 @@ async function runSecurityTests() {
     assert.equal(new RegExp(`match\\s+\\/${sub}\\/\\{recordId\\}`).test(rulesText), true, `firestore.rules must declare subcollection /${sub}/{recordId}`);
   }
 
+  // 6. Static regression checks against Firestore Enterprise listDocuments 403 bug
+  assert.equal(/function\s+isVerifiedFounder\(\)[\s\S]*?email_verified\s*==\s*true/.test(rulesText), true, 'firestore.rules isVerifiedFounder() must require email_verified == true');
+  assert.equal(/function\s+canAccessCompanyData\(companyId\)\s*\{\s*return\s+isVerifiedFounder\(\)/.test(rulesText), true, 'firestore.rules canAccessCompanyData() must short-circuit isVerifiedFounder() first');
+
+  const tenantPersistenceSrc = fs.readFileSync('src/services/firestoreTenantPersistence.ts', 'utf8');
+  assert.equal(tenantPersistenceSrc.includes(':runQuery'), true, 'firestoreTenantPersistence.ts must use :runQuery instead of listDocuments');
+  assert.equal(/\?pageSize=\d+/.test(tenantPersistenceSrc), false, 'firestoreTenantPersistence.ts must not use REST ?pageSize= listDocuments calls');
+
+  const serverSrc = fs.readFileSync('server.ts', 'utf8');
+  assert.equal(/\?pageSize=\d+/.test(serverSrc), false, 'server.ts must not use REST ?pageSize= listDocuments calls');
+
   console.log('ALL SECURITY & ANTIVIRUS CHECKS PASSED.');
 }
 
