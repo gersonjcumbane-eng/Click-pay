@@ -161,6 +161,7 @@ import {
   decodeFirebaseTokenClaimsUnsafe,
   fetchCompanyDataFromFirestore,
   commitTenantFirestoreChanges,
+  deleteCompanyFromFirestoreRest,
   shouldHydrateCompanyNow,
   invalidateCompanyHydrationCache,
   type TenantSubcollection,
@@ -180,6 +181,7 @@ import {
   upsertSqlCompany,
   upsertSqlTenantRecord,
   deleteSqlTenantRecord,
+  deleteSqlCompany,
 } from './src/db/repository.ts';
 
 const DEFAULT_PUBLIC_FIREBASE_CONFIG = {
@@ -807,6 +809,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
                   }
                   const rawStatus = String(f.status?.stringValue || f.subscription_status?.stringValue || 'pendente').toLowerCase();
                   if (rawStatus !== 'ativo') continue;
+                  if (isCompanyDeleted(docId, emailNorm)) continue;
 
                   const docPlan = f.plan?.stringValue || f.subscription_plan?.stringValue || 'Bronze';
                   const planMapped = normalizeSubscriptionPlan(docPlan);
@@ -1573,6 +1576,28 @@ export async function createApp(options?: { skipStatic?: boolean }) {
 
   let founderActiveCompanyId = 'cli_founders';
   const deletedSeedEmployeeIds = new Set<string>();
+  const deletedCompanyIds = new Set<string>();
+  const deletedCompanyEmails = new Set<string>();
+
+  function isCompanyDeleted(companyId?: string | null, email?: string | null): boolean {
+    const cid = String(companyId || '').trim();
+    const em = String(email || '').toLowerCase().trim();
+    if (cid === 'cli_founders' || (em && isFounderEmail(em))) return false;
+    if (cid && deletedCompanyIds.has(cid)) return true;
+    if (em && deletedCompanyEmails.has(em)) return true;
+    return false;
+  }
+
+  function markCompanyDeleted(companyId?: string | null, email?: string | null): void {
+    const cid = String(companyId || '').trim();
+    const em = String(email || '').toLowerCase().trim();
+    if (cid && cid !== 'cli_founders') {
+      deletedCompanyIds.add(cid);
+    }
+    if (em && !isFounderEmail(em)) {
+      deletedCompanyEmails.add(em);
+    }
+  }
   const walletsByCompany: Record<string, number> = { cli_founders: 0 };
   const bankAccountsByCompany: Record<string, any[]> = { cli_founders: makeDefaultBankAccounts() };
   const historicoByCompany: Record<string, any[]> = { cli_founders: makeDefaultHistorico() };
@@ -1965,6 +1990,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       if (u.id === 'usr_mestre_01' || isFounderEmail(uEmail)) continue;
       const match =
         (targetUserId && u.id === targetUserId) ||
+        (targetClientId && u.companyId === targetClientId) ||
         (targetEmail && uEmail === targetEmail) ||
         (nameTerms.length > 0 && (matchesPurgeTerms(u.name, nameTerms) || matchesPurgeTerms(u.companyName, nameTerms) || matchesPurgeTerms(u.email, nameTerms)));
       if (match && uEmail) matchedEmails.add(uEmail);
@@ -2004,6 +2030,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       if (u.id === 'usr_mestre_01' || isFounderEmail(uEmail)) continue;
       const shouldDrop =
         (targetUserId && u.id === targetUserId) ||
+        (u.companyId && matchedClientIds.has(u.companyId)) ||
         (uEmail && matchedEmails.has(uEmail)) ||
         (nameTerms.length > 0 && (matchesPurgeTerms(u.name, nameTerms) || matchesPurgeTerms(u.companyName, nameTerms) || matchesPurgeTerms(u.email, nameTerms)));
       if (shouldDrop) {
@@ -2032,12 +2059,15 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       const cEmail = String(c.email || '').toLowerCase().trim();
       if (isFounderEmail(cEmail)) continue;
       const isSeedPackageClient = ['cli_bronze', 'cli_silver', 'cli_gold', 'cli_prototipo', 'cli_mariah'].includes(c.id);
+      const isDirectClientDelete = Boolean(targetClientId && c.id === targetClientId);
       const shouldDrop =
+        isDirectClientDelete ||
         matchedClientIds.has(c.id) ||
         (!isSeedPackageClient && cEmail && matchedEmails.has(cEmail)) ||
         (nameTerms.length > 0 && (matchesPurgeTerms(c.nome, nameTerms) || matchesPurgeTerms(c.email, nameTerms) || matchesPurgeTerms(c.id, nameTerms)));
       if (shouldDrop) {
         matchedClientIds.add(c.id);
+        markCompanyDeleted(c.id, cEmail);
         baseDadosClientes.splice(i, 1);
         delete walletsByCompany[c.id];
         delete bankAccountsByCompany[c.id];
@@ -2068,6 +2098,10 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       } else if (isSeedPackageClient && cEmail && matchedEmails.has(cEmail) && targetUserId && !targetClientId) {
         c.password = '';
       }
+    }
+
+    if (targetClientId && targetClientId !== 'cli_founders') {
+      markCompanyDeleted(targetClientId, targetEmail);
     }
 
     for (let i = paymentProofRequests.length - 1; i >= 0; i--) {
@@ -2118,7 +2152,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     for (const em of matchedEmails) {
       recentPlainCredentialsByEmail.delete(em);
     }
-    saveRuntimeState();
+    saveRuntimeStateSync();
 
     return {
       removedUsers: beforeUsers - systemUsersList.length,
@@ -2289,6 +2323,8 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       founderActiveCompanyId,
       founderEmails: getFounderSystemEmails(),
       deletedSeedEmployeeIds: Array.from(deletedSeedEmployeeIds),
+      deletedCompanyIds: Array.from(deletedCompanyIds),
+      deletedCompanyEmails: Array.from(deletedCompanyEmails),
       clients: baseDadosClientes,
       registeredUsers: clientesRegistadosPelosFounders,
       paymentProofRequests: paymentProofRequests.slice(0, 100),
@@ -2406,13 +2442,27 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         deletedSeedEmployeeIds.clear();
         parsed.deletedSeedEmployeeIds.forEach((id: string) => deletedSeedEmployeeIds.add(String(id)));
       }
+      if (Array.isArray(parsed.deletedCompanyIds)) {
+        deletedCompanyIds.clear();
+        parsed.deletedCompanyIds.forEach((id: string) => {
+          const clean = String(id || '').trim();
+          if (clean && clean !== 'cli_founders') deletedCompanyIds.add(clean);
+        });
+      }
+      if (Array.isArray(parsed.deletedCompanyEmails)) {
+        deletedCompanyEmails.clear();
+        parsed.deletedCompanyEmails.forEach((em: string) => {
+          const clean = String(em || '').toLowerCase().trim();
+          if (clean && !isFounderEmail(clean)) deletedCompanyEmails.add(clean);
+        });
+      }
       if (typeof parsed.founderActiveCompanyId === 'string' && parsed.founderActiveCompanyId) {
-        founderActiveCompanyId = parsed.founderActiveCompanyId;
+        founderActiveCompanyId = deletedCompanyIds.has(parsed.founderActiveCompanyId) ? 'cli_founders' : parsed.founderActiveCompanyId;
       }
       if (Array.isArray(parsed.clients) && parsed.clients.length > 0) {
         const defaultFoundersClient = baseDadosClientes.find(c => c.id === 'cli_founders');
         const normalizedClients = parsed.clients
-          .filter((c: any) => c && typeof c === 'object' && typeof c.id === 'string' && c.id)
+          .filter((c: any) => c && typeof c === 'object' && typeof c.id === 'string' && c.id && !isCompanyDeleted(c.id, c.email))
           .map((c: any) => {
             const baseObj = {
               ...c,
@@ -2493,7 +2543,9 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       }
       if (Array.isArray(parsed.registeredUsers)) {
         clientesRegistadosPelosFounders.length = 0;
-        clientesRegistadosPelosFounders.push(...parsed.registeredUsers.filter((u: any) => u && typeof u === 'object'));
+        clientesRegistadosPelosFounders.push(
+          ...parsed.registeredUsers.filter((u: any) => u && typeof u === 'object' && !isCompanyDeleted(u.empresa_id, u.email))
+        );
       }
       if (Array.isArray(parsed.paymentProofRequests)) {
         paymentProofRequests.length = 0;
@@ -2523,7 +2575,9 @@ export async function createApp(options?: { skipStatic?: boolean }) {
           if (!mergedMap.has(k)) mergedMap.set(k, defU);
         });
         systemUsersList.length = 0;
-        systemUsersList.push(...Array.from(mergedMap.values()));
+        systemUsersList.push(
+          ...Array.from(mergedMap.values()).filter((u: any) => !isCompanyDeleted(u?.companyId, u?.email))
+        );
       }
       if (Array.isArray(parsed.apiTokens) && parsed.apiTokens.length > 0) {
         activeApiTokens.length = 0;
@@ -2769,6 +2823,9 @@ export async function createApp(options?: { skipStatic?: boolean }) {
 
     for (const spec of coreSpecs) {
       const emailNorm = spec.email.toLowerCase().trim();
+      if (isCompanyDeleted(spec.id, emailNorm)) {
+        continue;
+      }
       const rotHash = rotatedPasswordHashes[emailNorm] || '';
       let comp = baseDadosClientes.find(
         (c) => c.id === spec.id || String(c.email || '').toLowerCase().trim() === emailNorm
@@ -3841,6 +3898,9 @@ export async function createApp(options?: { skipStatic?: boolean }) {
                 ? 'SUPER_ADMIN_PAYROLL'
                 : (f.role?.stringValue || 'CLIENTE_EMPRESA');
 
+              if (isCompanyDeleted(resolvedCompanyId, emailNorm) || isCompanyDeleted(docId, emailNorm)) {
+                continue;
+              }
               let restored = baseDadosClientes.find(
                 (c) => c.id === resolvedCompanyId || (resolvedCompanyId === docId && String(c?.email || '').toLowerCase().trim() === emailNorm)
               );
@@ -4492,6 +4552,9 @@ export async function createApp(options?: { skipStatic?: boolean }) {
               const rawPlan = f.plan?.stringValue || f.subscription_plan?.stringValue || 'Bronze';
               const rawStatusLower = String(f.status?.stringValue || f.subscription_status?.stringValue || 'pendente').toLowerCase();
               const resolvedFsStatus = rawStatusLower === 'ativo' ? 'ativo' : rawStatusLower === 'suspenso' ? 'suspenso' : 'pendente';
+              if (isCompanyDeleted(docId, emailNorm)) {
+                continue;
+              }
               clienteErp = adicionarClienteEmpresa({
                 id: docId,
                 nome: f.companyName?.stringValue || f.tradeName?.stringValue || f.nome?.stringValue || 'Empresa ClickPay',
@@ -4626,6 +4689,9 @@ export async function createApp(options?: { skipStatic?: boolean }) {
               const rawPlan = f.plan?.stringValue || f.subscription_plan?.stringValue || 'Bronze';
               const rawStatusLower = String(f.status?.stringValue || f.subscription_status?.stringValue || 'pendente').toLowerCase();
               const resolvedFsStatus = rawStatusLower === 'ativo' ? 'ativo' : rawStatusLower === 'suspenso' ? 'suspenso' : 'pendente';
+              if (isCompanyDeleted(docId, emailNorm)) {
+                continue;
+              }
               matchedCompany = adicionarClienteEmpresa({
                 id: docId,
                 nome: f.companyName?.stringValue || f.tradeName?.stringValue || f.nome?.stringValue || 'Empresa ClickPay',
@@ -4996,6 +5062,9 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     if (assignedCompanyId !== 'cli_founders') {
       let existingComp = resolvedCompTarget;
       if (!existingComp) {
+        if (emailNorm && !isFounderEmail(emailNorm)) {
+          deletedCompanyEmails.delete(emailNorm);
+        }
         const mappedPlan = normalizeSubscriptionPlan(selectedPlan);
         const newCid = `cli_gen_${Date.now()}`;
         existingComp = adicionarClienteEmpresa({
@@ -5314,7 +5383,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
   });
 
   // Eliminar Utilizador do Sistema (Não-Fundador)
-  app.delete('/api/access/users/:id', requireSuperAdmin, (req: Request, res: Response) => {
+  app.delete('/api/access/users/:id', requireSuperAdmin, async (req: Request, res: Response) => {
     const { id } = req.params;
     const target = systemUsersList.find(u => u.id === id);
     if (!target) {
@@ -5326,6 +5395,31 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     }
 
     const result = purgeUserAndCompanyFromServerState({ userId: id, email: emailNorm });
+    const fbToken = extractFirebaseIdTokenFromRequest(req);
+    let firestoreDeletedDocs = 0;
+    let firestoreWarning: string | undefined;
+    let cloudSqlDeleted = 0;
+
+    for (const cid of result.removedClientIds) {
+      invalidateCompanyHydrationCache(cid);
+      try {
+        const sqlRes = await deleteSqlCompany(cid, emailNorm);
+        cloudSqlDeleted += sqlRes.deletedCompanies;
+      } catch (sqlErr) {
+        console.warn('[Cloud SQL Delete Warning]:', cid, sqlErr);
+      }
+      if (fbToken) {
+        const fsRes = await deleteCompanyFromFirestoreRest(firebaseConfig, fbToken, {
+          companyId: cid,
+          email: emailNorm
+        });
+        firestoreDeletedDocs += fsRes.deletedDocs;
+        if (!fsRes.ok && !firestoreWarning) {
+          firestoreWarning = fsRes.error;
+        }
+      }
+    }
+
     notifyFounder(
       'Utilizador Eliminado do Sistema',
       `O utilizador "${target.name}" (${emailNorm}) foi eliminado permanentemente pelo Fundador.`,
@@ -5336,6 +5430,9 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       sucesso: true,
       email: emailNorm,
       deletedClientIds: result.removedClientIds,
+      cloudSqlDeleted,
+      firestoreDeletedDocs,
+      ...(firestoreWarning ? { firestoreWarning } : {}),
       mensagem: `Utilizador ${target.name} (${emailNorm}) eliminado permanentemente do sistema.`
     });
   });
@@ -7426,6 +7523,9 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         return res.status(400).json({ error: 'ID do cliente é obrigatório.' });
       }
 
+      if (isCompanyDeleted(id)) {
+        return res.status(404).json({ error: 'Esta empresa foi eliminada permanentemente.' });
+      }
       let target = baseDadosClientes.find(c => c.id === id);
       if (!target) {
         await hydrateRegistryFromFirestoreRest(req, { force: true });
@@ -7492,6 +7592,9 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       const normalizedPlan = normalizeSubscriptionPlan(subscription_plan);
       const normalizedStatus = (subscription_status || 'ativo') as 'ativo' | 'suspenso' | 'pendente';
       const novoId = `cli_${Date.now()}`;
+      if (emailNorm && !isFounderEmail(emailNorm)) {
+        deletedCompanyEmails.delete(emailNorm);
+      }
       const novoCliente = adicionarClienteEmpresa({
         id: novoId,
         nome,
@@ -7793,6 +7896,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       const targetId = typeof req.body?.clientId === 'string' ? req.body.clientId.trim() : '';
       const candidates = baseDadosClientes.filter((c) => {
         if (!c || !c.id) return false;
+        if (isCompanyDeleted(c.id, c.email)) return false;
         if (targetId && c.id !== targetId) return false;
         if (c.id.startsWith('cli_google_') || c.id.startsWith('cli_fb_') || c.id.startsWith('cli_pending_')) {
           return false;
@@ -8015,24 +8119,74 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     }
   });
 
-  app.delete('/api/clients/:id', requireFounder, (req: Request, res: Response) => {
+  app.get('/api/clients/deleted-tombstones', requireFounder, (_req: Request, res: Response) => {
+    res.json({
+      ids: Array.from(deletedCompanyIds),
+      emails: Array.from(deletedCompanyEmails)
+    });
+  });
+
+  app.delete('/api/clients/:id', requireFounder, async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
       if (id === 'cli_founders') {
         return res.status(400).json({ error: 'A empresa fundadora principal não pode ser removida.' });
       }
       const target = baseDadosClientes.find(c => c.id === id);
-      if (!target) {
-        return res.status(404).json({ error: 'Cliente não encontrado.' });
-      }
+      const targetEmail = target?.email ? String(target.email).toLowerCase().trim() : undefined;
+      const targetName = target?.nome || id;
 
-      const targetName = target.nome;
-      purgeUserAndCompanyFromServerState({
+      // Always mark tombstone & purge in-memory/runtime state synchronously (even if already removed from memory)
+      const purgeRes = purgeUserAndCompanyFromServerState({
         clientId: id,
-        email: target.email ? String(target.email).toLowerCase().trim() : undefined
+        email: targetEmail
       });
 
-      res.json({ success: true, mensagem: `Cliente ${targetName} removido com sucesso.` });
+      const allIdsToPurge = Array.from(new Set([id, ...purgeRes.removedClientIds].filter((cid) => cid && cid !== 'cli_founders')));
+      for (const cid of allIdsToPurge) {
+        invalidateCompanyHydrationCache(cid);
+      }
+
+      // Permanent deletion from Cloud SQL (cascades to tenant_records)
+      let cloudSqlDeleted = 0;
+      let cloudSqlWarning: string | undefined;
+      try {
+        for (const cid of allIdsToPurge) {
+          const sqlRes = await deleteSqlCompany(cid, targetEmail);
+          cloudSqlDeleted += sqlRes.deletedCompanies;
+        }
+      } catch (sqlErr: any) {
+        console.warn('[Cloud SQL Delete Company Warning]:', sqlErr);
+        cloudSqlWarning = 'Não foi possível confirmar a remoção imediata no Cloud SQL.';
+      }
+
+      // Permanent deletion from Firestore (root docs + all 13 subcollections + backups)
+      const fbToken = extractFirebaseIdTokenFromRequest(req);
+      let firestoreDeletedDocs = 0;
+      let firestoreWarning: string | undefined;
+      if (fbToken) {
+        const fsRes = await deleteCompanyFromFirestoreRest(firebaseConfig, fbToken, {
+          companyId: id,
+          email: targetEmail,
+          name: targetName
+        });
+        firestoreDeletedDocs = fsRes.deletedDocs;
+        if (!fsRes.ok) {
+          firestoreWarning = fsRes.error;
+        }
+      } else {
+        firestoreWarning = 'Sessão Google (Firebase) ausente para remover imediatamente os documentos na nuvem.';
+      }
+
+      res.json({
+        success: true,
+        deletedClientIds: allIdsToPurge,
+        cloudSqlDeleted,
+        firestoreDeletedDocs,
+        ...(cloudSqlWarning ? { cloudSqlWarning } : {}),
+        ...(firestoreWarning ? { firestoreWarning } : {}),
+        mensagem: `Cliente ${targetName} eliminado permanentemente do sistema.`
+      });
     } catch (err: any) {
       res.status(500).json({ error: 'Erro ao remover cliente.' });
     }
@@ -13969,6 +14123,9 @@ Host: https://clickpay.co.mz
           const docPhone = String(f.phone?.stringValue || f.telefone?.stringValue || '+258 84 000 0000');
           const docRole = isFounderEmail(emailNorm) ? 'SUPER_ADMIN_PAYROLL' : String(f.role?.stringValue || 'CLIENTE_EMPRESA');
           const resolvedCompanyId = String(f.companyId?.stringValue || docId).trim();
+          if (isCompanyDeleted(docId, emailNorm) || isCompanyDeleted(resolvedCompanyId, emailNorm)) {
+            continue;
+          }
           const isSecondaryDoc =
             colName === 'saas_clients' &&
             (docId.startsWith('usr_') ||

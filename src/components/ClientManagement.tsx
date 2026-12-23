@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   Building2, 
   Users, 
@@ -248,6 +248,8 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
   const confirmAction = useConfirm();
   const isSuperAdmin = isFounderUser(userRole);
   const [clients, setClients] = useState<ClientCompany[]>([]);
+  const deletedIdsRef = useRef<Set<string>>(new Set());
+  const deletedEmailsRef = useRef<Set<string>>(new Set());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -632,6 +634,11 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
           const fbClients: ClientCompany[] = [];
           snap.forEach((d) => {
             const data = d.data() || {};
+            const dEmailNorm = String(data.email || '').toLowerCase().trim();
+            const dCompId = String(data.companyId || d.id || '').trim();
+            if (deletedIdsRef.current.has(d.id) || deletedIdsRef.current.has(dCompId) || (dEmailNorm && deletedEmailsRef.current.has(dEmailNorm))) {
+              return;
+            }
             if (isExcludedUnauthorizedOrNamed(d.id, data.id, data.companyName, data.tradeName, data.nome, data.email)) {
               return;
             }
@@ -692,6 +699,19 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
     waitForVerifiedFounderGoogle().then((connected) => {
       setIsGoogleCloudConnected(connected);
     });
+
+    fetch('/api/clients/deleted-tombstones', { headers: getAuthHeaders() })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!data) return;
+        if (Array.isArray(data.ids)) {
+          data.ids.forEach((cid: string) => cid && deletedIdsRef.current.add(String(cid)));
+        }
+        if (Array.isArray(data.emails)) {
+          data.emails.forEach((em: string) => em && deletedEmailsRef.current.add(String(em).toLowerCase().trim()));
+        }
+      })
+      .catch(() => {});
 
     const unsubAuth = auth.onIdTokenChanged(async (user) => {
       const fbEmail = String(user?.email || '').toLowerCase().trim();
@@ -1065,24 +1085,48 @@ export default function ClientManagement({ onCompanySwitched, userRole }: Client
       return;
     }
     const targetClient = clients.find(c => c.id === id);
+    const targetEmail = targetClient?.email ? String(targetClient.email).toLowerCase().trim() : undefined;
     try {
-      const res = await fetch(`/api/clients/${id}`, {
+      await ensureFreshFirebaseToken().catch(() => null);
+      const res = await fetch(`/api/clients/${encodeURIComponent(id)}`, {
         method: 'DELETE',
         headers: getAuthHeaders()
       });
-      if (!res.ok) throw new Error('Não foi possível eliminar o cliente.');
-      await purgeEntityFromFirestore({
-        clientId: id,
-        email: targetClient?.email ? String(targetClient.email).toLowerCase().trim() : undefined,
-        name
-      }).catch(() => {});
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || 'Não foi possível eliminar o cliente.');
 
-      setClients((prev) => prev.filter((c) => c.id !== id));
+      deletedIdsRef.current.add(id);
+      if (Array.isArray(data?.deletedClientIds)) {
+        data.deletedClientIds.forEach((cid: string) => cid && deletedIdsRef.current.add(String(cid)));
+      }
+      if (targetEmail && targetEmail !== 'gersonjcumbane@gmail.com' && targetEmail !== 'click@payrolltech.co.mz') {
+        deletedEmailsRef.current.add(targetEmail);
+      }
+
+      const clientPurge = await purgeEntityFromFirestore({
+        clientId: id,
+        email: targetEmail,
+        name
+      });
+
+      if (typeof window !== 'undefined' && localStorage.getItem('paytek_company_id') === id) {
+        localStorage.setItem('paytek_company_id', 'cli_founders');
+      }
+
+      setClients((prev) => prev.filter((c) => c.id !== id && !deletedIdsRef.current.has(c.id)));
       if (selectedInvoiceClient?.id === id) {
         setSelectedInvoiceClient(null);
       }
 
-      showSuccess(`Cliente "${name}" eliminado permanentemente.`);
+      const cloudWarning =
+        data?.firestoreWarning && clientPurge.errors.length > 0
+          ? data.firestoreWarning
+          : data?.cloudSqlWarning || null;
+      if (cloudWarning) {
+        showInfo(`Cliente "${name}" removido e bloqueado contra restauro. Aviso na nuvem: ${cloudWarning}`);
+      } else {
+        showSuccess(`Cliente "${name}" eliminado permanentemente de todo o sistema.`);
+      }
       onCompanySwitched();
       await fetchClients();
       await fetchFbUsers();

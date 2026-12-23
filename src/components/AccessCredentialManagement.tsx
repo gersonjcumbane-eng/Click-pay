@@ -942,6 +942,7 @@ export default function AccessCredentialManagement({
 
     setDeletingUserId(u.id);
     try {
+      await ensureFreshFirebaseToken().catch(() => null);
       const res = await fetch(`/api/access/users/${encodeURIComponent(u.id)}`, {
         method: 'DELETE',
         headers: getAuthHeaders()
@@ -951,10 +952,23 @@ export default function AccessCredentialManagement({
         showError(data.erro || 'Não foi possível eliminar o utilizador.');
         return;
       }
-      await purgeEntityFromFirestore({
-        email: emailNorm,
-        name: u.name
-      }).catch(() => {});
+      const removedIds: string[] = Array.isArray(data.deletedClientIds) ? data.deletedClientIds : [];
+      if (removedIds.length > 0) {
+        await Promise.all(
+          removedIds.map((cid) =>
+            purgeEntityFromFirestore({
+              clientId: cid,
+              email: emailNorm,
+              name: u.name
+            }).catch(() => null)
+          )
+        );
+      } else {
+        await purgeEntityFromFirestore({
+          email: emailNorm,
+          name: u.name
+        }).catch(() => null);
+      }
       setUsers((prev) => prev.filter((item) => item.id !== u.id));
       showSuccess(data.mensagem || `Utilizador ${u.name} eliminado com sucesso.`);
       loadData();

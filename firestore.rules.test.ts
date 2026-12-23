@@ -95,6 +95,10 @@ async function runSecurityTests() {
 
   const serverSrc = fs.readFileSync('server.ts', 'utf8');
   assert.equal(/\?pageSize=\d+/.test(serverSrc), false, 'server.ts must not use REST ?pageSize= listDocuments calls');
+  assert.equal(serverSrc.includes('deletedCompanyIds'), true, 'server.ts must persist deletedCompanyIds tombstones');
+  assert.equal(serverSrc.includes('deleteCompanyFromFirestoreRest('), true, 'server.ts must delete companies from Firestore REST');
+  assert.equal(serverSrc.includes('deleteSqlCompany('), true, 'server.ts must delete companies from Cloud SQL');
+  assert.equal(tenantPersistenceSrc.includes('export async function deleteCompanyFromFirestoreRest'), true, 'firestoreTenantPersistence.ts must export deleteCompanyFromFirestoreRest');
 
   console.log('ALL SECURITY & ANTIVIRUS CHECKS PASSED.');
 }

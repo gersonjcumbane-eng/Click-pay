@@ -207,3 +207,53 @@ export async function deleteSqlTenantRecord(
     throw new Error('Database query failed. Please try again later.', { cause: error });
   }
 }
+
+export async function deleteSqlCompany(companyId: string, email?: string) {
+  try {
+    const safeId = String(companyId || '').trim();
+    if (!safeId || safeId === 'cli_founders') {
+      return { deletedCompanies: 0 };
+    }
+
+    const emailNorm = String(email || '').toLowerCase().trim();
+    const isFounder =
+      emailNorm === 'gersonjcumbane@gmail.com' ||
+      emailNorm === 'click@payrolltech.co.mz';
+
+    // Clear dangling companyId references on users before removing company
+    await db
+      .update(users)
+      .set({ companyId: null, updatedAt: new Date() })
+      .where(eq(users.companyId, safeId));
+
+    // Deleting from companies cascades to tenant_records via FK onDelete: 'cascade'
+    const deletedById = await db
+      .delete(companies)
+      .where(eq(companies.id, safeId))
+      .returning({ id: companies.id });
+
+    let deletedCount = deletedById.length;
+
+    if (emailNorm && !isFounder) {
+      const deletedByEmail = await db
+        .delete(companies)
+        .where(eq(companies.email, emailNorm))
+        .returning({ id: companies.id });
+      for (const row of deletedByEmail) {
+        if (row.id !== safeId) {
+          await db
+            .update(users)
+            .set({ companyId: null, updatedAt: new Date() })
+            .where(eq(users.companyId, row.id));
+          deletedCount += 1;
+        }
+      }
+    }
+
+    return { deletedCompanies: deletedCount };
+  } catch (error) {
+    console.error('Database company delete failed:', error);
+    throw new Error('Database query failed. Please try again later.', { cause: error });
+  }
+}
+

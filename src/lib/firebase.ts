@@ -12,7 +12,7 @@ import {
   onIdTokenChanged,
   signOut
 } from 'firebase/auth';
-import { getFirestore, initializeFirestore, doc, getDocFromServer, setDoc, getDocs, collection, deleteDoc, onSnapshot, query, where, limit } from 'firebase/firestore';
+import { getFirestore, initializeFirestore, doc, getDocFromServer, setDoc, getDocs, collection, deleteDoc, writeBatch, onSnapshot, query, where, limit } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { hashPassword, isHashedPassword, verifyPassword } from './security';
 import { getPlanFeeMzn } from './pricing';
@@ -1678,32 +1678,77 @@ export async function provisionOrLookupGoogleClientInCloud(params: {
   };
 }
 
+const CLIENT_FOUNDER_EMAILS = new Set([
+  'gersonjcumbane@gmail.com',
+  'click@payrolltech.co.mz'
+]);
+
+const COMPANY_SUBCOLLECTIONS_FOR_PURGE = [
+  'employees',
+  'contratos',
+  'terceiros',
+  'artigos',
+  'vendas',
+  'compras',
+  'caixa',
+  'payment_logs',
+  'vales',
+  'crm_records',
+  'accounting_records',
+  'treasury_records',
+  'settings'
+] as const;
+
 export async function purgeEntityFromFirestore(params: {
   email?: string;
   clientId?: string;
   requestId?: string;
   name?: string;
-}): Promise<{ deletedDocs: number }> {
+}): Promise<{ deletedDocs: number; errors: string[] }> {
   const emailNorm = String(params.email || '').toLowerCase().trim();
   const clientId = String(params.clientId || '').trim();
   const requestId = String(params.requestId || '').trim();
   const nameNorm = String(params.name || '').toLowerCase().trim();
+  const errors: string[] = [];
+
+  if (clientId === 'cli_founders' || (emailNorm && CLIENT_FOUNDER_EMAILS.has(emailNorm))) {
+    return { deletedDocs: 0, errors: ['A empresa fundadora principal não pode ser eliminada.'] };
+  }
 
   removeAccountFromLocalVault(emailNorm || undefined, clientId || undefined);
 
   const fbEmail1 = String(auth.currentUser?.email || '').toLowerCase().trim();
-  if (!auth.currentUser || !auth.currentUser.emailVerified || fbEmail1 !== 'gersonjcumbane@gmail.com') {
-    return { deletedDocs: 0 };
+  if (!auth.currentUser || !auth.currentUser.emailVerified || !CLIENT_FOUNDER_EMAILS.has(fbEmail1)) {
+    return {
+      deletedDocs: 0,
+      errors: ['Sessão Google verificada do Fundador não está ativa no cliente.']
+    };
   }
 
-  let deletedDocs = 0;
+  const refsToDelete = new Map<string, ReturnType<typeof doc>>();
+  const matchedCompanyIds = new Set<string>();
+  if (clientId && /^[a-zA-Z0-9_-]{1,128}$/.test(clientId)) {
+    matchedCompanyIds.add(clientId);
+  }
+
+  const addRef = (colPath: string, docId: string) => {
+    const cleanId = String(docId || '').trim();
+    if (!cleanId || cleanId === 'cli_founders') return;
+    const key = `${colPath}/${cleanId}`;
+    if (!refsToDelete.has(key)) {
+      refsToDelete.set(key, doc(db, colPath, cleanId));
+    }
+  };
+
   const collectionsToScan = [
     'saas_clients',
     'erp_clients',
     'companies',
     'users',
     'credential_requests',
-    'erp_credential_requests'
+    'erp_credential_requests',
+    'erp_backups',
+    'backups'
   ];
 
   for (const colName of collectionsToScan) {
@@ -1714,6 +1759,9 @@ export async function purgeEntityFromFirestore(params: {
         const dEmail = String(data.email || '').toLowerCase().trim();
         const dId = String(data.id || d.id || '').trim();
         const dCompanyId = String(data.companyId || '').trim();
+        const dEmpresaId = String(data.empresaId || '').trim();
+        if (d.id === 'cli_founders' || (dEmail && CLIENT_FOUNDER_EMAILS.has(dEmail))) continue;
+
         const dNames = [
           data.nome,
           data.companyName,
@@ -1727,22 +1775,61 @@ export async function purgeEntityFromFirestore(params: {
           .map((v) => String(v).toLowerCase().trim());
 
         const matchId =
-          (clientId && (d.id === clientId || dId === clientId || dCompanyId === clientId)) ||
+          (clientId && (d.id === clientId || dId === clientId || dCompanyId === clientId || dEmpresaId === clientId)) ||
           (requestId && (d.id === requestId || dId === requestId));
         const matchEmail = Boolean(emailNorm && dEmail === emailNorm);
         const matchName = Boolean(nameNorm && dNames.some((n) => n === nameNorm));
 
         if (matchId || matchEmail || matchName) {
-          await deleteDoc(doc(db, colName, d.id)).catch(() => {});
-          deletedDocs += 1;
+          addRef(colName, d.id);
+          if (
+            (colName === 'companies' || colName === 'erp_clients' || colName === 'saas_clients') &&
+            /^[a-zA-Z0-9_-]{1,128}$/.test(d.id)
+          ) {
+            matchedCompanyIds.add(d.id);
+          }
+          if (dCompanyId && dCompanyId !== 'cli_founders' && /^[a-zA-Z0-9_-]{1,128}$/.test(dCompanyId)) {
+            matchedCompanyIds.add(dCompanyId);
+          }
         }
       }
-    } catch {
-      // ignore unauthorized or empty collection scan
+    } catch (err: any) {
+      errors.push(`${colName}: ${err?.message || 'erro ao pesquisar'}`);
     }
   }
 
-  return { deletedDocs };
+  for (const cid of matchedCompanyIds) {
+    if (cid === 'cli_founders') continue;
+    addRef('companies', cid);
+    addRef('erp_clients', cid);
+    addRef('saas_clients', cid);
+    for (const sub of COMPANY_SUBCOLLECTIONS_FOR_PURGE) {
+      try {
+        const subSnap = await getDocs(collection(db, 'companies', cid, sub));
+        subSnap.forEach((d) => {
+          addRef(`companies/${cid}/${sub}`, d.id);
+        });
+      } catch (err: any) {
+        errors.push(`companies/${cid}/${sub}: ${err?.message || 'erro ao listar'}`);
+      }
+    }
+  }
+
+  const allRefs = Array.from(refsToDelete.values());
+  let deletedDocs = 0;
+  for (let i = 0; i < allRefs.length; i += 400) {
+    const chunk = allRefs.slice(i, i + 400);
+    try {
+      const batch = writeBatch(db);
+      chunk.forEach((r) => batch.delete(r));
+      await batch.commit();
+      deletedDocs += chunk.length;
+    } catch (err: any) {
+      errors.push(`batch: ${err?.message || 'erro ao eliminar lote'}`);
+    }
+  }
+
+  return { deletedDocs, errors };
 }
 
 export async function purgeMatchingEntitiesFromFirestore(terms: string[]): Promise<{ deletedDocs: number }> {

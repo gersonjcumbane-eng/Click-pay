@@ -814,3 +814,252 @@ export async function commitTenantFirestoreChanges(params: {
     };
   }
 }
+
+const FOUNDER_EMAILS_SET = new Set([
+  'gersonjcumbane@gmail.com',
+  'click@payrolltech.co.mz'
+]);
+
+async function runQueryDocNames(
+  queryUrl: string,
+  bearer: string,
+  structuredQuery: Record<string, any>
+): Promise<{ ok: boolean; statusCode: number; error?: string; docs: Array<{ name: string; fields: Record<string, any> }> }> {
+  const res = await fetchWithTimeoutLocal(queryUrl, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${bearer}`
+    },
+    body: JSON.stringify({ structuredQuery })
+  });
+  if (res.status === 404) {
+    return { ok: true, statusCode: 200, docs: [] };
+  }
+  if (!res.ok) {
+    const errBody: any = await res.json().catch(() => ({}));
+    const firstArrErr = Array.isArray(errBody) ? errBody.find((r: any) => r?.error)?.error : undefined;
+    const errObj = errBody?.error || firstArrErr;
+    return {
+      ok: false,
+      statusCode: res.status,
+      error: errObj?.message || `Firestore HTTP ${res.status}`,
+      docs: []
+    };
+  }
+  const data: any = await res.json().catch(() => []);
+  const rows = Array.isArray(data) ? data : [];
+  const inlineErr = rows.find((r: any) => r?.error)?.error;
+  if (inlineErr) {
+    const sc = typeof inlineErr.code === 'number' ? inlineErr.code : 503;
+    return { ok: false, statusCode: sc, error: inlineErr.message || `Firestore HTTP ${sc}`, docs: [] };
+  }
+  const docs: Array<{ name: string; fields: Record<string, any> }> = [];
+  for (const row of rows) {
+    if (row?.document?.name) {
+      docs.push({
+        name: String(row.document.name),
+        fields: row.document.fields || {}
+      });
+    }
+  }
+  return { ok: true, statusCode: 200, docs };
+}
+
+export async function deleteCompanyFromFirestoreRest(
+  cfg: FirebaseRuntimeConfig | null | undefined,
+  rawIdToken: string | null | undefined,
+  opts: { companyId?: string; email?: string; name?: string }
+): Promise<{ ok: boolean; statusCode: number; deletedDocs: number; error?: string }> {
+  const bearer = String(rawIdToken || '').trim();
+  if (!cfg?.projectId) {
+    return { ok: false, statusCode: 503, deletedDocs: 0, error: 'Configuração Firestore ausente.' };
+  }
+  if (bearer.length < 20) {
+    return {
+      ok: false,
+      statusCode: 401,
+      deletedDocs: 0,
+      error: 'Sessão Google (Firebase) ausente para eliminar registos no Firestore.'
+    };
+  }
+
+  const claims = decodeFirebaseTokenClaimsUnsafe(bearer);
+  const actorEmail = String(claims.email || '').toLowerCase().trim();
+  if (!actorEmail || !FOUNDER_EMAILS_SET.has(actorEmail) || claims.emailVerified !== true) {
+    return {
+      ok: false,
+      statusCode: 403,
+      deletedDocs: 0,
+      error: 'Sessão Google verificada do Fundador necessária para eliminar registos no Firestore.'
+    };
+  }
+
+  const targetCompanyId = String(opts.companyId || '').trim();
+  const targetEmail = String(opts.email || '').toLowerCase().trim();
+  if (targetCompanyId === 'cli_founders' || (targetEmail && FOUNDER_EMAILS_SET.has(targetEmail))) {
+    return { ok: false, statusCode: 400, deletedDocs: 0, error: 'A empresa fundadora principal não pode ser eliminada.' };
+  }
+  if (!targetCompanyId && !targetEmail) {
+    return { ok: true, statusCode: 200, deletedDocs: 0 };
+  }
+
+  const dbId = cfg.firestoreDatabaseId || 'ai-studio-payrolltechmz-673532dd-d855-41df-b5e3-8559e94940a5';
+  const baseDocsUrl = getBaseDocumentsUrl(cfg);
+  const docNamePrefix = `projects/${cfg.projectId}/databases/${dbId}/documents`;
+  const deleteNames = new Set<string>();
+  const companyIdsToPurge = new Set<string>();
+  if (targetCompanyId && /^[a-zA-Z0-9_-]{1,128}$/.test(targetCompanyId)) {
+    companyIdsToPurge.add(targetCompanyId);
+  }
+
+  let firstError: string | undefined;
+  let firstErrorStatus = 200;
+
+  try {
+    // 1. Scan top-level collections with targeted :runQuery filters
+    const topCollections = [
+      { name: 'saas_clients', fields: ['email', 'companyId', 'id'] },
+      { name: 'erp_clients', fields: ['email', 'id'] },
+      { name: 'companies', fields: ['email', 'id'] },
+      { name: 'users', fields: ['email', 'companyId'] },
+      { name: 'credential_requests', fields: ['email'] },
+      { name: 'erp_credential_requests', fields: ['email'] },
+      { name: 'erp_backups', fields: ['empresaId'] },
+      { name: 'backups', fields: ['empresaId'] }
+    ];
+
+    const rootQueryUrl = `${baseDocsUrl}:runQuery`;
+    for (const col of topCollections) {
+      const filters: Array<{ field: string; value: string }> = [];
+      if (targetEmail && col.fields.includes('email')) {
+        filters.push({ field: 'email', value: targetEmail });
+      }
+      if (targetCompanyId) {
+        if (col.fields.includes('companyId')) filters.push({ field: 'companyId', value: targetCompanyId });
+        if (col.fields.includes('empresaId')) filters.push({ field: 'empresaId', value: targetCompanyId });
+        if (col.fields.includes('id')) filters.push({ field: 'id', value: targetCompanyId });
+      }
+      for (const flt of filters) {
+        const qr = await runQueryDocNames(rootQueryUrl, bearer, {
+          from: [{ collectionId: col.name }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: flt.field },
+              op: 'EQUAL',
+              value: { stringValue: flt.value }
+            }
+          },
+          limit: 300
+        });
+        if (!qr.ok) {
+          if (!firstError) {
+            firstError = qr.error;
+            firstErrorStatus = qr.statusCode;
+          }
+          continue;
+        }
+        for (const docItem of qr.docs) {
+          const docId = docItem.name.split('/').pop() || '';
+          const dEmail = String(docItem.fields?.email?.stringValue || '').toLowerCase().trim();
+          const dCompId = String(docItem.fields?.companyId?.stringValue || '').trim();
+          if (docId === 'cli_founders' || (dEmail && FOUNDER_EMAILS_SET.has(dEmail))) continue;
+          deleteNames.add(docItem.name);
+          if (
+            (col.name === 'companies' || col.name === 'erp_clients' || col.name === 'saas_clients') &&
+            /^[a-zA-Z0-9_-]{1,128}$/.test(docId)
+          ) {
+            companyIdsToPurge.add(docId);
+          }
+          if (dCompId && dCompId !== 'cli_founders' && /^[a-zA-Z0-9_-]{1,128}$/.test(dCompId)) {
+            companyIdsToPurge.add(dCompId);
+          }
+        }
+      }
+    }
+
+    // 2. Add direct document paths and purge all 13 subcollections for every matched companyId
+    for (const cid of companyIdsToPurge) {
+      if (cid === 'cli_founders') continue;
+      deleteNames.add(`${docNamePrefix}/companies/${cid}`);
+      deleteNames.add(`${docNamePrefix}/erp_clients/${cid}`);
+      deleteNames.add(`${docNamePrefix}/saas_clients/${cid}`);
+
+      const subQueryUrl = `${baseDocsUrl}/companies/${encodeURIComponent(cid)}:runQuery`;
+      for (const sub of ALL_TENANT_SUBCOLLECTIONS) {
+        let lastDocName = '';
+        for (let page = 0; page < 20; page += 1) {
+          const structuredQuery: Record<string, any> = {
+            from: [{ collectionId: sub }],
+            orderBy: [{ field: { fieldPath: '__name__' }, direction: 'ASCENDING' }],
+            limit: 300
+          };
+          if (lastDocName) {
+            structuredQuery.startAt = {
+              values: [{ referenceValue: lastDocName }],
+              before: false
+            };
+          }
+          const qr = await runQueryDocNames(subQueryUrl, bearer, structuredQuery);
+          if (!qr.ok) {
+            if (!firstError) {
+              firstError = qr.error;
+              firstErrorStatus = qr.statusCode;
+            }
+            break;
+          }
+          for (const docItem of qr.docs) {
+            deleteNames.add(docItem.name);
+          }
+          const nextLast = qr.docs[qr.docs.length - 1]?.name || '';
+          if (qr.docs.length >= 300 && nextLast && nextLast !== lastDocName) {
+            lastDocName = nextLast;
+          } else {
+            break;
+          }
+        }
+      }
+      invalidateCompanyHydrationCache(cid);
+    }
+
+    // 3. Batch delete via :commit (chunks of 400)
+    const namesArr = Array.from(deleteNames);
+    const commitUrl = `${baseDocsUrl}:commit`;
+    let deletedDocs = 0;
+    for (let i = 0; i < namesArr.length; i += 400) {
+      const chunk = namesArr.slice(i, i + 400).map((name) => ({ delete: name }));
+      const res = await fetchWithTimeoutLocal(commitUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${bearer}`
+        },
+        body: JSON.stringify({ writes: chunk })
+      });
+      if (!res.ok) {
+        const errBody: any = await res.json().catch(() => ({}));
+        const msg = errBody?.error?.message || `Firestore HTTP ${res.status}`;
+        return {
+          ok: false,
+          statusCode: res.status,
+          deletedDocs,
+          error: `Falha ao eliminar documentos no Firestore: ${msg}`
+        };
+      }
+      deletedDocs += chunk.length;
+    }
+
+    if (firstError) {
+      return { ok: false, statusCode: firstErrorStatus || 503, deletedDocs, error: firstError };
+    }
+    return { ok: true, statusCode: 200, deletedDocs };
+  } catch (err: any) {
+    return {
+      ok: false,
+      statusCode: 503,
+      deletedDocs: 0,
+      error: `Erro de rede ao eliminar empresa no Firestore: ${err?.message || 'indisponível'}.`
+    };
+  }
+}
+
