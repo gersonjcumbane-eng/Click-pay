@@ -684,17 +684,24 @@ export async function commitTenantFirestoreChanges(params: {
 
   const writes: any[] = [];
 
+  const bearerClaims = decodeFirebaseTokenClaimsUnsafe(bearer);
+  const isVerifiedFounderBearer = Boolean(
+    bearerClaims.email &&
+      FOUNDER_EMAILS_SET.has(bearerClaims.email) &&
+      bearerClaims.emailVerified === true
+  );
+
   if (companyProfilePatch && companyProfilePatch.nome) {
     const fields: Record<string, any> = {
-      id: { stringValue: safeCompId },
       nome: { stringValue: String(companyProfilePatch.nome).slice(0, 256) },
       nuit: { stringValue: String(companyProfilePatch.nuit || '400000000').slice(0, 32) },
       updatedAt: { stringValue: nowIso }
     };
+    if (isVerifiedFounderBearer) {
+      fields.id = { stringValue: safeCompId };
+    }
     const optionalKeys: Array<keyof typeof companyProfilePatch> = [
-      'email',
-      'plano',
-      'status',
+      ...(isVerifiedFounderBearer ? (['email', 'plano', 'status'] as Array<keyof typeof companyProfilePatch>) : []),
       'endereco',
       'pais',
       'provincia',
@@ -819,6 +826,187 @@ const FOUNDER_EMAILS_SET = new Set([
   'gersonjcumbane@gmail.com',
   'click@payrolltech.co.mz'
 ]);
+
+/**
+ * Garante de forma atómica (currentDocument.exists=false) que o documento
+ * /companies/{companyId} e o perfil /users/{uid} existem no Firestore para o
+ * utilizador autenticado proprietário da empresa — mesmo quando a aprovação do
+ * Fundador ocorreu sem sessão Google verificada activa.
+ * Nunca sobrescreve documentos existentes nem concede privilégios de fundador.
+ */
+export async function ensureTenantFirestoreOwnershipRest(params: {
+  cfg: FirebaseRuntimeConfig | null | undefined;
+  companyId: string;
+  userEmail: string;
+  firebaseIdToken: string;
+  companyName?: string;
+  nuit?: string;
+  plan?: string;
+}): Promise<{
+  ok: boolean;
+  alreadyExists?: boolean;
+  created?: boolean;
+  statusCode: number;
+  error?: string;
+}> {
+  const { cfg, companyId, userEmail, firebaseIdToken, companyName, nuit, plan } = params;
+  const cleanEmail = String(userEmail || '').toLowerCase().trim();
+  const bearer = String(firebaseIdToken || '').trim();
+  const safeCompId = sanitizeFirestoreDocId(companyId, 'cli');
+
+  if (!cfg?.projectId) {
+    return { ok: false, statusCode: 503, error: 'Configuração Firestore ausente.' };
+  }
+  if (!safeCompId || safeCompId === 'cli_founders' || safeCompId === 'cli_unauthenticated_isolated') {
+    return { ok: false, statusCode: 400, error: 'Identificador de empresa inválido para auto-provisionamento.' };
+  }
+  if (!cleanEmail || FOUNDER_EMAILS_SET.has(cleanEmail)) {
+    return { ok: false, statusCode: 400, error: 'Conta não elegível para auto-provisionamento de tenant.' };
+  }
+  if (bearer.length < 20) {
+    return { ok: false, statusCode: 401, error: 'Token Firebase ausente para auto-provisionamento da empresa.' };
+  }
+
+  const claims = decodeFirebaseTokenClaimsUnsafe(bearer);
+  if (!claims.email || claims.email !== cleanEmail) {
+    return { ok: false, statusCode: 401, error: 'Token Firebase não corresponde ao e-mail da conta.' };
+  }
+
+  const baseDocsUrl = getBaseDocumentsUrl(cfg);
+  const compUrl = `${baseDocsUrl}/companies/${encodeURIComponent(safeCompId)}`;
+  const nowIso = new Date().toISOString();
+
+  try {
+    // 1. Verificar se /companies/{safeCompId} já existe e pertence ao utilizador
+    const getRes = await fetchWithTimeoutLocal(compUrl, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${bearer}` }
+    });
+
+    if (getRes.ok) {
+      const existingData: any = await getRes.json().catch(() => null);
+      const existingEmail = String(existingData?.fields?.email?.stringValue || '').toLowerCase().trim();
+      if (existingEmail === cleanEmail) {
+        // Garantir também perfil /users/{uid} (não-bloqueante se já existir)
+        if (claims.sub && /^[a-zA-Z0-9_-]{1,128}$/.test(claims.sub)) {
+          const userUrl = `${baseDocsUrl}/users/${encodeURIComponent(claims.sub)}?currentDocument.exists=false`;
+          await fetchWithTimeoutLocal(userUrl, {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${bearer}`
+            },
+            body: JSON.stringify({
+              fields: {
+                uid: { stringValue: claims.sub },
+                email: { stringValue: cleanEmail.slice(0, 256) },
+                role: { stringValue: 'CLIENTE_EMPRESA' },
+                companyId: { stringValue: safeCompId },
+                createdAt: { stringValue: nowIso },
+                status: { stringValue: 'pendente' }
+              }
+            })
+          }).catch(() => {});
+        }
+        return { ok: true, alreadyExists: true, statusCode: 200 };
+      }
+      return {
+        ok: false,
+        statusCode: 403,
+        error: 'O documento desta empresa no Firestore pertence a outra conta.'
+      };
+    }
+
+    // No Firestore Enterprise, ler um doc inexistente cuja regra verifica resource.data.email devolve 403.
+    if (getRes.status !== 404 && getRes.status !== 403) {
+      return {
+        ok: false,
+        statusCode: getRes.status,
+        error: `Falha ao verificar empresa no Firestore (HTTP ${getRes.status}).`
+      };
+    }
+
+    // 2. Criar atomicamente apenas se ainda NÃO existir (currentDocument.exists=false)
+    const safeName = String(companyName || cleanEmail).trim().slice(0, 256) || 'Empresa ClickPay';
+    const rawNuit = String(nuit || '').replace(/\D/g, '').slice(0, 32);
+    const safeNuit = rawNuit || '000000000';
+    const safePlan = String(plan || 'Bronze').trim().slice(0, 64) || 'Bronze';
+
+    const createRes = await fetchWithTimeoutLocal(`${compUrl}?currentDocument.exists=false`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${bearer}`
+      },
+      body: JSON.stringify({
+        fields: {
+          id: { stringValue: safeCompId },
+          nome: { stringValue: safeName },
+          nuit: { stringValue: safeNuit },
+          email: { stringValue: cleanEmail.slice(0, 256) },
+          plano: { stringValue: safePlan },
+          status: { stringValue: 'pendente' },
+          origem: { stringValue: 'Auto-Provisionamento ClickPay' },
+          createdAt: { stringValue: nowIso },
+          updatedAt: { stringValue: nowIso }
+        }
+      })
+    });
+
+    if (!createRes.ok) {
+      const errBody: any = await createRes.json().catch(() => ({}));
+      const errStatus = String(errBody?.error?.status || '');
+      const errMsg = String(errBody?.error?.message || `HTTP ${createRes.status}`);
+      if (
+        createRes.status === 409 ||
+        errStatus === 'ALREADY_EXISTS' ||
+        errStatus === 'FAILED_PRECONDITION'
+      ) {
+        return {
+          ok: false,
+          statusCode: 409,
+          error: 'O documento da empresa já existe no Firestore com outro proprietário.'
+        };
+      }
+      return {
+        ok: false,
+        statusCode: createRes.status === 401 || createRes.status === 403 ? createRes.status : 503,
+        error: `Falha ao provisionar empresa no Firestore: ${errMsg}`
+      };
+    }
+
+    // 3. Criar também /users/{uid} se ainda não existir (não-bloqueante)
+    if (claims.sub && /^[a-zA-Z0-9_-]{1,128}$/.test(claims.sub)) {
+      const userUrl = `${baseDocsUrl}/users/${encodeURIComponent(claims.sub)}?currentDocument.exists=false`;
+      await fetchWithTimeoutLocal(userUrl, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${bearer}`
+        },
+        body: JSON.stringify({
+          fields: {
+            uid: { stringValue: claims.sub },
+            email: { stringValue: cleanEmail.slice(0, 256) },
+            role: { stringValue: 'CLIENTE_EMPRESA' },
+            companyId: { stringValue: safeCompId },
+            createdAt: { stringValue: nowIso },
+            status: { stringValue: 'pendente' }
+          }
+        })
+      }).catch(() => {});
+    }
+
+    invalidateCompanyHydrationCache(safeCompId);
+    return { ok: true, created: true, statusCode: 200 };
+  } catch (err: any) {
+    return {
+      ok: false,
+      statusCode: 503,
+      error: `Erro de rede ao provisionar empresa no Firestore: ${err?.message || 'indisponível'}.`
+    };
+  }
+}
 
 async function runQueryDocNames(
   queryUrl: string,

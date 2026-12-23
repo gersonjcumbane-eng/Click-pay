@@ -970,6 +970,17 @@ export async function syncPaymentApprovalToFirestore(params: {
       if (params.feeBase !== undefined) erpPatch.fee_base = Number(params.feeBase);
       if (hashedPass) erpPatch.passwordHash = hashedPass.substring(0, 256);
       await setDoc(doc(db, 'erp_clients', safeCompId), erpPatch, { merge: true }).catch(() => {});
+
+      const companyPatch: Record<string, any> = {
+        id: safeCompId,
+        nome: String(params.nomeEmpresa || emailNorm || 'Empresa ClickPay').substring(0, 256),
+        nuit: '000000000',
+        email: emailNorm.substring(0, 256),
+        status: params.approved ? 'ativo' : 'pendente',
+        updatedAt: now
+      };
+      if (params.plan) companyPatch.plano = String(params.plan).substring(0, 64);
+      await setDoc(doc(db, 'companies', safeCompId), companyPatch, { merge: true }).catch(() => {});
     }
     return { ok: true };
   } catch {

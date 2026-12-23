@@ -100,6 +100,22 @@ async function runSecurityTests() {
   assert.equal(serverSrc.includes('deleteSqlCompany('), true, 'server.ts must delete companies from Cloud SQL');
   assert.equal(tenantPersistenceSrc.includes('export async function deleteCompanyFromFirestoreRest'), true, 'firestoreTenantPersistence.ts must export deleteCompanyFromFirestoreRest');
 
+  // 7. Static regression checks for new-user onboarding/activation 401/403 prevention
+  assert.equal(tenantPersistenceSrc.includes('export async function ensureTenantFirestoreOwnershipRest'), true, 'firestoreTenantPersistence.ts must export ensureTenantFirestoreOwnershipRest');
+  assert.equal(tenantPersistenceSrc.includes('currentDocument.exists=false'), true, 'ensureTenantFirestoreOwnershipRest must use currentDocument.exists=false precondition');
+  assert.equal(tenantPersistenceSrc.includes('isVerifiedFounderBearer'), true, 'commitTenantFirestoreChanges must restrict protected company fields for non-founder callers');
+  assert.equal(serverSrc.includes('ensureTenantProvisionedForSessionUser('), true, 'server.ts must call ensureTenantProvisionedForSessionUser');
+  assert.equal(serverSrc.includes('empresaId: companyId'), true, 'register-onboarding must return canonical empresaId');
+  assert.equal(serverSrc.includes('firebaseSessionReady: Boolean(capturedFirebaseIdToken)'), true, 'activate-code must report firebaseSessionReady and return firebaseIdToken');
+  assert.equal(/match\s+\/companies\/\{companyId\}[\s\S]*?incoming\(\)\.email\.lower\(\)\s*==\s*request\.auth\.token\.email\.lower\(\)/.test(rulesText), true, 'firestore.rules /companies create must block signed-in users from spoofing another email');
+  const onboardingSrc = fs.readFileSync('src/components/OnboardingWizard.tsx', 'utf8');
+  assert.equal(onboardingSrc.includes('data.empresaId'), true, 'OnboardingWizard must sync Firestore using canonical server empresaId');
+  assert.equal(onboardingSrc.includes('setMemoryFirebaseToken(data.firebaseIdToken)'), true, 'OnboardingWizard must store firebaseIdToken on activate-code');
+  const dbTaxSrc = fs.readFileSync('src/db_tax.ts', 'utf8');
+  assert.equal(dbTaxSrc.includes('return [...comprasStore];'), true, 'getCompras must return a shallow copy');
+  assert.equal(dbTaxSrc.includes('return [...vendasStore];'), true, 'getVendas must return a shallow copy');
+  assert.equal(serverSrc.includes('return result === undefined ? result : cloneJson(result);'), true, 'withTenantFinancialContextAsync must clone return value before restoring globals');
+
   console.log('ALL SECURITY & ANTIVIRUS CHECKS PASSED.');
 }
 

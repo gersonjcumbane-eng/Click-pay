@@ -392,7 +392,7 @@ service cloud.firestore {
       allow get: if isValidId(companyId) && (isSuperAdmin() || isCoreTenantOwner(companyId) || (hasAuthEmail() && resource.data.email is string && resource.data.email.lower() == request.auth.token.email.lower()));
       allow list: if isVerifiedFounder() || (hasAuthEmail() && resource.data.email is string && resource.data.email.lower() == request.auth.token.email.lower());
       allow create: if isValidId(companyId) && isValidCompanyProfile(incoming())
-        && (isSuperAdmin() || (companyId != 'cli_founders' && (!('id' in incoming()) || incoming().id != 'cli_founders') && (!('email' in incoming()) || !isFounderTargetEmail(incoming().email)) && (isCoreTenantOwner(companyId) || !('status' in incoming()) || incoming().status == 'pendente')));
+        && (isSuperAdmin() || (companyId != 'cli_founders' && (!('id' in incoming()) || incoming().id != 'cli_founders') && (!('email' in incoming()) || (!isFounderTargetEmail(incoming().email) && (!isSignedIn() || (hasAuthEmail() && incoming().email.lower() == request.auth.token.email.lower())))) && (isCoreTenantOwner(companyId) || !('status' in incoming()) || incoming().status == 'pendente')));
       allow update: if isValidId(companyId) && isValidCompanyProfile(incoming()) && (
         isSuperAdmin() ||
         (companyId != 'cli_founders' && (isCoreTenantOwner(companyId) || (hasAuthEmail() && existing().email is string && existing().email.lower() == request.auth.token.email.lower())) && incoming().status == existing().status && incoming().diff(existing()).affectedKeys().hasOnly(['nome', 'nuit', 'endereco', 'pais', 'provincia', 'distrito', 'regime_iva', 'sector_negocio', 'tamanho_empresa', 'regime_fiscal_pme', 'nuel', 'telefone', 'logo', 'updatedAt']))

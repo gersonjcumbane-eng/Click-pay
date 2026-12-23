@@ -34,6 +34,7 @@ import {
   User
 } from 'lucide-react';
 import { syncRegisteredAccountToFirestore } from '../lib/firebase';
+import { setMemoryFirebaseToken } from '../lib/authSession';
 import { scanFileForMalware } from '../lib/security';
 import { normalizeLogoToPngDataUrl } from '../lib/logoUtils';
 import {
@@ -368,9 +369,9 @@ export default function OnboardingWizard({ onCancel, onEnterLogin, onSuccess }: 
       )}&body=${encodeURIComponent(plainSummary)}`;
       const fallbackWhatsapp = `https://wa.me/258842014173?text=${encodeURIComponent(plainSummary)}`;
 
-      // Sincronizar pedido pendente com Firestore (status pendente/PENDENTE_PAGAMENTO)
+      // Sincronizar pedido pendente com Firestore usando o ID canónico do servidor
       await syncRegisteredAccountToFirestore({
-        clientId: `cli_pending_${reqId}`,
+        clientId: data.empresaId || `cli_pending_${reqId}`,
         requestId: reqId,
         nomeEmpresa: cleanEmpresa,
         email: cleanEmail,
@@ -522,6 +523,19 @@ export default function OnboardingWizard({ onCancel, onEnterLogin, onSuccess }: 
       localStorage.setItem('paytek_sub_expire', u.next_billing_date || '');
       localStorage.setItem('paytek_company_name', u.nome_empresa || nomeEmpresa);
       localStorage.setItem('paytek_payments_locked', 'false');
+
+      if (typeof data.firebaseIdToken === 'string' && data.firebaseIdToken.length >= 20) {
+        setMemoryFirebaseToken(data.firebaseIdToken);
+      } else {
+        setMemoryFirebaseToken('');
+        if (onEnterLogin) {
+          localStorage.removeItem('paytek_auth');
+          localStorage.removeItem('paytek_token');
+          setToastMessage('Conta ativada com sucesso! Inicie sessão com o seu e-mail e a palavra-passe recebida para concluir a ligação à nuvem.');
+          onEnterLogin();
+          return;
+        }
+      }
 
       onSuccess({
         ...u,

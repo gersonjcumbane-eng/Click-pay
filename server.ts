@@ -161,6 +161,7 @@ import {
   decodeFirebaseTokenClaimsUnsafe,
   fetchCompanyDataFromFirestore,
   commitTenantFirestoreChanges,
+  ensureTenantFirestoreOwnershipRest,
   deleteCompanyFromFirestoreRest,
   shouldHydrateCompanyNow,
   invalidateCompanyHydrationCache,
@@ -3207,6 +3208,50 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     syncCompanyGlobalsIfActive(companyId);
   }
 
+  async function ensureTenantProvisionedForSessionUser(
+    companyId: string,
+    emailNorm: string,
+    firebaseIdToken?: string
+  ): Promise<{ ok: boolean; created?: boolean; alreadyExists?: boolean; error?: string }> {
+    const cleanEmail = String(emailNorm || '').toLowerCase().trim();
+    const cleanId = String(companyId || '').trim();
+    const cleanTok = String(firebaseIdToken || '').trim();
+    if (!cleanId || cleanId === 'cli_founders' || cleanId === 'cli_unauthenticated_isolated') {
+      return { ok: false, error: 'Empresa inválida.' };
+    }
+    if (!cleanEmail || isFounderEmail(cleanEmail) || cleanTok.length < 20) {
+      return { ok: false, error: 'Dados insuficientes para auto-provisionamento.' };
+    }
+    const comp = baseDadosClientes.find((c) => c.id === cleanId);
+    if (!comp || isCompanyDeleted(comp.id, comp.email)) {
+      return { ok: false, error: 'Empresa não encontrada ou eliminada.' };
+    }
+    const compEmail = String(comp.email || '').toLowerCase().trim();
+    if (!compEmail || compEmail !== cleanEmail) {
+      return { ok: false, error: 'A conta não corresponde ao proprietário desta empresa.' };
+    }
+    const res = await ensureTenantFirestoreOwnershipRest({
+      cfg: firebaseConfig,
+      companyId: comp.id,
+      userEmail: cleanEmail,
+      firebaseIdToken: cleanTok,
+      companyName: comp.nome,
+      nuit: comp.nuit,
+      plan: comp.subscription_plan
+    });
+    if (!res.ok) {
+      console.warn(`[Firestore Tenant Auto-Provision] company=${cleanId} email=${cleanEmail}: ${res.error}`);
+    } else if (res.created) {
+      console.log(`[Firestore Tenant Auto-Provision] Criado /companies/${cleanId} para ${cleanEmail}`);
+    }
+    return {
+      ok: res.ok,
+      created: res.created,
+      alreadyExists: res.alreadyExists,
+      error: res.error
+    };
+  }
+
   async function ensureCompanyHydrated(
     req: Request,
     companyId: string,
@@ -3232,13 +3277,38 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       );
     }
 
-    const hydrated = await fetchCompanyDataFromFirestore(
+    let hydrated = await fetchCompanyDataFromFirestore(
       firebaseConfig,
       companyId,
       explicitToken,
       subcollections,
       force
     );
+
+    // Auto-recuperação: se um cliente não-fundador receber 403 porque o doc /companies/{id}
+    // ainda não foi criado no Firestore (ex.: aprovação feita sem sessão Google verificada),
+    // provisionar de forma atómica (currentDocument.exists=false) e repetir uma vez.
+    if (
+      !hydrated.ok &&
+      hydrated.statusCode === 403 &&
+      explicitToken &&
+      sessionEmail &&
+      !isFounderEmail(sessionEmail) &&
+      session?.empresa_id === companyId &&
+      tokenClaims.email === sessionEmail
+    ) {
+      const prov = await ensureTenantProvisionedForSessionUser(companyId, sessionEmail, explicitToken);
+      if (prov.ok) {
+        hydrated = await fetchCompanyDataFromFirestore(
+          firebaseConfig,
+          companyId,
+          explicitToken,
+          subcollections,
+          true
+        );
+      }
+    }
+
     if (hydrated.ok && hydrated.fromFirestore) {
       applyHydratedFirestoreData(companyId, hydrated);
     } else if (!hydrated.ok) {
@@ -3440,7 +3510,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
           }
           snapshotFinancialAndCrmForCompany(ctx.companyId);
         }
-        return result;
+        return result === undefined ? result : cloneJson(result);
       } finally {
         if (ctx.companyId !== founderActiveCompanyId) {
           loadFinancialAndCrmForCompany(founderActiveCompanyId);
@@ -3672,6 +3742,9 @@ export async function createApp(options?: { skipStatic?: boolean }) {
             systemUser.role === 'SUPER_ADMIN_PAYROLL' && !isFounderEmail(emailNorm)
               ? 'CLIENTE_EMPRESA'
               : systemUser.role;
+          if (capturedFirebaseIdToken && !isFounderEmail(emailNorm)) {
+            await ensureTenantProvisionedForSessionUser(targetCompanyId, emailNorm, capturedFirebaseIdToken);
+          }
           const matchedTarget = baseDadosClientes.find(c => c.id === targetCompanyId);
           systemUser.lastLogin = 'Agora (Ativo)';
 
@@ -3719,6 +3792,9 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         if (isCorrectPassword) {
           if (!capturedFirebaseIdToken && !isEmailPasswordProviderDisabled && firebaseConfig && firebaseConfig.apiKey) {
             capturedFirebaseIdToken = await ensureFirebaseIdTokenForPasswordLogin(emailNorm, passwordClean);
+          }
+          if (capturedFirebaseIdToken && !isFounderEmail(emailNorm) && clienteEncontrado.empresa_id) {
+            await ensureTenantProvisionedForSessionUser(clienteEncontrado.empresa_id, emailNorm, capturedFirebaseIdToken);
           }
           const matchedCompany = baseDadosClientes.find(c => c.id === clienteEncontrado.empresa_id);
           const sessionPayload = {
@@ -3790,6 +3866,9 @@ export async function createApp(options?: { skipStatic?: boolean }) {
           const resolvedRole = (clienteErp.id === 'cli_founders' && isFounderEmail(emailNorm))
             ? "SUPER_ADMIN_PAYROLL"
             : "CLIENTE_EMPRESA";
+          if (capturedFirebaseIdToken && !isFounderEmail(emailNorm)) {
+            await ensureTenantProvisionedForSessionUser(clienteErp.id, emailNorm, capturedFirebaseIdToken);
+          }
           const sessionPayload = {
             sucesso: true,
             pagamentos_bloqueados: PAYMENTS_MODULE_LOCKED,
@@ -6946,6 +7025,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         modo_sistema: PAYMENTS_MODULE_LOCKED ? 'apenas_facturacao' : 'completo',
         mensagem: `Comprovativo de transferência validado e enviado automaticamente para os e-mails do Fundador (${founderEmails.join(', ')}). A sua conta permanece bloqueada até à confirmação do pagamento e emissão do código/credenciais.`,
         requestId: reqId,
+        empresaId: companyId,
         status: 'PENDENTE_PAGAMENTO',
         emailTarget: founderEmail,
         founderEmails,
@@ -7015,7 +7095,7 @@ export async function createApp(options?: { skipStatic?: boolean }) {
   });
 
   // ATIVAR CONTA COM CÓDIGO RECEBIDO APÓS CONFIRMAÇÃO DE PAGAMENTO PELO FUNDADOR
-  app.post('/api/onboarding/activate-code', (req: Request, res: Response) => {
+  app.post('/api/onboarding/activate-code', async (req: Request, res: Response) => {
     try {
       const cleanEmail = String(req.body?.email || '').toLowerCase().trim();
       const cleanReqId = String(req.body?.requestId || '').trim();
@@ -7087,6 +7167,27 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       saveRuntimeState();
 
       const resolvedCompanyId = company?.id || reqRecord.empresaId;
+      const reqEmailNorm = String(reqRecord.email || '').toLowerCase().trim();
+      let capturedFirebaseIdToken = '';
+      const inboundFbTok = extractFirebaseIdTokenFromRequest(req);
+      if (inboundFbTok) {
+        const inboundClaims = decodeFirebaseTokenClaimsUnsafe(inboundFbTok);
+        if (inboundClaims.email === reqEmailNorm) {
+          capturedFirebaseIdToken = inboundFbTok;
+        }
+      }
+      if (!capturedFirebaseIdToken && !isEmailPasswordProviderDisabled && firebaseConfig?.apiKey) {
+        const cachedPass = recentPlainCredentialsByEmail.get(reqEmailNorm);
+        const suppliedPass = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+        const passToTry = cachedPass || suppliedPass;
+        if (passToTry) {
+          capturedFirebaseIdToken = await ensureFirebaseIdTokenForPasswordLogin(reqEmailNorm, passToTry);
+        }
+      }
+      if (capturedFirebaseIdToken && !isFounderEmail(reqEmailNorm)) {
+        await ensureTenantProvisionedForSessionUser(resolvedCompanyId, reqEmailNorm, capturedFirebaseIdToken);
+      }
+
       const token = signSessionToken({
         email: reqRecord.email,
         role: 'CLIENTE_EMPRESA',
@@ -7105,6 +7206,8 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         modo_sistema: PAYMENTS_MODULE_LOCKED ? 'apenas_facturacao' : 'completo',
         mensagem: `Conta ativada com sucesso no pacote ${reqRecord.planoEscolhido}!`,
         token,
+        ...(capturedFirebaseIdToken ? { firebaseIdToken: capturedFirebaseIdToken } : {}),
+        firebaseSessionReady: Boolean(capturedFirebaseIdToken),
         usuario: {
           id: resolvedCompanyId,
           email: reqRecord.email,
@@ -7305,6 +7408,17 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         }
       ]);
 
+      // Se a aprovação ocorreu sem sessão Google verificada do Fundador, provisionar
+      // imediatamente /companies/{id} e /users/{uid} com o próprio token Firebase do cliente
+      // para evitar qualquer erro 403 no primeiro acesso/gravação.
+      let tenantSelfProvisioned: { ok: boolean; created?: boolean; alreadyExists?: boolean; error?: string } = { ok: false };
+      if (!fsSync.ok && fbSync.ok) {
+        const tenantFbToken = await ensureFirebaseIdTokenForPasswordLogin(reqRecord.email, issuedPassword);
+        if (tenantFbToken) {
+          tenantSelfProvisioned = await ensureTenantProvisionedForSessionUser(company.id, reqRecord.email, tenantFbToken);
+        }
+      }
+
       const assunto = `✅ Pagamento Confirmado · Código e Credenciais ClickPay ERP (${planSpec.name})`;
       const corpoHtml = `<div style="font-family: Inter, -apple-system, sans-serif; color: #0f172a; max-width: 620px; border: 1px solid #e2e8f0; border-radius: 14px; overflow: hidden; margin: 0 auto; background: #ffffff;">
         <div style="background: linear-gradient(135deg, #065f46, #0f172a); padding: 24px; color: #ffffff;">
@@ -7381,10 +7495,11 @@ export async function createApp(options?: { skipStatic?: boolean }) {
           firebaseAuthSynced: fbSync.ok,
           firebaseAuthStatus: fbSync.status,
           firebaseAuthMessage: fbSync.message,
-          firestoreSynced: fsSync.ok,
-          firestoreSyncedDocs: fsSync.syncedDocs,
-          firestoreReason: fsSync.reason,
-          firestoreError: fsSync.error
+          firestoreSynced: Boolean(fsSync.ok || tenantSelfProvisioned.ok),
+          firestoreSyncedDocs: fsSync.syncedDocs || (tenantSelfProvisioned.created ? 2 : tenantSelfProvisioned.alreadyExists ? 1 : 0),
+          tenantSelfProvisioned: Boolean(tenantSelfProvisioned.ok),
+          firestoreReason: fsSync.ok ? undefined : tenantSelfProvisioned.ok ? 'TENANT_SELF_PROVISIONED' : fsSync.reason,
+          firestoreError: fsSync.ok || tenantSelfProvisioned.ok ? undefined : fsSync.error || tenantSelfProvisioned.error
         },
         credentials: {
           email: reqRecord.email,

@@ -224,7 +224,7 @@ export function getDefaultIvaRateForCompany(comp?: Partial<CompanyData> | null):
 // PRIMAVERA MPME: TERCEIROS & ARTIGOS/STOCKS
 // ==========================================
 export function getTerceiros(tipo?: 'Cliente' | 'Fornecedor'): TerceiroItem[] {
-  if (!tipo) return terceirosStore;
+  if (!tipo) return [...terceirosStore];
   return terceirosStore.filter(t => t.tipo === tipo || t.tipo === 'Ambos');
 }
 
@@ -255,7 +255,7 @@ export function deleteTerceiro(id: string): boolean {
 }
 
 export function getArtigos(): ArtigoItem[] {
-  return artigosStore;
+  return [...artigosStore];
 }
 
 export function addArtigo(item: Omit<ArtigoItem, 'id' | 'codigo'> & { codigo?: string }): ArtigoItem {
@@ -337,7 +337,7 @@ function ajustarStockArtigo(artigoId?: string, delta = 0) {
 
 // Compras CRUD & Helpers
 export function getCompras(periodo?: string): CompraItem[] {
-  if (!periodo || periodo.toLowerCase() === 'todos') return comprasStore;
+  if (!periodo || periodo.toLowerCase() === 'todos') return [...comprasStore];
   return comprasStore.filter(c => c.periodo.toLowerCase() === periodo.toLowerCase());
 }
 
@@ -522,7 +522,7 @@ export function deleteCompra(id: string): boolean {
 
 // Vendas CRUD & Helpers
 export function getVendas(periodo?: string): VendaItem[] {
-  if (!periodo || periodo.toLowerCase() === 'todos') return vendasStore;
+  if (!periodo || periodo.toLowerCase() === 'todos') return [...vendasStore];
   return vendasStore.filter(v => v.periodo.toLowerCase() === periodo.toLowerCase());
 }
 
@@ -710,7 +710,7 @@ export function deleteVenda(id: string): boolean {
 
 // Livro de Caixa Helpers
 export function getCaixa(periodo?: string): LivroCaixaItem[] {
-  if (!periodo || periodo.toLowerCase() === 'todos') return caixaStore;
+  if (!periodo || periodo.toLowerCase() === 'todos') return [...caixaStore];
   return caixaStore.filter(cx => cx.periodo.toLowerCase() === periodo.toLowerCase());
 }
 
@@ -744,7 +744,7 @@ export let contratosComerciaisStore: ContratoComercialItem[] = [];
 
 // Helper Functions CRM
 export function getLeads(): LeadItem[] {
-  return leadsStore;
+  return [...leadsStore];
 }
 
 export function addLead(item: Omit<LeadItem, 'id' | 'data_criacao'>): LeadItem {
@@ -776,7 +776,7 @@ export function deleteLead(id: string): boolean {
 
 // Helper Functions Propostas
 export function getPropostas(periodo?: string): PropostaItem[] {
-  if (!periodo) return propostasStore;
+  if (!periodo) return [...propostasStore];
   return propostasStore.filter(p => p.periodo.toLowerCase() === periodo.toLowerCase());
 }
 
@@ -883,7 +883,7 @@ export function converterPropostaEmVenda(propostaId: string): VendaItem | null {
 
 // Contratos Comerciais
 export function getContratosComerciais(): ContratoComercialItem[] {
-  return contratosComerciaisStore;
+  return [...contratosComerciaisStore];
 }
 
 export function addContratoComercial(item: Omit<ContratoComercialItem, 'id' | 'numero_contrato'>): ContratoComercialItem {
@@ -2643,7 +2643,7 @@ export function isPeriodoFechado(periodo: string): boolean {
 }
 
 export function getPeriodosFecho(): PeriodoFechoItem[] {
-  return periodosFechadosStore;
+  return [...periodosFechadosStore];
 }
 
 export function alternarFechoPeriodo(
@@ -2677,7 +2677,7 @@ export function getCentrosCusto(): CentroCustoItem[] {
       { id: 'cc_op', codigo: 'CC-03', nome: 'Operações & Projectos', responsavel: 'Gestão Operacional', orcamento_mensal: 0, ativo: true }
     );
   }
-  return centrosCustoStore;
+  return [...centrosCustoStore];
 }
 
 export function addCentroCusto(item: Omit<CentroCustoItem, 'id'>): CentroCustoItem {
@@ -2701,7 +2701,7 @@ export function deleteCentroCusto(id: string): boolean {
 
 // Livro Diário Geral & Lançamentos Manuais / Automáticos
 export function getLancamentosContabeis(periodo?: string): LancamentoContabilItem[] {
-  if (!periodo || periodo === 'todos') return lancamentosStore;
+  if (!periodo || periodo === 'todos') return [...lancamentosStore];
   return lancamentosStore.filter(l => l.periodo === periodo);
 }
 
@@ -3201,7 +3201,7 @@ export function getExtratoMovimentosGeral(opcoes?: {
 
 // Imobilizado & Amortizações (Decreto nº 28/2014 Moçambique)
 export function getAtivosImobilizados(): AtivoImobilizadoItem[] {
-  return ativosStore;
+  return [...ativosStore];
 }
 
 export function addAtivoImobilizado(
@@ -3326,7 +3326,7 @@ export function contabilizarAmortizacoesPeriodo(periodo: string): {
 
 // Reconciliação Bancária
 export function getExtratosBancarios(periodo?: string): MovimentoExtratoBancario[] {
-  if (!periodo || periodo === 'todos') return extratosBancariosStore;
+  if (!periodo || periodo === 'todos') return [...extratosBancariosStore];
   return extratosBancariosStore.filter(e => e.periodo === periodo);
 }
 

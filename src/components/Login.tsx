@@ -796,13 +796,15 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
 
     setActivationLoading(true);
     try {
+      const cleanPassword = password.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
       const res = await fetch('/api/onboarding/activate-code', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           email: cleanEmail,
           requestId: pendingPaymentNotice?.requestId || undefined,
-          activationCode: cleanCode
+          activationCode: cleanCode,
+          ...(cleanPassword ? { password: cleanPassword } : {})
         })
       });
       const data = await res.json().catch(() => ({}));
@@ -810,9 +812,28 @@ export default function Login({ selectedPlan, onSelectPlan, onLoginSuccess, onEn
         setActivationError(data?.erro || 'Código inválido ou pagamento ainda não confirmado.');
         return;
       }
-      persistUserSession(data.token, data.usuario, cleanEmail);
+      if (typeof data.firebaseIdToken === 'string' && data.firebaseIdToken.length >= 20) {
+        persistUserSession(data.token, data.usuario, cleanEmail);
+        setMemoryFirebaseToken(data.firebaseIdToken);
+        setActivationModalOpen(false);
+        onLoginSuccess();
+        return;
+      }
+      if (cleanPassword) {
+        persistUserSession(data.token, data.usuario, cleanEmail);
+        await syncClientFirebaseEmailSession(cleanEmail, cleanPassword, data.firebaseIdToken);
+        if (getMemoryFirebaseToken()) {
+          setActivationModalOpen(false);
+          onLoginSuccess();
+          return;
+        }
+        localStorage.removeItem('paytek_auth');
+        localStorage.removeItem('paytek_token');
+      }
+      setEmail(cleanEmail);
       setActivationModalOpen(false);
-      onLoginSuccess();
+      setPendingPaymentNotice(null);
+      setError('Conta ativada com sucesso! Introduza agora a palavra-passe recebida por e-mail para entrar na nuvem.');
     } catch {
       setActivationError('Erro ao validar o código de ativação. Tente novamente.');
     } finally {
