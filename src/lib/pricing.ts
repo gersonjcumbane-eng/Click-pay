@@ -28,7 +28,7 @@ export const CLICKPAY_PLANS: ClickPayPlanSpec[] = [
     internalCode: 'Bronze',
     name: 'Starter',
     segment: 'Microempresa',
-    tagline: 'Para negócios em início de atividade e prestadores de serviços.',
+    tagline: 'Para negócios em crescimento, lojas de bairro e prestadores de serviços.',
     monthlyPriceMzn: 5000,
     annualMonthlyEquivalentMzn: 4000,
     annualTotalMzn: 48000,
@@ -37,10 +37,10 @@ export const CLICKPAY_PLANS: ClickPayPlanSpec[] = [
     includedUsersLabel: '1 utilizador',
     extraSlipFeeMzn: 120,
     features: [
+      'Facturação multi-linha (FT, FR, VD, PF, NC, ND, GR, GT)',
+      'Balcão POS rápido com talão térmico 58mm/80mm e QR Code',
+      '1 utilizador incluído e conta corrente de clientes',
       'Até 5 colaboradores (+ 120 MT/recibo extra)',
-      '1 utilizador incluído',
-      'Taxa de gateway: 35,00 MT por transferência de salário',
-      'Faturação e vendas em MZN (IVA / ISPC)',
       'Recibos de salário, IRPS (Lei 11/2025) & INSS',
       'Suporte técnico via WhatsApp e E-mail'
     ]
@@ -50,7 +50,7 @@ export const CLICKPAY_PLANS: ClickPayPlanSpec[] = [
     internalCode: 'Silver',
     name: 'Profissional',
     segment: 'Pequena Empresa',
-    tagline: 'Para equipas ativas com gestão de stocks, CRM e obrigações ao SISSMO.',
+    tagline: 'Vendas, POS, orçamentos, promoções, rentabilidade e obrigações ao SISSMO.',
     monthlyPriceMzn: 8500,
     annualMonthlyEquivalentMzn: 6800,
     annualTotalMzn: 81600,
@@ -60,12 +60,12 @@ export const CLICKPAY_PLANS: ClickPayPlanSpec[] = [
     extraSlipFeeMzn: 100,
     recommended: true,
     features: [
+      'Tudo do plano Starter com até 5 utilizadores simultâneos',
+      'Orçamentos e encomendas com conversão em 1 clique',
+      'Tabelas de preços por cliente, promoções e simulador',
+      'Relatórios de rentabilidade por artigo e comissões',
       'Até 20 colaboradores (+ 100 MT/recibo extra)',
-      'Até 5 utilizadores simultâneos',
-      'Taxa de gateway: 35,00 MT por transferência de salário',
-      'Ficheiros SISSMO, guias INSS & Contratos (Lei 13/2023)',
-      'Compras, fornecedores, stocks e CRM comercial',
-      'Facturação A4 avançada & gestão de clientes e faturas'
+      'Compras, stocks, CRM, SISSMO & Contratos (Lei 13/2023)'
     ]
   },
   {
@@ -73,7 +73,7 @@ export const CLICKPAY_PLANS: ClickPayPlanSpec[] = [
     internalCode: 'Gold',
     name: 'Empresarial',
     segment: 'Média Empresa',
-    tagline: 'Contabilidade PGC-NIRF completa, múltiplos armazéns e tesouraria.',
+    tagline: 'Multi-armazém, utilizadores ilimitados e contabilidade PGC-NIRF completa.',
     monthlyPriceMzn: 13000,
     annualMonthlyEquivalentMzn: 10400,
     annualTotalMzn: 124800,
@@ -82,12 +82,12 @@ export const CLICKPAY_PLANS: ClickPayPlanSpec[] = [
     includedUsersLabel: 'Utilizadores ilimitados',
     extraSlipFeeMzn: 95,
     features: [
+      'Tudo do plano Profissional com utilizadores ilimitados',
+      'Gestão multi-armazém com transferências e auditoria de stock',
+      'Fecho Z de caixa por armazém e operador POS',
+      'Contabilidade PGC-NIRF: DRE, Balanço, IVA Modelo A e ISPC',
       'Até 50 colaboradores (+ 95 MT/recibo extra)',
-      'Utilizadores ilimitados',
-      'Taxa de gateway: 35,00 MT por transferência de salário',
-      'Contabilidade PGC-NIRF: DRE, Balanço, IVA Modelo A / ISPC e Fluxo de Caixa',
-      'Gestão multi-armazém & reconciliação bancária',
-      'Acompanhamento executivo prioritário VIP'
+      'Acompanhamento executivo prioritário'
     ]
   }
 ];
