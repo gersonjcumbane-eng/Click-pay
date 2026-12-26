@@ -196,7 +196,8 @@ export function isFounderEmail(email?: string | null): boolean {
 }
 
 export const PAYMENTS_MODULE_LOCKED = false;
-export const SYSTEM_MODE = 'completo' as const;
+export const REAL_MONEY_MOVEMENT_ENABLED = false;
+export const SYSTEM_MODE = 'facturacao_profissional' as const;
 export const PAYMENTS_LOCKED_MESSAGE =
   'Funcionalidades de pagamento e facturação disponíveis no sistema.';
 

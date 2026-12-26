@@ -57,7 +57,8 @@ import {
 import {
   getAuthHeaders,
   PAYMENTS_MODULE_LOCKED,
-  PAYMENTS_LOCKED_MESSAGE
+  PAYMENTS_LOCKED_MESSAGE,
+  REAL_MONEY_MOVEMENT_ENABLED
 } from '../lib/authSession';
 import {
   downloadOrFallbackPdf,
@@ -422,7 +423,7 @@ export default function Dashboard({
   const [autopilotLogs, setAutopilotLogs] = useState<string[]>([]);
 
   const carregarCarteira = async () => {
-    if (PAYMENTS_MODULE_LOCKED) {
+    if (PAYMENTS_MODULE_LOCKED || !REAL_MONEY_MOVEMENT_ENABLED) {
       setSaldoCarteira(0);
       return;
     }
@@ -443,8 +444,12 @@ export default function Dashboard({
   };
 
   const dispararAutopilot = async () => {
-    if (PAYMENTS_MODULE_LOCKED) {
-      setAutopilotError(PAYMENTS_LOCKED_MESSAGE);
+    if (PAYMENTS_MODULE_LOCKED || !REAL_MONEY_MOVEMENT_ENABLED) {
+      setAutopilotError(
+        !REAL_MONEY_MOVEMENT_ENABLED
+          ? 'A movimentação automática de dinheiro real está desactivada neste modo.'
+          : PAYMENTS_LOCKED_MESSAGE
+      );
       return;
     }
     setAutopilotRunning(true);
@@ -492,7 +497,7 @@ export default function Dashboard({
   };
 
   useEffect(() => {
-    if (!PAYMENTS_MODULE_LOCKED) {
+    if (!PAYMENTS_MODULE_LOCKED && REAL_MONEY_MOVEMENT_ENABLED) {
       carregarCarteira();
     }
   }, [summary, employees]);
@@ -1250,6 +1255,40 @@ export default function Dashboard({
               >
                 <span>Abrir Facturação &amp; Vendas</span>
                 <ArrowRight size={13} />
+              </button>
+            </div>
+          </div>
+        </section>
+      ) : !REAL_MONEY_MOVEMENT_ENABLED ? (
+        <section className="bg-white rounded-xl border border-slate-200 p-5 sm:p-6">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <p className="text-[11px] font-medium text-emerald-800">
+                Vendas &amp; Facturação Profissional
+              </p>
+              <h3 className="text-base font-semibold text-slate-950 tracking-tight">
+                Documentos Fiscais, Recebimentos Manuais e Conta Corrente
+              </h3>
+              <p className="text-xs text-slate-600 max-w-2xl">
+                Emita FT, FR, VD, PF, GR, GT, NC e ND com múltiplas linhas e taxas mistas de IVA, registe recebimentos parciais ou mistos (Numerário, M-Pesa, e-Mola, TPA e Transferência) com emissão de recibo RC e acompanhe o aging de clientes.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => onNavigateTab && onNavigateTab('financial', 'vendas')}
+                className="px-4 py-2 bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <span>Emitir Factura / Venda</span>
+                <ArrowRight size={13} />
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigateTab && onNavigateTab('financial', 'caixa')}
+                className="px-4 py-2 bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-xs font-medium rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <span>Livro de Caixa</span>
               </button>
             </div>
           </div>

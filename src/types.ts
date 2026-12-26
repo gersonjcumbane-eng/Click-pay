@@ -137,7 +137,78 @@ export interface PaymentLog {
   txId?: string;
 }
 
-export type TipoDocumentoFiscal = 'FT' | 'FR' | 'VD' | 'NC' | 'PF';
+export type TipoDocumentoFiscal = 'FT' | 'FR' | 'VD' | 'NC' | 'ND' | 'GR' | 'GT' | 'PF' | 'RC';
+
+export type MetodoPagamentoComercial =
+  | 'Caixa'
+  | 'M-Pesa'
+  | 'E-Mola'
+  | 'TPA'
+  | 'Transferencia_Bancaria'
+  | 'Outro';
+
+export interface LinhaDocumentoItem {
+  id: string;
+  artigo_id?: string;
+  codigo?: string;
+  descricao: string;
+  unidade?: string;
+  quantidade: number;
+  preco_unitario: number;
+  desconto_percentual?: number;
+  taxa_iva: number;
+  subtotal_base: number;
+  valor_desconto?: number;
+  valor_iva: number;
+  total_com_iva: number;
+  categoria?: VendaItem['categoria'];
+}
+
+export interface PagamentoDocumentoItem {
+  id: string;
+  recibo_numero: string;
+  data: string;
+  valor: number;
+  metodo: MetodoPagamentoComercial;
+  referencia?: string;
+  observacao?: string;
+  caixa_id?: string;
+}
+
+export interface ContaCorrenteMovimento {
+  id: string;
+  data: string;
+  numero_documento: string;
+  tipo_documento: TipoDocumentoFiscal;
+  descricao: string;
+  debito: number;
+  credito: number;
+  saldo_acumulado: number;
+  estado: string;
+  doc_id: string;
+  recibo_numero?: string;
+  dias_atraso?: number;
+}
+
+export interface ContaCorrenteResumo {
+  chave: string;
+  terceiro_id?: string;
+  cliente: string;
+  nuit: string;
+  total_facturado: number;
+  total_notas_debito: number;
+  total_notas_credito: number;
+  total_pago: number;
+  saldo_devedor: number;
+  qtd_documentos_abertos: number;
+  aging: {
+    d0_30: number;
+    d31_60: number;
+    d61_90: number;
+    d90_mais: number;
+  };
+  ultima_movimentacao: string;
+}
 
 export interface TerceiroItem {
   id: string;
@@ -151,12 +222,71 @@ export interface TerceiroItem {
   provincia?: string;
   condicao_pagamento?: 'Pronto' | '15 Dias' | '30 Dias';
   limite_credito?: number;
+  tabela_preco_id?: string;
+  observacoes?: string;
+}
+
+export interface ArmazemItem {
+  id: string;
+  codigo: string;
+  nome: string;
+  localizacao?: string;
+  responsavel?: string;
+  padrao?: boolean;
+  ativo: boolean;
+  created_at: string;
+}
+
+export type TipoMovimentoStock =
+  | 'Entrada'
+  | 'Saida'
+  | 'Transferencia'
+  | 'Ajuste'
+  | 'Venda'
+  | 'Anulacao';
+
+export interface MovimentoStockItem {
+  id: string;
+  data: string;
+  tipo: TipoMovimentoStock;
+  artigo_id: string;
+  artigo_codigo: string;
+  artigo_nome: string;
+  armazem_origem_id?: string;
+  armazem_origem_nome?: string;
+  armazem_destino_id?: string;
+  armazem_destino_nome?: string;
+  quantidade: number;
+  saldo_apos: number;
+  motivo: string;
+  documento_ref?: string;
+  criado_por?: string;
+  created_at: string;
+}
+
+export interface SessaoPosItem {
+  id: string;
+  numero_sessao: string;
+  armazem_id: string;
+  armazem_nome?: string;
+  operador: string;
+  aberto_em: string;
+  fechado_em?: string;
+  estado: 'Aberta' | 'Fechada';
+  fundo_maneio: number;
+  total_vendas: number;
+  total_por_metodo: Partial<Record<MetodoPagamentoComercial, number>>;
+  qtd_documentos: number;
+  valor_esperado_caixa?: number;
+  valor_contado?: number;
+  diferenca_caixa?: number;
   observacoes?: string;
 }
 
 export interface ArtigoItem {
   id: string;
   codigo: string;
+  codigo_barras?: string;
   nome: string;
   tipo: 'Produto' | 'Servico';
   unidade: 'Un' | 'Kg' | 'L' | 'Hr' | 'Mes' | 'Cx';
@@ -164,6 +294,7 @@ export interface ArtigoItem {
   preco_venda: number;
   stock_atual: number;
   stock_minimo: number;
+  stock_por_armazem?: Record<string, number>;
   taxa_iva: number;
   categoria_venda?: VendaItem['categoria'];
   categoria_compra?: CompraItem['categoria'];
@@ -184,7 +315,7 @@ export interface CompraItem {
   valor_iva: number;
   total_com_iva: number;
   estado: 'Pendente' | 'Pago' | 'Cancelado';
-  metodo_pagamento: 'Caixa' | 'M-Pesa' | 'E-Mola' | 'Transferencia_Bancaria' | 'Outro';
+  metodo_pagamento: MetodoPagamentoComercial;
   periodo: string;
   terceiro_id?: string;
   artigo_id?: string;
@@ -200,20 +331,46 @@ export interface VendaItem {
   numero_factura: string;
   tipo_documento?: TipoDocumentoFiscal;
   data: string;
+  data_vencimento?: string;
   descricao: string;
   categoria: 'Produtos' | 'Servicos' | 'Consultoria' | 'Assinatura' | 'Outros';
   valor_base: number;
+  valor_desconto?: number;
   taxa_iva: number;
   valor_iva: number;
   total_com_iva: number;
-  estado: 'Pendente' | 'Cobrado' | 'Anulado';
-  metodo_recebimento: 'Caixa' | 'M-Pesa' | 'E-Mola' | 'Transferencia_Bancaria' | 'Outro';
+  estado: 'Pendente' | 'Parcial' | 'Cobrado' | 'Anulado';
+  metodo_recebimento: MetodoPagamentoComercial;
   periodo: string;
   terceiro_id?: string;
   artigo_id?: string;
   quantidade?: number;
+  linhas?: LinhaDocumentoItem[];
+  pagamentos?: PagamentoDocumentoItem[];
+  valor_pago?: number;
+  saldo_pendente?: number;
   recibo_numero?: string;
   data_liquidacao?: string;
+  doc_origem_id?: string;
+  doc_origem_numero?: string;
+  hash_controlo?: string;
+  emitido_em?: string;
+  imutavel?: boolean;
+  motivo_anulacao?: string;
+  anulado_em?: string;
+  observacoes?: string;
+  local_carga?: string;
+  local_descarga?: string;
+  matricula_viatura?: string;
+  referencia_pagamento?: string;
+  armazem_id?: string;
+  pos_sessao_id?: string;
+  valor_entregue?: number;
+  troco?: number;
+  vendedor?: string;
+  tabela_preco_id?: string;
+  promocao_id?: string;
+  comissao_percentual?: number;
 }
 
 export interface LivroCaixaItem {
@@ -223,7 +380,7 @@ export interface LivroCaixaItem {
   descricao: string;
   categoria: 'Venda' | 'Compra' | 'Salarios' | 'INSS_IRPS' | 'Renda' | 'Servicos' | 'Aporte_Capital' | 'Outros';
   valor: number;
-  metodo: 'Caixa' | 'M-Pesa' | 'E-Mola' | 'Transferencia_Bancaria' | 'Outro';
+  metodo: 'Caixa' | 'M-Pesa' | 'E-Mola' | 'TPA' | 'Transferencia_Bancaria' | 'Outro';
   referencia_origem?: string;
   documento_ref?: string;
   entidade?: string;
@@ -461,4 +618,110 @@ export interface IndicadoresGestao {
   prazoMedioPagamentoDias: number;
 }
 
+// =========================================================================
+// FASE 3: TABELAS DE PREÇOS, PROMOÇÕES, ENCOMENDAS & RENTABILIDADE
+// =========================================================================
 
+export interface TabelaPrecoItem {
+  id: string;
+  codigo: string;
+  nome: string;
+  descricao?: string;
+  desconto_global_percentual: number;
+  precos_por_artigo?: Record<string, number>;
+  ativa: boolean;
+  padrao?: boolean;
+  created_at: string;
+}
+
+export interface PromocaoItem {
+  id: string;
+  nome: string;
+  descricao?: string;
+  tipo: 'percentual' | 'valor_fixo';
+  valor: number;
+  data_inicio: string;
+  data_fim: string;
+  artigo_ids?: string[];
+  qtd_minima?: number;
+  ativa: boolean;
+  created_at: string;
+}
+
+export interface EncomendaItem {
+  id: string;
+  numero_encomenda: string;
+  tipo: 'Orcamento' | 'Encomenda';
+  cliente: string;
+  nuit_cliente: string;
+  terceiro_id?: string;
+  data: string;
+  validade?: string;
+  linhas: LinhaDocumentoItem[];
+  valor_base: number;
+  valor_desconto: number;
+  valor_iva: number;
+  total_com_iva: number;
+  estado: 'Rascunho' | 'Aprovada' | 'Convertida' | 'Cancelada';
+  doc_convertido_id?: string;
+  doc_convertido_numero?: string;
+  vendedor?: string;
+  tabela_preco_id?: string;
+  armazem_id?: string;
+  observacoes?: string;
+  periodo: string;
+  created_at?: string;
+}
+
+export interface PrecoAplicavelResult {
+  preco_base: number;
+  preco_unitario_final: number;
+  desconto_percentual: number;
+  origem: 'padrao' | 'tabela_artigo' | 'tabela_global' | 'promocao' | 'tabela_e_promocao';
+  tabela_preco_id?: string;
+  tabela_preco_nome?: string;
+  promocao_id?: string;
+  promocao_nome?: string;
+}
+
+export interface RentabilidadeProdutoRow {
+  artigo_id: string;
+  codigo: string;
+  nome: string;
+  tipo: 'Produto' | 'Servico';
+  unidades_vendidas: number;
+  receita_liquida: number;
+  custo_total: number;
+  margem_bruta: number;
+  margem_percentual: number;
+}
+
+export interface RentabilidadeVendedorRow {
+  vendedor: string;
+  documentos: number;
+  unidades_vendidas: number;
+  receita_liquida: number;
+  custo_total: number;
+  margem_bruta: number;
+  margem_percentual: number;
+  taxa_comissao_media: number;
+  comissao_estimada: number;
+}
+
+export interface RentabilidadeResumo {
+  periodo: string;
+  receita_liquida: number;
+  custo_total: number;
+  margem_bruta: number;
+  margem_percentual: number;
+  total_unidades: number;
+  total_documentos: number;
+  total_notas_credito: number;
+  total_comissoes: number;
+}
+
+export interface RelatorioRentabilidade {
+  resumo: RentabilidadeResumo;
+  porProduto: RentabilidadeProdutoRow[];
+  porVendedor: RentabilidadeVendedorRow[];
+}

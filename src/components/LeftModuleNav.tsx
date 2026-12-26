@@ -26,7 +26,7 @@ import {
 } from 'lucide-react';
 import { CompanyData } from '../types';
 import { getFormattedCurrentDateLong } from '../db_tax';
-import { isFounderUser, PAYMENTS_MODULE_LOCKED } from '../lib/authSession';
+import { isFounderUser, PAYMENTS_MODULE_LOCKED, REAL_MONEY_MOVEMENT_ENABLED } from '../lib/authSession';
 
 export interface LeftModuleNavProps {
   activeTab: string;
@@ -393,7 +393,8 @@ export const LeftModuleNav: React.FC<LeftModuleNavProps> = ({
           )}
         </div>
 
-        {/* 6b. Módulo Fintech: Carteira Móvel & Adiantamentos (Módulo Independente) */}
+        {/* 6b. Módulo Fintech: Carteira Móvel & Adiantamentos (oculto em modo Facturação Profissional) */}
+        {REAL_MONEY_MOVEMENT_ENABLED && (
         <div className="flex flex-col gap-0.5">
           <button
             type="button"
@@ -459,6 +460,7 @@ export const LeftModuleNav: React.FC<LeftModuleNavProps> = ({
             </div>
           )}
         </div>
+        )}
 
         {/* 7. Tesouraria & Contabilidade PGC */}
         <div className="flex flex-col gap-0.5">

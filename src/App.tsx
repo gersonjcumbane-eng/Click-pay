@@ -47,7 +47,8 @@ import {
   isFounderUser,
   isFounderEmail,
   PAYMENTS_MODULE_LOCKED,
-  PAYMENTS_LOCKED_MESSAGE
+  PAYMENTS_LOCKED_MESSAGE,
+  REAL_MONEY_MOVEMENT_ENABLED
 } from './lib/authSession';
 import { getPlanFeeMzn } from './lib/pricing';
 import {
@@ -1643,7 +1644,34 @@ export default function App() {
                     )
                   )}
                   {activeTab === 'fintech' && (
-                    PAYMENTS_MODULE_LOCKED ? (
+                    !REAL_MONEY_MOVEMENT_ENABLED ? (
+                      <div className="bg-white rounded-xl border border-slate-200 p-8 text-center max-w-xl mx-auto my-8 space-y-4">
+                        <div className="w-11 h-11 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-center mx-auto">
+                          <FileText size={20} className="text-emerald-800" />
+                        </div>
+                        <div className="space-y-1.5">
+                          <h3 className="text-base font-semibold text-slate-950">
+                            Modo Profissional de Vendas &amp; Facturação
+                          </h3>
+                          <p className="text-xs text-slate-600 leading-relaxed">
+                            A movimentação automática de dinheiro real está desactivada. Utilize o módulo{' '}
+                            <strong>Facturação &amp; Vendas</strong> para emitir facturas, notas e guias e registar
+                            recebimentos manuais (Numerário, M-Pesa, e-Mola, TPA e Transferência Bancária) com recibo RC sequencial.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveTab('financial');
+                            setFinancialSubTab('vendas');
+                          }}
+                          className="px-4 py-2 bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                        >
+                          <span>Abrir Facturação &amp; Vendas</span>
+                          <ChevronRight size={14} />
+                        </button>
+                      </div>
+                    ) : PAYMENTS_MODULE_LOCKED ? (
                       <PaymentsLockedOverlay
                         onGoToInvoicing={() => {
                           setActiveTab('financial');

@@ -121,6 +121,12 @@ export interface HydratedTenantPayload {
   clientDocuments?: any[];
   configFiscal?: Record<string, any>;
   companyExt?: Record<string, any>;
+  armazens?: any[];
+  movimentosStock?: any[];
+  sessoesPos?: any[];
+  tabelasPreco?: any[];
+  promocoes?: any[];
+  encomendas?: any[];
 }
 
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -605,8 +611,31 @@ export async function fetchCompanyDataFromFirestore(
         const st = bySub.get('settings')!;
         const fiscalRec = st.find((x) => x.recordType === 'fiscal_config');
         if (fiscalRec?.payload) payload.configFiscal = fiscalRec.payload;
-        const extRec = st.find((x) => x.recordType === 'company_ext');
+        const extRec =
+          st.find((x) => x.id === 'company_ext_state') ||
+          st.find(
+            (x) =>
+              x.recordType === 'company_ext' &&
+              x.id !== 'warehouses_state' &&
+              x.id !== 'stock_movements_state' &&
+              x.id !== 'pos_sessions_state' &&
+              x.id !== 'price_lists_state' &&
+              x.id !== 'promotions_state' &&
+              x.id !== 'orders_state'
+          );
         if (extRec?.payload) payload.companyExt = extRec.payload;
+        const whRec = st.find((x) => x.id === 'warehouses_state');
+        if (whRec && Array.isArray(whRec.payload)) payload.armazens = whRec.payload;
+        const mvRec = st.find((x) => x.id === 'stock_movements_state');
+        if (mvRec && Array.isArray(mvRec.payload)) payload.movimentosStock = mvRec.payload;
+        const posRec = st.find((x) => x.id === 'pos_sessions_state');
+        if (posRec && Array.isArray(posRec.payload)) payload.sessoesPos = posRec.payload;
+        const plRec = st.find((x) => x.id === 'price_lists_state');
+        if (plRec && Array.isArray(plRec.payload)) payload.tabelasPreco = plRec.payload;
+        const promoRec = st.find((x) => x.id === 'promotions_state');
+        if (promoRec && Array.isArray(promoRec.payload)) payload.promocoes = promoRec.payload;
+        const ordRec = st.find((x) => x.id === 'orders_state');
+        if (ordRec && Array.isArray(ordRec.payload)) payload.encomendas = ordRec.payload;
       }
 
       const now = Date.now();

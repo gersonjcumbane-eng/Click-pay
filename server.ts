@@ -99,12 +99,48 @@ import {
   deleteArtigo,
   liquidarCompra,
   liquidarVenda,
+  anularVenda,
+  converterDocumentoVenda,
+  getResumoContasCorrentes,
+  getContaCorrenteMovimentos,
+  isDocumentoNaoFiscal,
   getApuramentoISPC,
+  getArmazens,
+  addArmazem,
+  updateArmazem,
+  deleteArmazem,
+  getMovimentosStock,
+  registarMovimentoStock,
+  getSessoesPos,
+  getSessaoPosAtiva,
+  abrirSessaoPos,
+  fecharSessaoPos,
+  getTabelasPreco,
+  addTabelaPreco,
+  updateTabelaPreco,
+  deleteTabelaPreco,
+  getPromocoes,
+  addPromocao,
+  updatePromocao,
+  deletePromocao,
+  calcularPrecoAplicavel,
+  getEncomendas,
+  addEncomenda,
+  updateEncomenda,
+  deleteEncomenda,
+  converterEncomendaEmVenda,
+  getRelatorioRentabilidade,
   comprasStore,
   vendasStore,
   caixaStore,
   terceirosStore,
   artigosStore,
+  armazensStore,
+  movimentosStockStore,
+  sessoesPosStore,
+  tabelasPrecoStore,
+  promocoesStore,
+  encomendasStore,
   leadsStore,
   propostasStore,
   contratosComerciaisStore,
@@ -1608,6 +1644,12 @@ export async function createApp(options?: { skipStatic?: boolean }) {
   const caixaByCompany: Record<string, any[]> = { cli_founders: [] };
   const terceirosByCompany: Record<string, any[]> = { cli_founders: [] };
   const artigosByCompany: Record<string, any[]> = { cli_founders: [] };
+  const armazensByCompany: Record<string, any[]> = { cli_founders: [] };
+  const movimentosStockByCompany: Record<string, any[]> = { cli_founders: [] };
+  const sessoesPosByCompany: Record<string, any[]> = { cli_founders: [] };
+  const tabelasPrecoByCompany: Record<string, any[]> = { cli_founders: [] };
+  const promocoesByCompany: Record<string, any[]> = { cli_founders: [] };
+  const encomendasByCompany: Record<string, any[]> = { cli_founders: [] };
   const leadsByCompany: Record<string, any[]> = { cli_founders: [] };
   const propostasByCompany: Record<string, any[]> = { cli_founders: [] };
   const contratosComerciaisByCompany: Record<string, any[]> = { cli_founders: [] };
@@ -1792,6 +1834,12 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     if (!Array.isArray(caixaByCompany[companyId])) caixaByCompany[companyId] = [];
     if (!Array.isArray(terceirosByCompany[companyId])) terceirosByCompany[companyId] = [];
     if (!Array.isArray(artigosByCompany[companyId])) artigosByCompany[companyId] = [];
+    if (!Array.isArray(armazensByCompany[companyId])) armazensByCompany[companyId] = [];
+    if (!Array.isArray(movimentosStockByCompany[companyId])) movimentosStockByCompany[companyId] = [];
+    if (!Array.isArray(sessoesPosByCompany[companyId])) sessoesPosByCompany[companyId] = [];
+    if (!Array.isArray(tabelasPrecoByCompany[companyId])) tabelasPrecoByCompany[companyId] = [];
+    if (!Array.isArray(promocoesByCompany[companyId])) promocoesByCompany[companyId] = [];
+    if (!Array.isArray(encomendasByCompany[companyId])) encomendasByCompany[companyId] = [];
     if (!Array.isArray(leadsByCompany[companyId])) leadsByCompany[companyId] = [];
     if (!Array.isArray(propostasByCompany[companyId])) propostasByCompany[companyId] = [];
     if (!Array.isArray(contratosComerciaisByCompany[companyId])) contratosComerciaisByCompany[companyId] = [];
@@ -1835,7 +1883,13 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       vendas: vendasByCompany[companyId],
       caixa: caixaByCompany[companyId],
       terceiros: terceirosByCompany[companyId],
-      artigos: artigosByCompany[companyId]
+      artigos: artigosByCompany[companyId],
+      armazens: armazensByCompany[companyId],
+      movimentosStock: movimentosStockByCompany[companyId],
+      sessoesPos: sessoesPosByCompany[companyId],
+      tabelasPreco: tabelasPrecoByCompany[companyId],
+      promocoes: promocoesByCompany[companyId],
+      encomendas: encomendasByCompany[companyId]
     });
     syncCrmStores({
       leads: leadsByCompany[companyId],
@@ -1859,6 +1913,12 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     caixaByCompany[companyId] = [...caixaStore];
     terceirosByCompany[companyId] = [...terceirosStore];
     artigosByCompany[companyId] = [...artigosStore];
+    armazensByCompany[companyId] = [...armazensStore];
+    movimentosStockByCompany[companyId] = [...movimentosStockStore];
+    sessoesPosByCompany[companyId] = [...sessoesPosStore];
+    tabelasPrecoByCompany[companyId] = [...tabelasPrecoStore];
+    promocoesByCompany[companyId] = [...promocoesStore];
+    encomendasByCompany[companyId] = [...encomendasStore];
     leadsByCompany[companyId] = [...leadsStore];
     propostasByCompany[companyId] = [...propostasStore];
     contratosComerciaisByCompany[companyId] = [...contratosComerciaisStore];
@@ -1922,7 +1982,13 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       vendas: vendasByCompany[companyId],
       caixa: caixaByCompany[companyId],
       terceiros: terceirosByCompany[companyId],
-      artigos: artigosByCompany[companyId]
+      artigos: artigosByCompany[companyId],
+      armazens: armazensByCompany[companyId],
+      movimentosStock: movimentosStockByCompany[companyId],
+      sessoesPos: sessoesPosByCompany[companyId],
+      tabelasPreco: tabelasPrecoByCompany[companyId],
+      promocoes: promocoesByCompany[companyId],
+      encomendas: encomendasByCompany[companyId]
     });
     syncCrmStores({
       leads: leadsByCompany[companyId],
@@ -2079,6 +2145,12 @@ export async function createApp(options?: { skipStatic?: boolean }) {
         delete caixaByCompany[c.id];
         delete terceirosByCompany[c.id];
         delete artigosByCompany[c.id];
+        delete armazensByCompany[c.id];
+        delete movimentosStockByCompany[c.id];
+        delete sessoesPosByCompany[c.id];
+        delete tabelasPrecoByCompany[c.id];
+        delete promocoesByCompany[c.id];
+        delete encomendasByCompany[c.id];
         delete leadsByCompany[c.id];
         delete propostasByCompany[c.id];
         delete contratosComerciaisByCompany[c.id];
@@ -2343,6 +2415,12 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       caixaByCompany,
       terceirosByCompany,
       artigosByCompany,
+      armazensByCompany,
+      movimentosStockByCompany,
+      sessoesPosByCompany,
+      tabelasPrecoByCompany,
+      promocoesByCompany,
+      encomendasByCompany,
       leadsByCompany,
       propostasByCompany,
       contratosComerciaisByCompany,
@@ -2652,6 +2730,24 @@ export async function createApp(options?: { skipStatic?: boolean }) {
       }
       if (parsed.artigosByCompany && typeof parsed.artigosByCompany === 'object') {
         Object.assign(artigosByCompany, parsed.artigosByCompany);
+      }
+      if (parsed.armazensByCompany && typeof parsed.armazensByCompany === 'object') {
+        Object.assign(armazensByCompany, parsed.armazensByCompany);
+      }
+      if (parsed.movimentosStockByCompany && typeof parsed.movimentosStockByCompany === 'object') {
+        Object.assign(movimentosStockByCompany, parsed.movimentosStockByCompany);
+      }
+      if (parsed.sessoesPosByCompany && typeof parsed.sessoesPosByCompany === 'object') {
+        Object.assign(sessoesPosByCompany, parsed.sessoesPosByCompany);
+      }
+      if (parsed.tabelasPrecoByCompany && typeof parsed.tabelasPrecoByCompany === 'object') {
+        Object.assign(tabelasPrecoByCompany, parsed.tabelasPrecoByCompany);
+      }
+      if (parsed.promocoesByCompany && typeof parsed.promocoesByCompany === 'object') {
+        Object.assign(promocoesByCompany, parsed.promocoesByCompany);
+      }
+      if (parsed.encomendasByCompany && typeof parsed.encomendasByCompany === 'object') {
+        Object.assign(encomendasByCompany, parsed.encomendasByCompany);
       }
       if (parsed.leadsByCompany && typeof parsed.leadsByCompany === 'object') {
         Object.assign(leadsByCompany, parsed.leadsByCompany);
@@ -3165,6 +3261,12 @@ export async function createApp(options?: { skipStatic?: boolean }) {
     if (Array.isArray(data.vales)) comp.vales = data.vales;
     if (Array.isArray(data.terceiros)) terceirosByCompany[companyId] = data.terceiros;
     if (Array.isArray(data.artigos)) artigosByCompany[companyId] = data.artigos;
+    if (Array.isArray(data.armazens)) armazensByCompany[companyId] = data.armazens;
+    if (Array.isArray(data.movimentosStock)) movimentosStockByCompany[companyId] = data.movimentosStock;
+    if (Array.isArray(data.sessoesPos)) sessoesPosByCompany[companyId] = data.sessoesPos;
+    if (Array.isArray(data.tabelasPreco)) tabelasPrecoByCompany[companyId] = data.tabelasPreco;
+    if (Array.isArray(data.promocoes)) promocoesByCompany[companyId] = data.promocoes;
+    if (Array.isArray(data.encomendas)) encomendasByCompany[companyId] = data.encomendas;
     if (Array.isArray(data.vendas)) vendasByCompany[companyId] = data.vendas;
     if (Array.isArray(data.compras)) comprasByCompany[companyId] = data.compras;
     if (Array.isArray(data.caixa)) caixaByCompany[companyId] = data.caixa;
@@ -3435,6 +3537,12 @@ export async function createApp(options?: { skipStatic?: boolean }) {
             caixa: cloneJson(caixaStore),
             terceiros: cloneJson(terceirosStore),
             artigos: cloneJson(artigosStore),
+            armazens: cloneJson(armazensStore),
+            movimentosStock: cloneJson(movimentosStockStore),
+            sessoesPos: cloneJson(sessoesPosStore),
+            tabelasPreco: cloneJson(tabelasPrecoStore),
+            promocoes: cloneJson(promocoesStore),
+            encomendas: cloneJson(encomendasStore),
             leads: cloneJson(leadsStore),
             propostas: cloneJson(propostasStore),
             contratosComerciais: cloneJson(contratosComerciaisStore),
@@ -3482,6 +3590,56 @@ export async function createApp(options?: { skipStatic?: boolean }) {
             deletes.push(...d.deletes);
           }
 
+          // Persistir estado Multi-Armazém, Movimentos de Stock e Sessões POS em settings/company_ext
+          if (JSON.stringify(snap.armazens) !== JSON.stringify(armazensStore)) {
+            upserts.push({
+              subcollection: 'settings',
+              id: 'warehouses_state',
+              recordType: 'company_ext',
+              data: armazensStore
+            });
+          }
+          if (JSON.stringify(snap.movimentosStock) !== JSON.stringify(movimentosStockStore)) {
+            upserts.push({
+              subcollection: 'settings',
+              id: 'stock_movements_state',
+              recordType: 'company_ext',
+              data: movimentosStockStore.slice(0, 500)
+            });
+          }
+          if (JSON.stringify(snap.sessoesPos) !== JSON.stringify(sessoesPosStore)) {
+            upserts.push({
+              subcollection: 'settings',
+              id: 'pos_sessions_state',
+              recordType: 'company_ext',
+              data: sessoesPosStore.slice(0, 200)
+            });
+          }
+          if (JSON.stringify(snap.tabelasPreco) !== JSON.stringify(tabelasPrecoStore)) {
+            upserts.push({
+              subcollection: 'settings',
+              id: 'price_lists_state',
+              recordType: 'company_ext',
+              data: tabelasPrecoStore.slice(0, 100)
+            });
+          }
+          if (JSON.stringify(snap.promocoes) !== JSON.stringify(promocoesStore)) {
+            upserts.push({
+              subcollection: 'settings',
+              id: 'promotions_state',
+              recordType: 'company_ext',
+              data: promocoesStore.slice(0, 200)
+            });
+          }
+          if (JSON.stringify(snap.encomendas) !== JSON.stringify(encomendasStore)) {
+            upserts.push({
+              subcollection: 'settings',
+              id: 'orders_state',
+              recordType: 'company_ext',
+              data: encomendasStore.slice(0, 400)
+            });
+          }
+
           if (upserts.length > 0 || deletes.length > 0) {
             const persistRes = await persistCompanyDelta(req, ctx, { upserts, deletes });
             if (!persistRes.ok) {
@@ -3490,6 +3648,12 @@ export async function createApp(options?: { skipStatic?: boolean }) {
               caixaByCompany[ctx.companyId] = snap.caixa;
               terceirosByCompany[ctx.companyId] = snap.terceiros;
               artigosByCompany[ctx.companyId] = snap.artigos;
+              armazensByCompany[ctx.companyId] = snap.armazens;
+              movimentosStockByCompany[ctx.companyId] = snap.movimentosStock;
+              sessoesPosByCompany[ctx.companyId] = snap.sessoesPos;
+              tabelasPrecoByCompany[ctx.companyId] = snap.tabelasPreco;
+              promocoesByCompany[ctx.companyId] = snap.promocoes;
+              encomendasByCompany[ctx.companyId] = snap.encomendas;
               leadsByCompany[ctx.companyId] = snap.leads;
               propostasByCompany[ctx.companyId] = snap.propostas;
               contratosComerciaisByCompany[ctx.companyId] = snap.contratosComerciais;
@@ -9942,36 +10106,136 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
     }
   });
 
+  // 6.2.1 Conta Corrente de Clientes & Aging (deve vir antes de rotas parametrizadas)
+  app.get('/api/vendas/conta-corrente', requireAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const chave = typeof req.query.chave === 'string' ? req.query.chave.trim() : '';
+      const data = await withTenantFinancialContextAsync(req, false, () => {
+        if (chave) return getContaCorrenteMovimentos(chave);
+        return { clientes: getResumoContasCorrentes() };
+      });
+      res.json(data);
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao consultar conta corrente de clientes.', 500);
+    }
+  });
+
+  app.get('/api/vendas/verificar/:numero', requireAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const numero = decodeURIComponent(String(req.params.numero || '')).trim().toLowerCase();
+      const doc = await withTenantFinancialContextAsync(req, false, () => {
+        const found = vendasStore.find(v => String(v.numero_factura || '').toLowerCase() === numero);
+        if (!found) return null;
+        return {
+          valido: true,
+          numero_factura: found.numero_factura,
+          tipo_documento: found.tipo_documento || 'FT',
+          data: found.data,
+          estado: found.estado,
+          total_com_iva: found.total_com_iva,
+          hash_controlo: found.hash_controlo || null,
+          emitido_em: found.emitido_em || null,
+          anulado: found.estado === 'Anulado',
+          motivo_anulacao: found.motivo_anulacao || null
+        };
+      });
+      if (!doc) return res.status(404).json({ valido: false, error: 'Documento não encontrado nesta empresa.' });
+      res.json(doc);
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao verificar documento.', 500);
+    }
+  });
+
   app.put('/api/vendas/:id', requireAuthenticated, async (req: Request, res: Response) => {
     try {
       if (PAYMENTS_MODULE_LOCKED && String(req.body?.estado || '').toLowerCase() === 'cobrado') {
         return sendPaymentsBlocked(res, 'Pagamentos e liquidações de facturas estão bloqueados.');
       }
-      const updated = await withTenantFinancialContextAsync(req, true, () => {
+      const result = await withTenantFinancialContextAsync(req, true, () => {
         const existing = vendasStore.find(v => v.id === req.params.id);
-        if (existing && isPeriodoFechado(existing.periodo)) {
-          throw new Error(`O período "${existing.periodo}" está fechado na contabilidade.`);
+        if (!existing) return { status: 404 as const, body: { error: 'Venda não encontrada.' } };
+        if (isPeriodoFechado(existing.periodo)) {
+          return { status: 409 as const, body: { error: `O período "${existing.periodo}" está fechado na contabilidade.` } };
         }
-        return updateVenda(req.params.id, req.body);
+        if (existing.tipo_documento !== 'PF') {
+          return {
+            status: 409 as const,
+            body: {
+              error: `Imutabilidade Fiscal: o documento ${existing.numero_factura} já foi emitido e não pode ser alterado. Utilize "Anular" (com motivo) ou emita uma Nota de Crédito (NC) / Nota de Débito (ND).`
+            }
+          };
+        }
+        return { status: 200 as const, body: updateVenda(req.params.id, req.body) };
       });
-      if (!updated) return res.status(404).json({ error: 'Venda não encontrada.' });
-      res.json(updated);
+      return res.status(result.status).json(result.body);
     } catch (err: any) {
       return sendTenantError(res, err, 'Erro ao atualizar venda.', 400);
     }
   });
 
+  app.post('/api/vendas/:id/anular', requireAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const motivo = String(req.body?.motivo || '').trim();
+      if (motivo.length < 5) {
+        return res.status(400).json({ error: 'Informe um motivo de anulação válido (mínimo 5 caracteres).' });
+      }
+      const result = await withTenantFinancialContextAsync(req, true, () => {
+        const existing = vendasStore.find(v => v.id === req.params.id);
+        if (!existing) return null;
+        if (isPeriodoFechado(existing.periodo)) {
+          throw new Error(`O período "${existing.periodo}" está fechado na contabilidade.`);
+        }
+        return anularVenda(req.params.id, motivo);
+      });
+      if (!result) return res.status(404).json({ error: 'Documento de venda não encontrado.' });
+      res.json({ sucesso: true, venda: result });
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao anular documento.', 400);
+    }
+  });
+
+  app.post('/api/vendas/:id/converter', requireAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const tipoDestino = req.body?.tipo_destino === 'FR' ? 'FR' : 'FT';
+      const nova = await withTenantFinancialContextAsync(req, true, () => {
+        const existing = vendasStore.find(v => v.id === req.params.id);
+        if (!existing) return null;
+        if (!isDocumentoNaoFiscal(existing.tipo_documento)) {
+          throw new Error('Apenas Pró-Formas (PF) ou Guias (GR/GT) podem ser convertidas em Factura (FT/FR).');
+        }
+        return converterDocumentoVenda(req.params.id, tipoDestino, {
+          metodo_recebimento: req.body?.metodo_recebimento,
+          data: req.body?.data,
+          periodo: req.body?.periodo
+        });
+      });
+      if (!nova) return res.status(404).json({ error: 'Documento de origem não encontrado.' });
+      res.status(201).json({ sucesso: true, venda: nova });
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao converter documento.', 400);
+    }
+  });
+
   app.delete('/api/vendas/:id', requireAuthenticated, async (req: Request, res: Response) => {
     try {
-      const ok = await withTenantFinancialContextAsync(req, true, () => {
+      const result = await withTenantFinancialContextAsync(req, true, () => {
         const existing = vendasStore.find(v => v.id === req.params.id);
-        if (existing && isPeriodoFechado(existing.periodo)) {
-          throw new Error(`O período "${existing.periodo}" está fechado e bloqueado para eliminações.`);
+        if (!existing) return { status: 404 as const, body: { error: 'Venda não encontrada.' } };
+        if (isPeriodoFechado(existing.periodo)) {
+          return { status: 409 as const, body: { error: `O período "${existing.periodo}" está fechado e bloqueado para eliminações.` } };
         }
-        return deleteVenda(req.params.id);
+        if (existing.tipo_documento !== 'PF') {
+          return {
+            status: 409 as const,
+            body: {
+              error: `Imutabilidade Fiscal: o documento ${existing.numero_factura} não pode ser eliminado. Utilize "Anular" (com motivo) ou emita uma Nota de Crédito (NC).`
+            }
+          };
+        }
+        deleteVenda(req.params.id);
+        return { status: 200 as const, body: { sucesso: true } };
       });
-      if (!ok) return res.status(404).json({ error: 'Venda não encontrada.' });
-      res.json({ sucesso: true });
+      return res.status(result.status).json(result.body);
     } catch (err: any) {
       return sendTenantError(res, err, 'Erro ao eliminar venda.', 400);
     }
@@ -10231,13 +10495,324 @@ ${apuramentoIVA.ispcEstimado ? `* **Estimativa ISPC (3% sobre Vendas Base):** ${
     }
   });
 
+  // =========================================================================
+  // FASE 2: MULTI-ARMAZÉM, MOVIMENTOS DE STOCK & SESSÕES POS RÁPIDO
+  // =========================================================================
+  app.get('/api/armazens', requireAuthenticated, async (req: Request, res: Response) => {
+    try {
+      res.json(await withTenantFinancialContextAsync(req, false, () => getArmazens()));
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao listar armazéns.', 500);
+    }
+  });
+
+  app.post('/api/armazens', requireAuthenticated, async (req: Request, res: Response) => {
+    try {
+      if (!req.body?.nome || !String(req.body.nome).trim()) {
+        return res.status(400).json({ error: 'Nome do armazém é obrigatório.' });
+      }
+      const novo = await withTenantFinancialContextAsync(req, true, () => addArmazem(req.body));
+      res.status(201).json(novo);
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao criar armazém.', 400);
+    }
+  });
+
+  app.put('/api/armazens/:id', requireAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const updated = await withTenantFinancialContextAsync(req, true, () => updateArmazem(req.params.id, req.body));
+      if (!updated) return res.status(404).json({ error: 'Armazém não encontrado.' });
+      res.json(updated);
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao atualizar armazém.', 400);
+    }
+  });
+
+  app.delete('/api/armazens/:id', requireAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const ok = await withTenantFinancialContextAsync(req, true, () => deleteArmazem(req.params.id));
+      if (!ok) return res.status(404).json({ error: 'Armazém não encontrado.' });
+      res.json({ sucesso: true });
+    } catch (err: any) {
+      const status = String(err?.message || '').includes('Não é possível') ? 409 : 500;
+      return sendTenantError(res, err, 'Erro ao eliminar armazém.', status);
+    }
+  });
+
+  app.get('/api/stock/movimentos', requireAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const artigo_id = typeof req.query.artigo_id === 'string' ? req.query.artigo_id : undefined;
+      const armazem_id = typeof req.query.armazem_id === 'string' ? req.query.armazem_id : undefined;
+      const tipo = typeof req.query.tipo === 'string' && req.query.tipo !== 'Todos' ? (req.query.tipo as any) : undefined;
+      res.json(
+        await withTenantFinancialContextAsync(req, false, () =>
+          getMovimentosStock({ artigo_id, armazem_id, tipo })
+        )
+      );
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao listar movimentos de stock.', 500);
+    }
+  });
+
+  app.post('/api/stock/movimento', requireAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const userEmail = (req as any).user?.email || 'operador';
+      const mov = await withTenantFinancialContextAsync(req, true, () =>
+        registarMovimentoStock({
+          tipo: req.body?.tipo,
+          artigo_id: String(req.body?.artigo_id || ''),
+          quantidade: Number(req.body?.quantidade),
+          armazem_origem_id: req.body?.armazem_origem_id || undefined,
+          armazem_destino_id: req.body?.armazem_destino_id || undefined,
+          motivo: String(req.body?.motivo || req.body?.tipo || 'Movimento manual'),
+          documento_ref: typeof req.body?.documento_ref === 'string' ? req.body.documento_ref.trim() : undefined,
+          data: typeof req.body?.data === 'string' ? req.body.data : undefined,
+          criado_por: userEmail
+        })
+      );
+      res.status(201).json(mov);
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao registar movimento de stock.', 400);
+    }
+  });
+
+  app.get('/api/pos/sessoes', requireAuthenticated, async (req: Request, res: Response) => {
+    try {
+      res.json(await withTenantFinancialContextAsync(req, false, () => getSessoesPos()));
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao listar sessões POS.', 500);
+    }
+  });
+
+  app.get('/api/pos/sessao-ativa', requireAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const armazemId = typeof req.query.armazem_id === 'string' ? req.query.armazem_id : undefined;
+      res.json(await withTenantFinancialContextAsync(req, false, () => getSessaoPosAtiva(armazemId)));
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao consultar sessão POS ativa.', 500);
+    }
+  });
+
+  app.post('/api/pos/sessoes/abrir', requireAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const operador = String(req.body?.operador || (req as any).user?.email || 'Operador Balcão');
+      const sessao = await withTenantFinancialContextAsync(req, true, () =>
+        abrirSessaoPos({
+          armazem_id: req.body?.armazem_id || undefined,
+          operador,
+          fundo_maneio: Number(req.body?.fundo_maneio) || 0,
+          observacoes: typeof req.body?.observacoes === 'string' ? req.body.observacoes : undefined
+        })
+      );
+      res.status(201).json(sessao);
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao abrir sessão POS.', 400);
+    }
+  });
+
+  app.post('/api/pos/sessoes/:id/fechar', requireAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const sessao = await withTenantFinancialContextAsync(req, true, () =>
+        fecharSessaoPos(req.params.id, {
+          valor_contado: Number(req.body?.valor_contado) || 0,
+          observacoes: typeof req.body?.observacoes === 'string' ? req.body.observacoes : undefined
+        })
+      );
+      if (!sessao) return res.status(404).json({ error: 'Sessão POS não encontrada.' });
+      res.json(sessao);
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao fechar sessão POS.', 400);
+    }
+  });
+
+  // =========================================================================
+  // FASE 3: TABELAS DE PREÇOS, PROMOÇÕES, ENCOMENDAS & RENTABILIDADE
+  // =========================================================================
+
+  app.get('/api/tabelas-preco', requireAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const lista = await withTenantFinancialContextAsync(req, false, () => getTabelasPreco());
+      res.json(lista);
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao carregar tabelas de preços.');
+    }
+  });
+
+  app.post('/api/tabelas-preco', requireAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const criada = await withTenantFinancialContextAsync(req, true, () => addTabelaPreco(req.body || {}));
+      res.status(201).json(criada);
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao criar tabela de preços.', 400);
+    }
+  });
+
+  app.put('/api/tabelas-preco/:id', requireAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const atualizada = await withTenantFinancialContextAsync(req, true, () =>
+        updateTabelaPreco(req.params.id, req.body || {})
+      );
+      if (!atualizada) return res.status(404).json({ error: 'Tabela de preços não encontrada.' });
+      res.json(atualizada);
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao atualizar tabela de preços.', 400);
+    }
+  });
+
+  app.delete('/api/tabelas-preco/:id', requireAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const ok = await withTenantFinancialContextAsync(req, true, () => deleteTabelaPreco(req.params.id));
+      if (!ok) return res.status(404).json({ error: 'Tabela de preços não encontrada.' });
+      res.json({ success: true });
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao eliminar tabela de preços.', 400);
+    }
+  });
+
+  app.get('/api/promocoes', requireAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const lista = await withTenantFinancialContextAsync(req, false, () => getPromocoes());
+      res.json(lista);
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao carregar promoções.');
+    }
+  });
+
+  app.post('/api/promocoes', requireAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const criada = await withTenantFinancialContextAsync(req, true, () => addPromocao(req.body || {}));
+      res.status(201).json(criada);
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao criar promoção.', 400);
+    }
+  });
+
+  app.put('/api/promocoes/:id', requireAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const atualizada = await withTenantFinancialContextAsync(req, true, () =>
+        updatePromocao(req.params.id, req.body || {})
+      );
+      if (!atualizada) return res.status(404).json({ error: 'Promoção não encontrada.' });
+      res.json(atualizada);
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao atualizar promoção.', 400);
+    }
+  });
+
+  app.delete('/api/promocoes/:id', requireAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const ok = await withTenantFinancialContextAsync(req, true, () => deletePromocao(req.params.id));
+      if (!ok) return res.status(404).json({ error: 'Promoção não encontrada.' });
+      res.json({ success: true });
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao eliminar promoção.', 400);
+    }
+  });
+
+  app.post('/api/precos/calcular', requireAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const resultado = await withTenantFinancialContextAsync(req, false, () => {
+        const artigo = artigosStore.find(a => a.id === req.body?.artigo_id);
+        if (!artigo) throw new Error('Artigo não encontrado.');
+        return calcularPrecoAplicavel(artigo, {
+          tabelaPrecoId: req.body?.tabela_preco_id || undefined,
+          terceiroId: req.body?.terceiro_id || undefined,
+          quantidade: Number(req.body?.quantidade) || 1,
+          data: typeof req.body?.data === 'string' ? req.body.data : undefined
+        });
+      });
+      res.json(resultado);
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao calcular preço aplicável.', 400);
+    }
+  });
+
+  app.get('/api/encomendas', requireAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const lista = await withTenantFinancialContextAsync(req, false, () => getEncomendas());
+      res.json(lista);
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao carregar encomendas.');
+    }
+  });
+
+  app.post('/api/encomendas', requireAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const criada = await withTenantFinancialContextAsync(req, true, () => addEncomenda(req.body || {}));
+      res.status(201).json(criada);
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao registar orçamento ou encomenda.', 400);
+    }
+  });
+
+  app.put('/api/encomendas/:id', requireAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const atualizada = await withTenantFinancialContextAsync(req, true, () =>
+        updateEncomenda(req.params.id, req.body || {})
+      );
+      if (!atualizada) return res.status(404).json({ error: 'Orçamento ou encomenda não encontrada.' });
+      res.json(atualizada);
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao atualizar orçamento ou encomenda.', 400);
+    }
+  });
+
+  app.delete('/api/encomendas/:id', requireAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const ok = await withTenantFinancialContextAsync(req, true, () => deleteEncomenda(req.params.id));
+      if (!ok) return res.status(404).json({ error: 'Orçamento ou encomenda não encontrada.' });
+      res.json({ success: true });
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao eliminar orçamento ou encomenda.', 400);
+    }
+  });
+
+  app.post('/api/encomendas/:id/converter', requireAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const rawTipo = String(req.body?.tipo_destino || 'FT').toUpperCase();
+      const tipoDestino: 'FT' | 'FR' | 'PF' | 'GR' =
+        rawTipo === 'FR' || rawTipo === 'PF' || rawTipo === 'GR' ? (rawTipo as 'FR' | 'PF' | 'GR') : 'FT';
+      const result = await withTenantFinancialContextAsync(req, true, () =>
+        converterEncomendaEmVenda(req.params.id, tipoDestino, {
+          metodo_recebimento: req.body?.metodo_recebimento,
+          data: typeof req.body?.data === 'string' ? req.body.data : undefined,
+          armazem_id: typeof req.body?.armazem_id === 'string' ? req.body.armazem_id : undefined,
+          vendedor: typeof req.body?.vendedor === 'string' ? req.body.vendedor : undefined,
+          observacoes: typeof req.body?.observacoes === 'string' ? req.body.observacoes : undefined
+        })
+      );
+      res.status(201).json(result);
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao converter encomenda em documento.', 400);
+    }
+  });
+
+  app.get('/api/relatorios/rentabilidade', requireAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const periodo = typeof req.query.periodo === 'string' ? req.query.periodo : 'todos';
+      const taxaComissao = req.query.taxa_comissao !== undefined ? Number(req.query.taxa_comissao) : 0;
+      const report = await withTenantFinancialContextAsync(req, false, () =>
+        getRelatorioRentabilidade(periodo, Number.isFinite(taxaComissao) ? taxaComissao : 0)
+      );
+      res.json(report);
+    } catch (err: any) {
+      return sendTenantError(res, err, 'Erro ao gerar relatório de rentabilidade.');
+    }
+  });
+
+
   app.post('/api/vendas/:id/liquidar', requireAuthenticated, async (req: Request, res: Response) => {
     try {
       if (PAYMENTS_MODULE_LOCKED) {
         return sendPaymentsBlocked(res, 'Pagamentos e recebimentos diretos estão bloqueados.');
       }
       const result = await withTenantFinancialContextAsync(req, true, () =>
-        liquidarVenda(req.params.id, req.body?.metodo, req.body?.data_liquidacao)
+        liquidarVenda(req.params.id, req.body?.metodo, req.body?.data_liquidacao, {
+          valor_pago: req.body?.valor_pago !== undefined ? Number(req.body.valor_pago) : undefined,
+          referencia: typeof req.body?.referencia === 'string' ? req.body.referencia.trim() : undefined,
+          observacao: typeof req.body?.observacao === 'string' ? req.body.observacao.trim() : undefined,
+          pagamentos: Array.isArray(req.body?.pagamentos) ? req.body.pagamentos : undefined
+        })
       );
       if (!result) return res.status(404).json({ error: 'Documento de venda não encontrado.' });
       res.json({ sucesso: true, ...result });

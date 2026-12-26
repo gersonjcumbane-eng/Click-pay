@@ -31,13 +31,30 @@ import {
   OrcamentoLinhaItem,
   RazaoContaMovimento,
   ExtratoMovimentoGeralItem,
-  IndicadoresGestao
+  IndicadoresGestao,
+  LinhaDocumentoItem,
+  PagamentoDocumentoItem,
+  MetodoPagamentoComercial,
+  ContaCorrenteMovimento,
+  ContaCorrenteResumo,
+  ArmazemItem,
+  MovimentoStockItem,
+  TipoMovimentoStock,
+  SessaoPosItem,
+  TabelaPrecoItem,
+  PromocaoItem,
+  EncomendaItem,
+  PrecoAplicavelResult,
+  RelatorioRentabilidade,
+  RentabilidadeProdutoRow,
+  RentabilidadeVendedorRow
 } from './types';
 import {
   validarEClassificarLancamentoPGC,
   validarLancamentoDiarioPGC,
   PLANO_CONTAS_PGC_MOZAMBIQUE
 } from './pgc_mozambique';
+import { computeDocumentHashCode } from './utils/documentUtils';
 
 // Dynamic Real-Time Date & Period Helpers
 export const MESES_PT = [
@@ -99,6 +116,12 @@ export let artigosStore: ArtigoItem[] = [];
 export let comprasStore: CompraItem[] = [];
 export let vendasStore: VendaItem[] = [];
 export let caixaStore: LivroCaixaItem[] = [];
+export let armazensStore: ArmazemItem[] = [];
+export let movimentosStockStore: MovimentoStockItem[] = [];
+export let sessoesPosStore: SessaoPosItem[] = [];
+export let tabelasPrecoStore: TabelaPrecoItem[] = [];
+export let promocoesStore: PromocaoItem[] = [];
+export let encomendasStore: EncomendaItem[] = [];
 
 // Stores do Escritório de Contabilidade & Gestão Empresarial
 export let centrosCustoStore: CentroCustoItem[] = [];
@@ -129,6 +152,12 @@ export function syncFinancialStores(payload: {
   caixa?: LivroCaixaItem[];
   terceiros?: TerceiroItem[];
   artigos?: ArtigoItem[];
+  armazens?: ArmazemItem[];
+  movimentosStock?: MovimentoStockItem[];
+  sessoesPos?: SessaoPosItem[];
+  tabelasPreco?: TabelaPrecoItem[];
+  promocoes?: PromocaoItem[];
+  encomendas?: EncomendaItem[];
 }) {
   if (Array.isArray(payload.terceiros)) {
     terceirosStore.length = 0;
@@ -149,6 +178,30 @@ export function syncFinancialStores(payload: {
   if (Array.isArray(payload.caixa)) {
     caixaStore.length = 0;
     caixaStore.push(...payload.caixa);
+  }
+  if (Array.isArray(payload.armazens)) {
+    armazensStore.length = 0;
+    armazensStore.push(...payload.armazens);
+  }
+  if (Array.isArray(payload.movimentosStock)) {
+    movimentosStockStore.length = 0;
+    movimentosStockStore.push(...payload.movimentosStock);
+  }
+  if (Array.isArray(payload.sessoesPos)) {
+    sessoesPosStore.length = 0;
+    sessoesPosStore.push(...payload.sessoesPos);
+  }
+  if (Array.isArray(payload.tabelasPreco)) {
+    tabelasPrecoStore.length = 0;
+    tabelasPrecoStore.push(...payload.tabelasPreco);
+  }
+  if (Array.isArray(payload.promocoes)) {
+    promocoesStore.length = 0;
+    promocoesStore.push(...payload.promocoes);
+  }
+  if (Array.isArray(payload.encomendas)) {
+    encomendasStore.length = 0;
+    encomendasStore.push(...payload.encomendas);
   }
 }
 
@@ -254,20 +307,930 @@ export function deleteTerceiro(id: string): boolean {
   return true;
 }
 
+export function ensureArmazemPadrao(): ArmazemItem {
+  let padrao = armazensStore.find(a => a.padrao) || armazensStore[0];
+  if (!padrao) {
+    padrao = {
+      id: 'arm_principal',
+      codigo: 'ARM-01',
+      nome: 'Armazém Principal',
+      localizacao: 'Sede',
+      padrao: true,
+      ativo: true,
+      created_at: new Date().toISOString()
+    };
+    armazensStore.push(padrao);
+  } else if (!armazensStore.some(a => a.padrao)) {
+    padrao.padrao = true;
+  }
+  // Garantir que artigos do tipo Produto têm stock_por_armazem coerente com stock_atual
+  for (const art of artigosStore) {
+    if (art.tipo !== 'Produto') continue;
+    if (!art.stock_por_armazem || Object.keys(art.stock_por_armazem).length === 0) {
+      art.stock_por_armazem = { [padrao.id]: Number(art.stock_atual) || 0 };
+    }
+  }
+  return padrao;
+}
+
+export function getArmazens(): ArmazemItem[] {
+  ensureArmazemPadrao();
+  return [...armazensStore];
+}
+
+export function addArmazem(input: {
+  codigo?: string;
+  nome: string;
+  localizacao?: string;
+  responsavel?: string;
+  padrao?: boolean;
+  ativo?: boolean;
+}): ArmazemItem {
+  const nomeLimpo = String(input.nome || '').trim();
+  if (!nomeLimpo) throw new Error('Nome do armazém é obrigatório.');
+  ensureArmazemPadrao();
+  const seq = String(armazensStore.length + 1).padStart(2, '0');
+  const novo: ArmazemItem = {
+    id: `arm_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+    codigo: input.codigo?.trim() || `ARM-${seq}`,
+    nome: nomeLimpo,
+    localizacao: input.localizacao?.trim() || '',
+    responsavel: input.responsavel?.trim() || '',
+    padrao: Boolean(input.padrao),
+    ativo: input.ativo !== false,
+    created_at: new Date().toISOString()
+  };
+  if (novo.padrao) {
+    armazensStore.forEach(a => {
+      a.padrao = false;
+    });
+  }
+  armazensStore.push(novo);
+  return novo;
+}
+
+export function updateArmazem(id: string, fields: Partial<ArmazemItem>): ArmazemItem | null {
+  const idx = armazensStore.findIndex(a => a.id === id);
+  if (idx === -1) return null;
+  if (fields.padrao) {
+    armazensStore.forEach(a => {
+      a.padrao = false;
+    });
+  }
+  armazensStore[idx] = {
+    ...armazensStore[idx],
+    ...fields,
+    id: armazensStore[idx].id,
+    nome: fields.nome !== undefined ? String(fields.nome).trim() || armazensStore[idx].nome : armazensStore[idx].nome
+  };
+  return armazensStore[idx];
+}
+
+export function deleteArmazem(id: string): boolean {
+  const idx = armazensStore.findIndex(a => a.id === id);
+  if (idx === -1) return false;
+  const target = armazensStore[idx];
+  if (target.padrao) {
+    throw new Error('Não é possível eliminar o armazém padrão. Defina outro como padrão primeiro.');
+  }
+  const hasStock = artigosStore.some(
+    a => a.tipo === 'Produto' && Number(a.stock_por_armazem?.[id] || 0) !== 0
+  );
+  if (hasStock) {
+    throw new Error('Não é possível eliminar um armazém com stock existente. Transfira o stock primeiro.');
+  }
+  armazensStore.splice(idx, 1);
+  return true;
+}
+
+export function getMovimentosStock(filters?: {
+  artigo_id?: string;
+  armazem_id?: string;
+  tipo?: TipoMovimentoStock;
+}): MovimentoStockItem[] {
+  let list = [...movimentosStockStore];
+  if (filters?.artigo_id) list = list.filter(m => m.artigo_id === filters.artigo_id);
+  if (filters?.armazem_id) {
+    list = list.filter(
+      m => m.armazem_origem_id === filters.armazem_id || m.armazem_destino_id === filters.armazem_id
+    );
+  }
+  if (filters?.tipo) list = list.filter(m => m.tipo === filters.tipo);
+  return list;
+}
+
+export function getStockNoArmazem(artigo: ArtigoItem, armazemId?: string): number {
+  if (artigo.tipo !== 'Produto') return 0;
+  const padrao = ensureArmazemPadrao();
+  const targetId = armazemId || padrao.id;
+  if (artigo.stock_por_armazem && artigo.stock_por_armazem[targetId] !== undefined) {
+    return Number(artigo.stock_por_armazem[targetId]) || 0;
+  }
+  return targetId === padrao.id ? Number(artigo.stock_atual) || 0 : 0;
+}
+
+function recalcularStockTotalArtigo(art: ArtigoItem) {
+  if (art.tipo !== 'Produto') {
+    art.stock_atual = 0;
+    return;
+  }
+  const map = art.stock_por_armazem || {};
+  const total = Object.values(map).reduce((s, v) => s + (Number(v) || 0), 0);
+  art.stock_atual = Number(total.toFixed(3));
+}
+
+export function registarMovimentoStock(params: {
+  tipo: TipoMovimentoStock;
+  artigo_id: string;
+  quantidade: number;
+  armazem_origem_id?: string;
+  armazem_destino_id?: string;
+  motivo: string;
+  documento_ref?: string;
+  criado_por?: string;
+  data?: string;
+  permitirNegativo?: boolean;
+}): MovimentoStockItem {
+  const art = artigosStore.find(a => a.id === params.artigo_id);
+  if (!art) throw new Error('Artigo não encontrado.');
+  if (art.tipo !== 'Produto') throw new Error('Apenas artigos do tipo Produto movimentam stock.');
+  const qtd = Number(params.quantidade);
+  if (!Number.isFinite(qtd) || qtd < 0 || (params.tipo !== 'Ajuste' && qtd === 0)) {
+    throw new Error('Indique uma quantidade válida.');
+  }
+  const padrao = ensureArmazemPadrao();
+  if (!art.stock_por_armazem) {
+    art.stock_por_armazem = { [padrao.id]: Number(art.stock_atual) || 0 };
+  }
+
+  let origemId = params.armazem_origem_id;
+  let destinoId = params.armazem_destino_id;
+  let saldoApos = Number(art.stock_atual) || 0;
+
+  if (params.tipo === 'Transferencia') {
+    origemId = origemId || padrao.id;
+    if (!destinoId) throw new Error('Selecione o armazém de destino para a transferência.');
+    if (origemId === destinoId) throw new Error('Armazém de origem e destino não podem ser iguais.');
+    const origemObj = armazensStore.find(a => a.id === origemId);
+    const destinoObj = armazensStore.find(a => a.id === destinoId);
+    if (!origemObj || !destinoObj) throw new Error('Armazém inválido na transferência.');
+    const atualOrigem = Number(art.stock_por_armazem[origemId] || 0);
+    if (!params.permitirNegativo && atualOrigem < qtd) {
+      throw new Error(`Stock insuficiente em ${origemObj.nome} (disponível: ${atualOrigem}).`);
+    }
+    art.stock_por_armazem[origemId] = Number((atualOrigem - qtd).toFixed(3));
+    const atualDestino = Number(art.stock_por_armazem[destinoId] || 0);
+    art.stock_por_armazem[destinoId] = Number((atualDestino + qtd).toFixed(3));
+    recalcularStockTotalArtigo(art);
+    saldoApos = art.stock_por_armazem[destinoId];
+  } else if (params.tipo === 'Entrada' || params.tipo === 'Anulacao') {
+    destinoId = destinoId || origemId || padrao.id;
+    const atual = Number(art.stock_por_armazem[destinoId] || 0);
+    art.stock_por_armazem[destinoId] = Number((atual + qtd).toFixed(3));
+    recalcularStockTotalArtigo(art);
+    saldoApos = art.stock_por_armazem[destinoId];
+  } else if (params.tipo === 'Saida' || params.tipo === 'Venda') {
+    origemId = origemId || destinoId || padrao.id;
+    const atual = Number(art.stock_por_armazem[origemId] || 0);
+    if (!params.permitirNegativo && atual < qtd) {
+      const armNome = armazensStore.find(a => a.id === origemId)?.nome || origemId;
+      throw new Error(`Stock insuficiente em ${armNome} (disponível: ${atual}).`);
+    }
+    art.stock_por_armazem[origemId] = Number((atual - qtd).toFixed(3));
+    recalcularStockTotalArtigo(art);
+    saldoApos = art.stock_por_armazem[origemId];
+  } else if (params.tipo === 'Ajuste') {
+    destinoId = destinoId || origemId || padrao.id;
+    art.stock_por_armazem[destinoId] = Number(qtd.toFixed(3));
+    recalcularStockTotalArtigo(art);
+    saldoApos = art.stock_por_armazem[destinoId];
+  }
+
+  const mov: MovimentoStockItem = {
+    id: `mov_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+    data: params.data || getCurrentDateFormatted(),
+    tipo: params.tipo,
+    artigo_id: art.id,
+    artigo_codigo: art.codigo,
+    artigo_nome: art.nome,
+    armazem_origem_id: origemId,
+    armazem_origem_nome: origemId ? armazensStore.find(a => a.id === origemId)?.nome : undefined,
+    armazem_destino_id: destinoId,
+    armazem_destino_nome: destinoId ? armazensStore.find(a => a.id === destinoId)?.nome : undefined,
+    quantidade: Number(qtd.toFixed(3)),
+    saldo_apos: saldoApos,
+    motivo: String(params.motivo || params.tipo).trim(),
+    documento_ref: params.documento_ref,
+    criado_por: params.criado_por,
+    created_at: new Date().toISOString()
+  };
+  movimentosStockStore.unshift(mov);
+  if (movimentosStockStore.length > 500) {
+    movimentosStockStore.length = 500;
+  }
+  return mov;
+}
+
+export function getSessoesPos(): SessaoPosItem[] {
+  return [...sessoesPosStore];
+}
+
+export function getSessaoPosAtiva(armazemId?: string): SessaoPosItem | null {
+  const aberta =
+    sessoesPosStore.find(s => s.estado === 'Aberta' && (!armazemId || s.armazem_id === armazemId)) ||
+    null;
+  if (aberta) {
+    recalcularResumoSessaoPos(aberta);
+  }
+  return aberta ? { ...aberta, total_por_metodo: { ...aberta.total_por_metodo } } : null;
+}
+
+export function recalcularResumoSessaoPos(sessao: SessaoPosItem): SessaoPosItem {
+  const round2 = (n: number) => Number((Number(n) || 0).toFixed(2));
+  const vendasSessao = vendasStore.filter(
+    v => v.pos_sessao_id === sessao.id && v.estado !== 'Anulado' && !isDocumentoNaoFiscal(v.tipo_documento)
+  );
+  const byMethod: Partial<Record<MetodoPagamentoComercial, number>> = {};
+  let totalVendas = 0;
+
+  vendasSessao.forEach(v => {
+    totalVendas = round2(totalVendas + (Number(v.total_com_iva) || 0));
+    if (Array.isArray(v.pagamentos) && v.pagamentos.length > 0) {
+      v.pagamentos.forEach(p => {
+        const m = p.metodo || 'Caixa';
+        byMethod[m] = round2((byMethod[m] || 0) + (Number(p.valor) || 0));
+      });
+    } else if (v.estado === 'Cobrado') {
+      const m = v.metodo_recebimento || 'Caixa';
+      byMethod[m] = round2((byMethod[m] || 0) + (Number(v.total_com_iva) || 0));
+    }
+  });
+
+  sessao.total_vendas = totalVendas;
+  sessao.qtd_documentos = vendasSessao.length;
+  sessao.total_por_metodo = byMethod;
+  sessao.valor_esperado_caixa = round2((Number(sessao.fundo_maneio) || 0) + (byMethod['Caixa'] || 0));
+  if (typeof sessao.valor_contado === 'number') {
+    sessao.diferenca_caixa = round2(sessao.valor_contado - sessao.valor_esperado_caixa);
+  }
+  return sessao;
+}
+
+export function abrirSessaoPos(params: {
+  armazem_id?: string;
+  operador: string;
+  fundo_maneio: number;
+  observacoes?: string;
+}): SessaoPosItem {
+  const padrao = ensureArmazemPadrao();
+  const armId = params.armazem_id || padrao.id;
+  const arm = armazensStore.find(a => a.id === armId) || padrao;
+  const existing = sessoesPosStore.find(s => s.estado === 'Aberta' && s.armazem_id === arm.id);
+  if (existing) {
+    throw new Error(`Já existe uma sessão POS aberta para ${arm.nome} (${existing.numero_sessao}).`);
+  }
+  const ano = new Date().getFullYear();
+  const seq = nextSequentialNumber(sessoesPosStore.map(s => s.numero_sessao));
+  const sessao: SessaoPosItem = {
+    id: `pos_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+    numero_sessao: `POS ${ano}/${String(seq).padStart(3, '0')}`,
+    armazem_id: arm.id,
+    armazem_nome: arm.nome,
+    operador: String(params.operador || 'Operador Balcão').trim(),
+    aberto_em: new Date().toISOString(),
+    estado: 'Aberta',
+    fundo_maneio: Number(Math.max(0, Number(params.fundo_maneio) || 0).toFixed(2)),
+    total_vendas: 0,
+    total_por_metodo: {},
+    qtd_documentos: 0,
+    valor_esperado_caixa: Number(Math.max(0, Number(params.fundo_maneio) || 0).toFixed(2)),
+    observacoes: params.observacoes?.trim() || undefined
+  };
+  sessoesPosStore.unshift(sessao);
+  return sessao;
+}
+
+export function fecharSessaoPos(
+  sessaoId: string,
+  params: { valor_contado: number; observacoes?: string }
+): SessaoPosItem | null {
+  const sessao = sessoesPosStore.find(s => s.id === sessaoId);
+  if (!sessao) return null;
+  if (sessao.estado === 'Fechada') {
+    throw new Error('Esta sessão POS já se encontra fechada.');
+  }
+  recalcularResumoSessaoPos(sessao);
+  const contado = Number(Math.max(0, Number(params.valor_contado) || 0).toFixed(2));
+  sessao.valor_contado = contado;
+  sessao.diferenca_caixa = Number((contado - (sessao.valor_esperado_caixa || 0)).toFixed(2));
+  sessao.fechado_em = new Date().toISOString();
+  sessao.estado = 'Fechada';
+  if (params.observacoes) {
+    sessao.observacoes = params.observacoes.trim();
+  }
+  return sessao;
+}
+
+// =========================================================================
+// FASE 3: TABELAS DE PREÇOS, PROMOÇÕES, ENCOMENDAS & RENTABILIDADE
+// =========================================================================
+
+export function getTabelasPreco(): TabelaPrecoItem[] {
+  return [...tabelasPrecoStore];
+}
+
+export function addTabelaPreco(
+  item: Omit<TabelaPrecoItem, 'id' | 'created_at' | 'codigo'> & { codigo?: string }
+): TabelaPrecoItem {
+  const nome = String(item.nome || '').trim();
+  if (!nome) throw new Error('O nome da tabela de preços é obrigatório.');
+  const seq = String(tabelasPrecoStore.length + 1).padStart(2, '0');
+  const precosClean: Record<string, number> = {};
+  if (item.precos_por_artigo && typeof item.precos_por_artigo === 'object') {
+    for (const [k, v] of Object.entries(item.precos_por_artigo)) {
+      const n = Number(v);
+      if (Number.isFinite(n) && n >= 0) precosClean[k] = Number(n.toFixed(2));
+    }
+  }
+  const nova: TabelaPrecoItem = {
+    id: `tpl_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+    codigo: item.codigo?.trim() || `TAB-${seq}`,
+    nome,
+    descricao: item.descricao?.trim() || undefined,
+    desconto_global_percentual: Math.min(100, Math.max(0, Number(item.desconto_global_percentual) || 0)),
+    precos_por_artigo: precosClean,
+    ativa: item.ativa !== false,
+    padrao: Boolean(item.padrao),
+    created_at: new Date().toISOString()
+  };
+  if (nova.padrao) {
+    tabelasPrecoStore.forEach(t => {
+      t.padrao = false;
+    });
+  }
+  tabelasPrecoStore.push(nova);
+  return nova;
+}
+
+export function updateTabelaPreco(id: string, fields: Partial<TabelaPrecoItem>): TabelaPrecoItem | null {
+  const idx = tabelasPrecoStore.findIndex(t => t.id === id);
+  if (idx === -1) return null;
+  if (fields.padrao) {
+    tabelasPrecoStore.forEach(t => {
+      t.padrao = false;
+    });
+  }
+  const atual = tabelasPrecoStore[idx];
+  const precosClean: Record<string, number> = { ...(atual.precos_por_artigo || {}) };
+  if (fields.precos_por_artigo && typeof fields.precos_por_artigo === 'object') {
+    Object.keys(precosClean).forEach(k => delete precosClean[k]);
+    for (const [k, v] of Object.entries(fields.precos_por_artigo)) {
+      const n = Number(v);
+      if (Number.isFinite(n) && n >= 0) precosClean[k] = Number(n.toFixed(2));
+    }
+  }
+  tabelasPrecoStore[idx] = {
+    ...atual,
+    ...fields,
+    id: atual.id,
+    created_at: atual.created_at,
+    nome: fields.nome !== undefined ? String(fields.nome).trim() || atual.nome : atual.nome,
+    desconto_global_percentual:
+      fields.desconto_global_percentual !== undefined
+        ? Math.min(100, Math.max(0, Number(fields.desconto_global_percentual) || 0))
+        : atual.desconto_global_percentual,
+    precos_por_artigo: precosClean
+  };
+  return tabelasPrecoStore[idx];
+}
+
+export function deleteTabelaPreco(id: string): boolean {
+  const idx = tabelasPrecoStore.findIndex(t => t.id === id);
+  if (idx === -1) return false;
+  tabelasPrecoStore.splice(idx, 1);
+  // Desassociar clientes ligados a esta tabela
+  terceirosStore.forEach(t => {
+    if (t.tabela_preco_id === id) delete t.tabela_preco_id;
+  });
+  return true;
+}
+
+export function getPromocoes(): PromocaoItem[] {
+  return [...promocoesStore];
+}
+
+export function addPromocao(item: Omit<PromocaoItem, 'id' | 'created_at'>): PromocaoItem {
+  const nome = String(item.nome || '').trim();
+  if (!nome) throw new Error('O nome da promoção é obrigatório.');
+  const inicio = String(item.data_inicio || getCurrentDateFormatted());
+  const fim = String(item.data_fim || inicio);
+  if (fim < inicio) throw new Error('A data de fim da promoção não pode ser anterior à data de início.');
+  const tipo: 'percentual' | 'valor_fixo' = item.tipo === 'valor_fixo' ? 'valor_fixo' : 'percentual';
+  const rawVal = Math.max(0, Number(item.valor) || 0);
+  const valor = tipo === 'percentual' ? Math.min(100, rawVal) : Number(rawVal.toFixed(2));
+  const nova: PromocaoItem = {
+    id: `prm_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+    nome,
+    descricao: item.descricao?.trim() || undefined,
+    tipo,
+    valor,
+    data_inicio: inicio,
+    data_fim: fim,
+    artigo_ids: Array.isArray(item.artigo_ids) && item.artigo_ids.length > 0 ? item.artigo_ids.filter(Boolean) : undefined,
+    qtd_minima: item.qtd_minima && Number(item.qtd_minima) > 0 ? Number(item.qtd_minima) : undefined,
+    ativa: item.ativa !== false,
+    created_at: new Date().toISOString()
+  };
+  promocoesStore.unshift(nova);
+  return nova;
+}
+
+export function updatePromocao(id: string, fields: Partial<PromocaoItem>): PromocaoItem | null {
+  const idx = promocoesStore.findIndex(p => p.id === id);
+  if (idx === -1) return null;
+  const atual = promocoesStore[idx];
+  const tipo = fields.tipo === 'valor_fixo' ? 'valor_fixo' : fields.tipo === 'percentual' ? 'percentual' : atual.tipo;
+  const inicio = fields.data_inicio !== undefined ? String(fields.data_inicio) : atual.data_inicio;
+  const fim = fields.data_fim !== undefined ? String(fields.data_fim) : atual.data_fim;
+  if (fim < inicio) throw new Error('A data de fim da promoção não pode ser anterior à data de início.');
+  const rawVal = fields.valor !== undefined ? Math.max(0, Number(fields.valor) || 0) : atual.valor;
+  const valor = tipo === 'percentual' ? Math.min(100, rawVal) : Number(rawVal.toFixed(2));
+  promocoesStore[idx] = {
+    ...atual,
+    ...fields,
+    id: atual.id,
+    created_at: atual.created_at,
+    nome: fields.nome !== undefined ? String(fields.nome).trim() || atual.nome : atual.nome,
+    tipo,
+    valor,
+    data_inicio: inicio,
+    data_fim: fim,
+    artigo_ids:
+      fields.artigo_ids !== undefined
+        ? Array.isArray(fields.artigo_ids) && fields.artigo_ids.length > 0
+          ? fields.artigo_ids.filter(Boolean)
+          : undefined
+        : atual.artigo_ids,
+    qtd_minima:
+      fields.qtd_minima !== undefined
+        ? Number(fields.qtd_minima) > 0
+          ? Number(fields.qtd_minima)
+          : undefined
+        : atual.qtd_minima
+  };
+  return promocoesStore[idx];
+}
+
+export function deletePromocao(id: string): boolean {
+  const idx = promocoesStore.findIndex(p => p.id === id);
+  if (idx === -1) return false;
+  promocoesStore.splice(idx, 1);
+  return true;
+}
+
+export function calcularPrecoAplicavel(
+  artigo: Pick<ArtigoItem, 'id' | 'preco_venda'>,
+  opts?: {
+    tabelaPrecoId?: string;
+    terceiroId?: string;
+    quantidade?: number;
+    data?: string;
+  }
+): PrecoAplicavelResult {
+  const round2 = (n: number) => Number((Number(n) || 0).toFixed(2));
+  const precoBase = round2(Math.max(0, Number(artigo.preco_venda) || 0));
+  const qty = Math.max(0.001, Number(opts?.quantidade) || 1);
+  const dataRef = (opts?.data || getCurrentDateFormatted()).slice(0, 10);
+
+  let resolvedTabela: TabelaPrecoItem | undefined;
+  if (opts?.tabelaPrecoId) {
+    resolvedTabela = tabelasPrecoStore.find(t => t.id === opts.tabelaPrecoId && t.ativa);
+  } else if (opts?.terceiroId) {
+    const cliente = terceirosStore.find(c => c.id === opts.terceiroId);
+    if (cliente?.tabela_preco_id) {
+      resolvedTabela = tabelasPrecoStore.find(t => t.id === cliente.tabela_preco_id && t.ativa);
+    }
+  }
+  if (!resolvedTabela) {
+    resolvedTabela = tabelasPrecoStore.find(t => t.padrao && t.ativa);
+  }
+
+  let precoAposTabela = precoBase;
+  let origemTabela: 'padrao' | 'tabela_artigo' | 'tabela_global' = 'padrao';
+  if (resolvedTabela) {
+    const customPrice = resolvedTabela.precos_por_artigo?.[artigo.id];
+    if (typeof customPrice === 'number' && Number.isFinite(customPrice) && customPrice >= 0) {
+      precoAposTabela = round2(customPrice);
+      origemTabela = 'tabela_artigo';
+    } else if (resolvedTabela.desconto_global_percentual > 0) {
+      precoAposTabela = round2(precoBase * (1 - resolvedTabela.desconto_global_percentual / 100));
+      origemTabela = 'tabela_global';
+    }
+  }
+
+  // Selecionar a melhor promoção ativa e elegível
+  let bestPromo: PromocaoItem | undefined;
+  let bestPrecoFinal = precoAposTabela;
+  for (const p of promocoesStore) {
+    if (!p.ativa) continue;
+    if (p.data_inicio && dataRef < p.data_inicio.slice(0, 10)) continue;
+    if (p.data_fim && dataRef > p.data_fim.slice(0, 10)) continue;
+    if (p.artigo_ids && p.artigo_ids.length > 0 && !p.artigo_ids.includes(artigo.id)) continue;
+    if (p.qtd_minima && qty < p.qtd_minima) continue;
+
+    const candidate =
+      p.tipo === 'valor_fixo'
+        ? Math.max(0, round2(precoAposTabela - p.valor))
+        : Math.max(0, round2(precoAposTabela * (1 - Math.min(100, p.valor) / 100)));
+
+    if (candidate < bestPrecoFinal) {
+      bestPrecoFinal = candidate;
+      bestPromo = p;
+    }
+  }
+
+  const descontoPct =
+    precoBase > 0 && bestPrecoFinal < precoBase
+      ? round2(((precoBase - bestPrecoFinal) / precoBase) * 100)
+      : 0;
+
+  let origem: PrecoAplicavelResult['origem'] = origemTabela;
+  if (bestPromo) {
+    origem = origemTabela !== 'padrao' ? 'tabela_e_promocao' : 'promocao';
+  }
+
+  return {
+    preco_base: precoBase,
+    preco_unitario_final: bestPrecoFinal,
+    desconto_percentual: descontoPct,
+    origem,
+    tabela_preco_id: resolvedTabela?.id,
+    tabela_preco_nome: resolvedTabela?.nome,
+    promocao_id: bestPromo?.id,
+    promocao_nome: bestPromo?.nome
+  };
+}
+
+export function getEncomendas(): EncomendaItem[] {
+  return [...encomendasStore];
+}
+
+export function addEncomenda(
+  item: Omit<EncomendaItem, 'id' | 'numero_encomenda' | 'valor_base' | 'valor_desconto' | 'valor_iva' | 'total_com_iva' | 'estado'> & {
+    numero_encomenda?: string;
+    estado?: EncomendaItem['estado'];
+  }
+): EncomendaItem {
+  const tipo: 'Orcamento' | 'Encomenda' = item.tipo === 'Orcamento' ? 'Orcamento' : 'Encomenda';
+  const prefix = tipo === 'Orcamento' ? 'ORC' : 'ENC';
+  const year = new Date().getFullYear();
+  const sameType = encomendasStore.filter(e => e.tipo === tipo).map(e => e.numero_encomenda);
+  const seq = nextSequentialNumber(sameType);
+  const numero = item.numero_encomenda?.trim() || `${prefix} ${year}/${String(seq).padStart(4, '0')}`;
+
+  const norm = normalizarLinhasVenda(item.linhas || [], getDefaultIvaRateForCompany());
+  if (norm.linhas.length === 0) {
+    throw new Error('Adicione pelo menos uma linha ao orçamento ou encomenda.');
+  }
+
+  const data = item.data || getCurrentDateFormatted();
+  const nova: EncomendaItem = {
+    id: `enc_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+    numero_encomenda: numero,
+    tipo,
+    cliente: String(item.cliente || '').trim() || 'Consumidor Final',
+    nuit_cliente: String(item.nuit_cliente || '').trim() || '999999999',
+    terceiro_id: item.terceiro_id || undefined,
+    data,
+    validade: item.validade || undefined,
+    linhas: norm.linhas,
+    valor_base: norm.valor_base,
+    valor_desconto: norm.valor_desconto,
+    valor_iva: norm.valor_iva,
+    total_com_iva: norm.total_com_iva,
+    estado: item.estado === 'Aprovada' ? 'Aprovada' : 'Rascunho',
+    vendedor: item.vendedor?.trim() || undefined,
+    tabela_preco_id: item.tabela_preco_id || undefined,
+    armazem_id: item.armazem_id || undefined,
+    observacoes: item.observacoes?.trim() || undefined,
+    periodo: item.periodo || getCurrentPeriod(),
+    created_at: new Date().toISOString()
+  };
+  encomendasStore.unshift(nova);
+  return nova;
+}
+
+export function updateEncomenda(id: string, fields: Partial<EncomendaItem>): EncomendaItem | null {
+  const idx = encomendasStore.findIndex(e => e.id === id);
+  if (idx === -1) return null;
+  const atual = encomendasStore[idx];
+  if (atual.estado === 'Convertida') {
+    throw new Error('Esta encomenda já foi convertida em documento fiscal e não pode ser alterada.');
+  }
+  let mergedLinhas = atual.linhas;
+  let valorBase = atual.valor_base;
+  let valorDesconto = atual.valor_desconto;
+  let valorIva = atual.valor_iva;
+  let totalComIva = atual.total_com_iva;
+  if (Array.isArray(fields.linhas)) {
+    const norm = normalizarLinhasVenda(fields.linhas, getDefaultIvaRateForCompany());
+    if (norm.linhas.length === 0) {
+      throw new Error('A encomenda deve conter pelo menos uma linha válida.');
+    }
+    mergedLinhas = norm.linhas;
+    valorBase = norm.valor_base;
+    valorDesconto = norm.valor_desconto;
+    valorIva = norm.valor_iva;
+    totalComIva = norm.total_com_iva;
+  }
+  encomendasStore[idx] = {
+    ...atual,
+    ...fields,
+    id: atual.id,
+    numero_encomenda: atual.numero_encomenda,
+    linhas: mergedLinhas,
+    valor_base: valorBase,
+    valor_desconto: valorDesconto,
+    valor_iva: valorIva,
+    total_com_iva: totalComIva
+  };
+  return encomendasStore[idx];
+}
+
+export function deleteEncomenda(id: string): boolean {
+  const idx = encomendasStore.findIndex(e => e.id === id);
+  if (idx === -1) return false;
+  if (encomendasStore[idx].estado === 'Convertida') {
+    throw new Error('Não é possível eliminar uma encomenda já convertida em documento.');
+  }
+  encomendasStore.splice(idx, 1);
+  return true;
+}
+
+export function converterEncomendaEmVenda(
+  id: string,
+  tipoDestino: 'FT' | 'FR' | 'PF' | 'GR',
+  opcoes?: {
+    metodo_recebimento?: MetodoPagamentoComercial;
+    data?: string;
+    armazem_id?: string;
+    vendedor?: string;
+    observacoes?: string;
+  }
+): { encomenda: EncomendaItem; venda: VendaItem } {
+  const enc = encomendasStore.find(e => e.id === id);
+  if (!enc) throw new Error('Orçamento ou encomenda não encontrada.');
+  if (enc.estado === 'Convertida') {
+    throw new Error(`Já convertida no documento ${enc.doc_convertido_numero || ''}.`.trim());
+  }
+  if (enc.estado === 'Cancelada') {
+    throw new Error('Não é possível converter um documento cancelado.');
+  }
+
+  const dataDoc = opcoes?.data || getCurrentDateFormatted();
+  const venda = addVenda({
+    cliente: enc.cliente,
+    nuit_cliente: enc.nuit_cliente,
+    numero_factura: '',
+    tipo_documento: tipoDestino,
+    data: dataDoc,
+    descricao: enc.linhas.map(l => l.descricao).join(', ').slice(0, 120) || `Conversão de ${enc.numero_encomenda}`,
+    categoria: 'Produtos',
+    valor_base: enc.valor_base,
+    valor_desconto: enc.valor_desconto,
+    taxa_iva: enc.valor_base > 0 ? Number(((enc.valor_iva / enc.valor_base) * 100).toFixed(2)) : getDefaultIvaRateForCompany(),
+    valor_iva: enc.valor_iva,
+    total_com_iva: enc.total_com_iva,
+    estado: tipoDestino === 'FR' ? 'Cobrado' : 'Pendente',
+    metodo_recebimento: opcoes?.metodo_recebimento || 'Transferencia_Bancaria',
+    periodo: enc.periodo || getCurrentPeriod(),
+    terceiro_id: enc.terceiro_id,
+    linhas: enc.linhas.map(l => ({ ...l })),
+    doc_origem_id: enc.id,
+    doc_origem_numero: enc.numero_encomenda,
+    armazem_id: opcoes?.armazem_id || enc.armazem_id,
+    vendedor: opcoes?.vendedor || enc.vendedor,
+    tabela_preco_id: enc.tabela_preco_id,
+    observacoes: opcoes?.observacoes || enc.observacoes
+  });
+
+  enc.estado = 'Convertida';
+  enc.doc_convertido_id = venda.id;
+  enc.doc_convertido_numero = venda.numero_factura;
+  return { encomenda: enc, venda };
+}
+
+export function getRelatorioRentabilidade(
+  periodo?: string,
+  taxaComissaoPadrao = 0
+): RelatorioRentabilidade {
+  const round2 = (n: number) => Number((Number(n) || 0).toFixed(2));
+  const targetPeriodo = periodo && periodo.trim() ? periodo.trim() : 'todos';
+  const defaultRate = Math.min(100, Math.max(0, Number(taxaComissaoPadrao) || 0));
+
+  const artigoMap = new Map<string, ArtigoItem>();
+  artigosStore.forEach(a => artigoMap.set(a.id, a));
+
+  const prodAgg = new Map<string, RentabilidadeProdutoRow>();
+  const vendAgg = new Map<string, RentabilidadeVendedorRow & { _comissaoBase: number }>();
+
+  let totalReceita = 0;
+  let totalCusto = 0;
+  let totalUnidades = 0;
+  let totalDocs = 0;
+  let totalNC = 0;
+
+  for (const v of vendasStore) {
+    if (v.estado === 'Anulado') continue;
+    if (!isVendaFiscal(v)) continue;
+    if (targetPeriodo !== 'todos' && v.periodo !== targetPeriodo) continue;
+
+    const isNC = (v.tipo_documento || 'FT') === 'NC';
+    const sinal = isNC ? -1 : 1;
+    if (isNC) {
+      totalNC += 1;
+    } else {
+      totalDocs += 1;
+    }
+
+    const sellerName = (v.vendedor || 'Sem Vendedor').trim() || 'Sem Vendedor';
+    const sellerRate =
+      typeof v.comissao_percentual === 'number' && Number.isFinite(v.comissao_percentual)
+        ? Math.min(100, Math.max(0, v.comissao_percentual))
+        : defaultRate;
+
+    if (!vendAgg.has(sellerName)) {
+      vendAgg.set(sellerName, {
+        vendedor: sellerName,
+        documentos: 0,
+        unidades_vendidas: 0,
+        receita_liquida: 0,
+        custo_total: 0,
+        margem_bruta: 0,
+        margem_percentual: 0,
+        taxa_comissao_media: 0,
+        comissao_estimada: 0,
+        _comissaoBase: 0
+      });
+    }
+    const sRow = vendAgg.get(sellerName)!;
+    if (!isNC) sRow.documentos += 1;
+
+    const linhas = Array.isArray(v.linhas) && v.linhas.length > 0 ? v.linhas : null;
+    let docReceita = 0;
+    let docCusto = 0;
+    let docUnidades = 0;
+
+    if (linhas) {
+      for (const l of linhas) {
+        const qty = Number(l.quantidade) || 0;
+        const receitaLinha = round2((Number(l.subtotal_base) || qty * (Number(l.preco_unitario) || 0)) * sinal);
+        const art = l.artigo_id ? artigoMap.get(l.artigo_id) : undefined;
+        const custoUnit = art ? Number(art.preco_compra) || 0 : 0;
+        const custoLinha = round2(custoUnit * qty * sinal);
+        const unitsSigned = qty * sinal;
+
+        docReceita = round2(docReceita + receitaLinha);
+        docCusto = round2(docCusto + custoLinha);
+        docUnidades += unitsSigned;
+
+        const key = l.artigo_id || `custom::${(l.descricao || 'Diversos').trim().toLowerCase()}`;
+        if (!prodAgg.has(key)) {
+          prodAgg.set(key, {
+            artigo_id: l.artigo_id || key,
+            codigo: art?.codigo || l.codigo || 'DIV',
+            nome: art?.nome || l.descricao || 'Artigo / Serviço',
+            tipo: art?.tipo || (v.categoria === 'Servicos' || v.categoria === 'Consultoria' ? 'Servico' : 'Produto'),
+            unidades_vendidas: 0,
+            receita_liquida: 0,
+            custo_total: 0,
+            margem_bruta: 0,
+            margem_percentual: 0
+          });
+        }
+        const pRow = prodAgg.get(key)!;
+        pRow.unidades_vendidas = Number((pRow.unidades_vendidas + unitsSigned).toFixed(3));
+        pRow.receita_liquida = round2(pRow.receita_liquida + receitaLinha);
+        pRow.custo_total = round2(pRow.custo_total + custoLinha);
+      }
+    } else {
+      const qty = Number(v.quantidade) || 1;
+      const art = v.artigo_id ? artigoMap.get(v.artigo_id) : undefined;
+      const custoUnit = art ? Number(art.preco_compra) || 0 : 0;
+      const receitaLinha = round2((Number(v.valor_base) || 0) * sinal);
+      const custoLinha = round2(custoUnit * qty * sinal);
+      const unitsSigned = qty * sinal;
+
+      docReceita = receitaLinha;
+      docCusto = custoLinha;
+      docUnidades = unitsSigned;
+
+      const key = v.artigo_id || `custom::${(v.descricao || 'Diversos').trim().toLowerCase()}`;
+      if (!prodAgg.has(key)) {
+        prodAgg.set(key, {
+          artigo_id: v.artigo_id || key,
+          codigo: art?.codigo || 'DIV',
+          nome: art?.nome || v.descricao || 'Artigo / Serviço',
+          tipo: art?.tipo || (v.categoria === 'Servicos' || v.categoria === 'Consultoria' ? 'Servico' : 'Produto'),
+          unidades_vendidas: 0,
+          receita_liquida: 0,
+          custo_total: 0,
+          margem_bruta: 0,
+          margem_percentual: 0
+        });
+      }
+      const pRow = prodAgg.get(key)!;
+      pRow.unidades_vendidas = Number((pRow.unidades_vendidas + unitsSigned).toFixed(3));
+      pRow.receita_liquida = round2(pRow.receita_liquida + receitaLinha);
+      pRow.custo_total = round2(pRow.custo_total + custoLinha);
+    }
+
+    totalReceita = round2(totalReceita + docReceita);
+    totalCusto = round2(totalCusto + docCusto);
+    totalUnidades = Number((totalUnidades + docUnidades).toFixed(3));
+
+    sRow.unidades_vendidas = Number((sRow.unidades_vendidas + docUnidades).toFixed(3));
+    sRow.receita_liquida = round2(sRow.receita_liquida + docReceita);
+    sRow.custo_total = round2(sRow.custo_total + docCusto);
+    sRow.comissao_estimada = round2(sRow.comissao_estimada + docReceita * (sellerRate / 100));
+    sRow._comissaoBase = round2(sRow._comissaoBase + docReceita);
+  }
+
+  const porProduto: RentabilidadeProdutoRow[] = Array.from(prodAgg.values())
+    .map(p => {
+      const margem = round2(p.receita_liquida - p.custo_total);
+      const pct = p.receita_liquida > 0 ? round2((margem / p.receita_liquida) * 100) : 0;
+      return { ...p, margem_bruta: margem, margem_percentual: pct };
+    })
+    .sort((a, b) => b.margem_bruta - a.margem_bruta);
+
+  let totalComissoes = 0;
+  const porVendedor: RentabilidadeVendedorRow[] = Array.from(vendAgg.values())
+    .map(({ _comissaoBase, ...s }) => {
+      const margem = round2(s.receita_liquida - s.custo_total);
+      const pct = s.receita_liquida > 0 ? round2((margem / s.receita_liquida) * 100) : 0;
+      const taxaMedia = _comissaoBase > 0 ? round2((s.comissao_estimada / _comissaoBase) * 100) : defaultRate;
+      const comissao = round2(Math.max(0, s.comissao_estimada));
+      totalComissoes = round2(totalComissoes + comissao);
+      return {
+        ...s,
+        margem_bruta: margem,
+        margem_percentual: pct,
+        taxa_comissao_media: taxaMedia,
+        comissao_estimada: comissao
+      };
+    })
+    .sort((a, b) => b.receita_liquida - a.receita_liquida);
+
+  const margemGlobal = round2(totalReceita - totalCusto);
+  const margemGlobalPct = totalReceita > 0 ? round2((margemGlobal / totalReceita) * 100) : 0;
+
+  return {
+    resumo: {
+      periodo: targetPeriodo,
+      receita_liquida: totalReceita,
+      custo_total: totalCusto,
+      margem_bruta: margemGlobal,
+      margem_percentual: margemGlobalPct,
+      total_unidades: totalUnidades,
+      total_documentos: totalDocs,
+      total_notas_credito: totalNC,
+      total_comissoes: totalComissoes
+    },
+    porProduto,
+    porVendedor
+  };
+}
+
 export function getArtigos(): ArtigoItem[] {
+  ensureArmazemPadrao();
   return [...artigosStore];
 }
 
 export function addArtigo(item: Omit<ArtigoItem, 'id' | 'codigo'> & { codigo?: string }): ArtigoItem {
+  const padrao = ensureArmazemPadrao();
   const seq = String(artigosStore.length + 1).padStart(3, '0');
+  const stockInicial = item.tipo === 'Servico' ? 0 : (Number(item.stock_atual) || 0);
+  const stockMap: Record<string, number> | undefined =
+    item.tipo === 'Servico'
+      ? undefined
+      : item.stock_por_armazem && Object.keys(item.stock_por_armazem).length > 0
+      ? { ...item.stock_por_armazem }
+      : { [padrao.id]: stockInicial };
+  const totalFromMap = stockMap
+    ? Number(Object.values(stockMap).reduce((s, v) => s + (Number(v) || 0), 0).toFixed(3))
+    : 0;
+
   const novo: ArtigoItem = {
     ...item,
     id: `art_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
     codigo: item.codigo?.trim() || `${item.tipo === 'Servico' ? 'SRV' : 'ART'}-${seq}`,
+    codigo_barras: item.codigo_barras?.trim() || undefined,
     preco_compra: Number(item.preco_compra) || 0,
     preco_venda: Number(item.preco_venda) || 0,
-    stock_atual: item.tipo === 'Servico' ? 0 : (Number(item.stock_atual) || 0),
+    stock_atual: item.tipo === 'Servico' ? 0 : totalFromMap,
     stock_minimo: item.tipo === 'Servico' ? 0 : (Number(item.stock_minimo) || 0),
+    stock_por_armazem: stockMap,
     taxa_iva: item.taxa_iva !== undefined ? Number(item.taxa_iva) : getDefaultIvaRateForCompany(),
     ativo: item.ativo !== false
   };
@@ -278,13 +1241,41 @@ export function addArtigo(item: Omit<ArtigoItem, 'id' | 'codigo'> & { codigo?: s
 export function updateArtigo(id: string, fields: Partial<ArtigoItem>): ArtigoItem | null {
   const idx = artigosStore.findIndex(a => a.id === id);
   if (idx === -1) return null;
+  const current = artigosStore[idx];
+  const padrao = ensureArmazemPadrao();
+  const nextStockMap =
+    fields.stock_por_armazem !== undefined
+      ? { ...fields.stock_por_armazem }
+      : current.stock_por_armazem
+      ? { ...current.stock_por_armazem }
+      : current.tipo === 'Produto'
+      ? { [padrao.id]: Number(current.stock_atual) || 0 }
+      : undefined;
+
+  let nextStockAtual =
+    fields.stock_atual !== undefined ? Number(fields.stock_atual) : current.stock_atual;
+  if (fields.stock_por_armazem !== undefined && nextStockMap && (fields.tipo || current.tipo) === 'Produto') {
+    nextStockAtual = Number(Object.values(nextStockMap).reduce((s, v) => s + (Number(v) || 0), 0).toFixed(3));
+  } else if (
+    fields.stock_atual !== undefined &&
+    nextStockMap &&
+    (fields.tipo || current.tipo) === 'Produto' &&
+    Object.keys(nextStockMap).length === 1
+  ) {
+    const onlyKey = Object.keys(nextStockMap)[0];
+    nextStockMap[onlyKey] = Number(fields.stock_atual);
+  }
+
   artigosStore[idx] = {
-    ...artigosStore[idx],
+    ...current,
     ...fields,
-    preco_compra: fields.preco_compra !== undefined ? Number(fields.preco_compra) : artigosStore[idx].preco_compra,
-    preco_venda: fields.preco_venda !== undefined ? Number(fields.preco_venda) : artigosStore[idx].preco_venda,
-    stock_atual: fields.stock_atual !== undefined ? Number(fields.stock_atual) : artigosStore[idx].stock_atual,
-    stock_minimo: fields.stock_minimo !== undefined ? Number(fields.stock_minimo) : artigosStore[idx].stock_minimo
+    codigo_barras:
+      fields.codigo_barras !== undefined ? fields.codigo_barras?.trim() || undefined : current.codigo_barras,
+    preco_compra: fields.preco_compra !== undefined ? Number(fields.preco_compra) : current.preco_compra,
+    preco_venda: fields.preco_venda !== undefined ? Number(fields.preco_venda) : current.preco_venda,
+    stock_atual: nextStockAtual,
+    stock_por_armazem: nextStockMap,
+    stock_minimo: fields.stock_minimo !== undefined ? Number(fields.stock_minimo) : current.stock_minimo
   };
   return artigosStore[idx];
 }
@@ -309,13 +1300,32 @@ function nextSequentialNumber(existingDocs: Array<string | undefined>): number {
   return Math.max(maxSeq + 1, existingDocs.filter(Boolean).length + 1);
 }
 
+export function isDocumentoNaoFiscal(tipo?: TipoDocumentoFiscal | string): boolean {
+  const t = String(tipo || 'FT').toUpperCase();
+  return t === 'PF' || t === 'GR' || t === 'GT' || t === 'RC';
+}
+
+export function isVendaFiscal(v: VendaItem): boolean {
+  return v.estado !== 'Anulado' && !isDocumentoNaoFiscal(v.tipo_documento);
+}
+
 export function getProximoNumeroDocumento(
   tipoDoc: TipoDocumentoFiscal | 'RC' | 'PG' = 'FT',
   contexto: 'venda' | 'compra' = 'venda'
 ): string {
   const ano = new Date().getFullYear();
   if (tipoDoc === 'RC') {
-    const seq = nextSequentialNumber(vendasStore.map(v => v.recibo_numero));
+    const recibos: Array<string | undefined> = [];
+    vendasStore.forEach(v => {
+      if (v.recibo_numero) recibos.push(v.recibo_numero);
+      if (Array.isArray(v.pagamentos)) {
+        v.pagamentos.forEach(p => {
+          if (p.recibo_numero) recibos.push(p.recibo_numero);
+        });
+      }
+    });
+    const uniqueRecibos = Array.from(new Set(recibos.filter(Boolean))) as string[];
+    const seq = nextSequentialNumber(uniqueRecibos);
     return `RC ${ano}/${String(seq).padStart(3, '0')}`;
   }
   if (tipoDoc === 'PG') {
@@ -328,11 +1338,167 @@ export function getProximoNumeroDocumento(
   return `${tipoDoc} ${ano}/${String(seq).padStart(3, '0')}`;
 }
 
-function ajustarStockArtigo(artigoId?: string, delta = 0) {
+export function normalizarLinhasVenda(
+  rawLinhas: Partial<LinhaDocumentoItem>[] | undefined,
+  fallbackTaxaIva = 16
+): {
+  linhas: LinhaDocumentoItem[];
+  valor_base: number;
+  valor_desconto: number;
+  valor_iva: number;
+  total_com_iva: number;
+  taxa_iva_efetiva: number;
+} {
+  const round2 = (n: number) => Number((Number(n) || 0).toFixed(2));
+  const linhasNorm: LinhaDocumentoItem[] = [];
+  let sumBase = 0;
+  let sumDesc = 0;
+  let sumIva = 0;
+  let sumTotal = 0;
+
+  (rawLinhas || []).forEach((l, idx) => {
+    const descricao = String(l.descricao || '').trim();
+    const qty = Math.max(0.001, Number(l.quantidade) || 0);
+    const preco = Math.max(0, Number(l.preco_unitario) || 0);
+    const descPct = Math.min(100, Math.max(0, Number(l.desconto_percentual) || 0));
+    const taxaIva = l.taxa_iva !== undefined && l.taxa_iva !== null ? Math.max(0, Number(l.taxa_iva) || 0) : fallbackTaxaIva;
+    if (!descricao && preco <= 0) return;
+
+    const bruto = round2(qty * preco);
+    const valDesc = round2(bruto * (descPct / 100));
+    const baseLiq = round2(bruto - valDesc);
+    const valIva = round2(baseLiq * (taxaIva / 100));
+    const total = round2(baseLiq + valIva);
+
+    sumBase = round2(sumBase + baseLiq);
+    sumDesc = round2(sumDesc + valDesc);
+    sumIva = round2(sumIva + valIva);
+    sumTotal = round2(sumTotal + total);
+
+    linhasNorm.push({
+      id: l.id || `ln_${Date.now()}_${idx}_${Math.floor(Math.random() * 1000)}`,
+      artigo_id: l.artigo_id || undefined,
+      codigo: l.codigo || undefined,
+      descricao: descricao || 'Artigo / Serviço',
+      unidade: l.unidade || 'Un',
+      quantidade: qty,
+      preco_unitario: preco,
+      desconto_percentual: descPct,
+      taxa_iva: taxaIva,
+      subtotal_base: baseLiq,
+      valor_desconto: valDesc,
+      valor_iva: valIva,
+      total_com_iva: total,
+      categoria: l.categoria
+    });
+  });
+
+  const taxaEfetiva = sumBase > 0 ? round2((sumIva / sumBase) * 100) : fallbackTaxaIva;
+  return {
+    linhas: linhasNorm,
+    valor_base: sumBase,
+    valor_desconto: sumDesc,
+    valor_iva: sumIva,
+    total_com_iva: sumTotal,
+    taxa_iva_efetiva: taxaEfetiva
+  };
+}
+
+export function getResumoIvaPorTaxa(venda: Pick<VendaItem, 'linhas' | 'valor_base' | 'valor_iva' | 'taxa_iva'>): Array<{
+  taxa: number;
+  incidencia: number;
+  imposto: number;
+}> {
+  const round2 = (n: number) => Number((Number(n) || 0).toFixed(2));
+  const map = new Map<number, { incidencia: number; imposto: number }>();
+  if (Array.isArray(venda.linhas) && venda.linhas.length > 0) {
+    venda.linhas.forEach(l => {
+      const tx = Number(l.taxa_iva) || 0;
+      const prev = map.get(tx) || { incidencia: 0, imposto: 0 };
+      map.set(tx, {
+        incidencia: round2(prev.incidencia + (Number(l.subtotal_base) || 0)),
+        imposto: round2(prev.imposto + (Number(l.valor_iva) || 0))
+      });
+    });
+  } else {
+    const tx = Number(venda.taxa_iva) || 0;
+    map.set(tx, {
+      incidencia: round2(venda.valor_base || 0),
+      imposto: round2(venda.valor_iva || 0)
+    });
+  }
+  return Array.from(map.entries())
+    .sort((a, b) => b[0] - a[0])
+    .map(([taxa, vals]) => ({ taxa, ...vals }));
+}
+
+function ajustarStockArtigo(
+  artigoId?: string,
+  delta = 0,
+  opcoes?: { armazemId?: string; documentoRef?: string; motivo?: string; tipo?: TipoMovimentoStock }
+) {
   if (!artigoId || !delta) return;
   const art = artigosStore.find(a => a.id === artigoId);
   if (!art || art.tipo !== 'Produto') return;
-  art.stock_atual = Number((art.stock_atual + delta).toFixed(3));
+  const padrao = ensureArmazemPadrao();
+  const armId = opcoes?.armazemId || padrao.id;
+  if (!art.stock_por_armazem) {
+    art.stock_por_armazem = { [padrao.id]: Number(art.stock_atual) || 0 };
+  }
+  const atual = Number(art.stock_por_armazem[armId] || 0);
+  art.stock_por_armazem[armId] = Number((atual + delta).toFixed(3));
+  recalcularStockTotalArtigo(art);
+  movimentosStockStore.unshift({
+    id: `mov_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+    data: getCurrentDateFormatted(),
+    tipo: opcoes?.tipo || (delta > 0 ? 'Entrada' : 'Saida'),
+    artigo_id: art.id,
+    artigo_codigo: art.codigo,
+    artigo_nome: art.nome,
+    armazem_origem_id: delta < 0 ? armId : undefined,
+    armazem_origem_nome: delta < 0 ? armazensStore.find(a => a.id === armId)?.nome : undefined,
+    armazem_destino_id: delta > 0 ? armId : undefined,
+    armazem_destino_nome: delta > 0 ? armazensStore.find(a => a.id === armId)?.nome : undefined,
+    quantidade: Number(Math.abs(delta).toFixed(3)),
+    saldo_apos: art.stock_por_armazem[armId],
+    motivo: opcoes?.motivo || (opcoes?.documentoRef ? `Movimento via ${opcoes.documentoRef}` : 'Movimento automático'),
+    documento_ref: opcoes?.documentoRef,
+    created_at: new Date().toISOString()
+  });
+  if (movimentosStockStore.length > 500) {
+    movimentosStockStore.length = 500;
+  }
+}
+
+function ajustarStockPorVenda(venda: VendaItem, inverter = false) {
+  const tipoDoc = venda.tipo_documento || 'FT';
+  // PF e GT não movimentam stock automaticamente; FT/FR/VD originadas de GR também não duplicam baixa de stock
+  if (tipoDoc === 'PF' || tipoDoc === 'GT' || tipoDoc === 'RC') return;
+  if (venda.doc_origem_id) {
+    const orig = vendasStore.find(o => o.id === venda.doc_origem_id);
+    if (orig && orig.tipo_documento === 'GR') return;
+  }
+  const baseSign = tipoDoc === 'NC' ? 1 : -1;
+  const sign = inverter ? -baseSign : baseSign;
+  const movTipo: TipoMovimentoStock = inverter ? 'Anulacao' : tipoDoc === 'NC' ? 'Entrada' : 'Venda';
+  const motivo = inverter
+    ? `Estorno por anulação de ${venda.numero_factura}`
+    : `${tipoDoc} ${venda.numero_factura} (${venda.cliente})`;
+  const opcoes = {
+    armazemId: venda.armazem_id,
+    documentoRef: venda.numero_factura,
+    motivo,
+    tipo: movTipo
+  };
+  if (Array.isArray(venda.linhas) && venda.linhas.length > 0) {
+    venda.linhas.forEach(l => {
+      if (l.artigo_id) {
+        ajustarStockArtigo(l.artigo_id, (Number(l.quantidade) || 1) * sign, opcoes);
+      }
+    });
+  } else if (venda.artigo_id) {
+    ajustarStockArtigo(venda.artigo_id, (Number(venda.quantidade) || 1) * sign, opcoes);
+  }
 }
 
 // Compras CRUD & Helpers
@@ -526,17 +1692,51 @@ export function getVendas(periodo?: string): VendaItem[] {
   return vendasStore.filter(v => v.periodo.toLowerCase() === periodo.toLowerCase());
 }
 
-export function addVenda(item: Omit<VendaItem, 'id'>): VendaItem {
+export function addVenda(
+  item: Omit<VendaItem, 'id'> & {
+    pagamentos?: Array<{
+      valor: number;
+      metodo: MetodoPagamentoComercial;
+      referencia?: string;
+      data?: string;
+      observacao?: string;
+    }>;
+  }
+): VendaItem {
+  const round2 = (n: number) => Number((Number(n) || 0).toFixed(2));
+  const tipoDoc: TipoDocumentoFiscal = item.tipo_documento || (item.estado === 'Cobrado' ? 'FR' : 'FT');
+  const naoFiscal = isDocumentoNaoFiscal(tipoDoc);
+
+  // Normalização de multi-linhas (se fornecidas)
+  const temLinhas = Array.isArray(item.linhas) && item.linhas.length > 0;
+  const normLinhas = temLinhas
+    ? normalizarLinhasVenda(item.linhas, Number(item.taxa_iva ?? getDefaultIvaRateForCompany()))
+    : null;
+
+  const valorBase = normLinhas && normLinhas.linhas.length > 0 ? normLinhas.valor_base : round2(Number(item.valor_base) || 0);
+  const valorDesconto = normLinhas ? normLinhas.valor_desconto : round2(Number(item.valor_desconto) || 0);
+  const taxaIva = normLinhas && normLinhas.linhas.length > 0 ? normLinhas.taxa_iva_efetiva : Number(item.taxa_iva) || 0;
+  const valorIva = normLinhas && normLinhas.linhas.length > 0 ? normLinhas.valor_iva : round2((valorBase * taxaIva) / 100);
+  const totalComIva = normLinhas && normLinhas.linhas.length > 0 ? normLinhas.total_com_iva : round2(valorBase + valorIva);
+
+  const descricaoFinal =
+    String(item.descricao || '').trim() ||
+    (normLinhas && normLinhas.linhas.length > 0
+      ? normLinhas.linhas.length === 1
+        ? normLinhas.linhas[0].descricao
+        : `${normLinhas.linhas[0].descricao} (+${normLinhas.linhas.length - 1} ${normLinhas.linhas.length - 1 === 1 ? 'item' : 'itens'})`
+      : 'Venda de Mercadorias / Serviços');
+
   const validacaoPGC = validarEClassificarLancamentoPGC('venda', {
     cliente: item.cliente,
     nuit_cliente: item.nuit_cliente,
     numero_factura: item.numero_factura,
-    tipo_documento: item.tipo_documento,
+    tipo_documento: tipoDoc,
     data: item.data,
-    descricao: item.descricao,
+    descricao: descricaoFinal,
     categoria: item.categoria,
-    valor_base: Number(item.valor_base),
-    taxa_iva: Number(item.taxa_iva),
+    valor_base: valorBase,
+    taxa_iva: taxaIva,
     estado: item.estado,
     metodo_recebimento: item.metodo_recebimento
   });
@@ -546,56 +1746,65 @@ export function addVenda(item: Omit<VendaItem, 'id'>): VendaItem {
   }
 
   const newId = `vend_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
-  const valorBase = Number(item.valor_base) || 0;
-  const taxaIva = Number(item.taxa_iva) || 0;
-  const valorIva = Number(((valorBase * taxaIva) / 100).toFixed(2));
-  const totalComIva = Number((valorBase + valorIva).toFixed(2));
-  const tipoDoc: TipoDocumentoFiscal = item.tipo_documento || (item.estado === 'Cobrado' ? 'FR' : 'FT');
   const numDoc = item.numero_factura?.trim() || getProximoNumeroDocumento(tipoDoc, 'venda');
+  const agoraIso = new Date().toISOString();
+  const dataDoc = item.data || getCurrentDateFormatted();
+  const hashControlo = computeDocumentHashCode(numDoc, totalComIva, empresaAtual?.nuit);
 
   const venda: VendaItem = {
     ...item,
     id: newId,
     tipo_documento: tipoDoc,
     numero_factura: numDoc,
+    data: dataDoc,
+    descricao: descricaoFinal,
     valor_base: valorBase,
+    valor_desconto: valorDesconto,
     taxa_iva: taxaIva,
     valor_iva: valorIva,
     total_com_iva: totalComIva,
-    recibo_numero: item.estado === 'Cobrado' && tipoDoc !== 'PF'
-      ? (item.recibo_numero || getProximoNumeroDocumento('RC', 'venda'))
-      : undefined,
-    data_liquidacao: item.estado === 'Cobrado' && tipoDoc !== 'PF'
-      ? (item.data_liquidacao || item.data || getCurrentDateFormatted())
-      : undefined
+    linhas: normLinhas && normLinhas.linhas.length > 0 ? normLinhas.linhas : undefined,
+    pagamentos: [],
+    valor_pago: 0,
+    saldo_pendente: naoFiscal ? 0 : totalComIva,
+    estado: naoFiscal ? 'Pendente' : item.estado === 'Anulado' ? 'Anulado' : 'Pendente',
+    hash_controlo: hashControlo,
+    emitido_em: agoraIso,
+    imutavel: tipoDoc !== 'PF',
+    armazem_id: item.armazem_id || ensureArmazemPadrao().id
   };
 
   vendasStore.unshift(venda);
 
-  // Stock update (Produtos reduzem em venda; Pró-forma não movimenta stock; Nota de Crédito repõe)
-  if (venda.artigo_id && venda.estado !== 'Anulado' && tipoDoc !== 'PF') {
-    const qty = Number(venda.quantidade) || 1;
-    ajustarStockArtigo(venda.artigo_id, tipoDoc === 'NC' ? qty : -qty);
+  // Stock update (todas as linhas de produto; PF/GT não movimentam; NC repõe)
+  if (venda.estado !== 'Anulado') {
+    ajustarStockPorVenda(venda, false);
   }
 
-  // Automatic Cashbook post when Cobrado (nunca para Pró-forma)
-  if (venda.estado === 'Cobrado' && tipoDoc !== 'PF') {
-    addCaixaItem({
-      data: venda.data_liquidacao || venda.data || getCurrentDateFormatted(),
-      tipo: tipoDoc === 'NC' ? 'Saida' : 'Entrada',
-      descricao: `Recebimento Venda - ${venda.descricao} (${venda.numero_factura})`,
-      categoria: 'Venda',
-      valor: venda.total_com_iva,
-      metodo: venda.metodo_recebimento,
-      referencia_origem: venda.id,
-      documento_ref: venda.recibo_numero || venda.numero_factura,
-      entidade: venda.cliente,
-      nuit_terceiro: venda.nuit_cliente,
-      periodo: venda.periodo
-    });
+  // Registo automático de pagamentos (suporta pagamento único ou misto na emissão)
+  if (!naoFiscal && venda.estado !== 'Anulado') {
+    const incomingSlices = Array.isArray(item.pagamentos)
+      ? item.pagamentos.filter(p => Number(p.valor) > 0)
+      : [];
+
+    if (incomingSlices.length > 0) {
+      liquidarVenda(venda.id, incomingSlices[0].metodo, incomingSlices[0].data || dataDoc, {
+        pagamentos: incomingSlices
+      });
+    } else if (item.estado === 'Cobrado' || tipoDoc === 'FR' || tipoDoc === 'VD') {
+      liquidarVenda(venda.id, item.metodo_recebimento || 'Transferencia_Bancaria', item.data_liquidacao || dataDoc, {
+        valor_pago: totalComIva,
+        referencia: item.referencia_pagamento
+      });
+    }
   }
 
-  return venda;
+  if (venda.pos_sessao_id) {
+    const sessao = sessoesPosStore.find(s => s.id === venda.pos_sessao_id);
+    if (sessao) recalcularResumoSessaoPos(sessao);
+  }
+
+  return vendasStore.find(v => v.id === venda.id) || venda;
 }
 
 export function updateVenda(id: string, fields: Partial<VendaItem>): VendaItem | null {
@@ -620,9 +1829,11 @@ export function updateVenda(id: string, fields: Partial<VendaItem>): VendaItem |
   vendasStore[index] = updated;
 
   const hadCaixa = caixaStore.some(cx => cx.referencia_origem === id);
-  if (updated.estado === 'Cobrado' && updated.tipo_documento !== 'PF' && !hadCaixa) {
+  if (updated.estado === 'Cobrado' && !isDocumentoNaoFiscal(updated.tipo_documento) && !hadCaixa) {
     updated.recibo_numero = updated.recibo_numero || getProximoNumeroDocumento('RC', 'venda');
     updated.data_liquidacao = updated.data_liquidacao || getCurrentDateFormatted();
+    updated.valor_pago = updated.total_com_iva;
+    updated.saldo_pendente = 0;
     addCaixaItem({
       data: updated.data_liquidacao,
       tipo: updated.tipo_documento === 'NC' ? 'Saida' : 'Entrada',
@@ -636,7 +1847,7 @@ export function updateVenda(id: string, fields: Partial<VendaItem>): VendaItem |
       nuit_terceiro: updated.nuit_cliente,
       periodo: updated.periodo
     });
-  } else if (updated.estado !== 'Cobrado' && hadCaixa) {
+  } else if (updated.estado === 'Anulado' && hadCaixa) {
     for (let i = caixaStore.length - 1; i >= 0; i--) {
       if (caixaStore[i].referencia_origem === id) caixaStore.splice(i, 1);
     }
@@ -647,58 +1858,246 @@ export function updateVenda(id: string, fields: Partial<VendaItem>): VendaItem |
 
 export function liquidarVenda(
   id: string,
-  metodo?: VendaItem['metodo_recebimento'],
-  dataLiquidacao?: string
-): { venda: VendaItem; reciboNumero: string; caixaItem?: LivroCaixaItem } | null {
+  metodo?: MetodoPagamentoComercial,
+  dataLiquidacao?: string,
+  opcoes?: {
+    valor_pago?: number;
+    referencia?: string;
+    observacao?: string;
+    pagamentos?: Array<{
+      valor: number;
+      metodo: MetodoPagamentoComercial;
+      referencia?: string;
+      data?: string;
+      observacao?: string;
+    }>;
+  }
+): {
+  venda: VendaItem;
+  reciboNumero: string;
+  caixaItem?: LivroCaixaItem;
+  pagamentosRegistados: PagamentoDocumentoItem[];
+} | null {
+  const round2 = (n: number) => Number((Number(n) || 0).toFixed(2));
   const index = vendasStore.findIndex(v => v.id === id);
   if (index === -1) return null;
   const current = vendasStore[index];
   if (current.estado === 'Anulado') {
-    throw new Error('Não é possível emitir recibo para uma fatura anulada.');
+    throw new Error('Não é possível emitir recibo para um documento anulado.');
   }
-  if (current.tipo_documento === 'PF') {
-    throw new Error('Factura Pró-forma deve ser convertida em Factura (FT) antes da liquidação.');
+  if (isDocumentoNaoFiscal(current.tipo_documento)) {
+    throw new Error('Este documento não é fiscal. Converta-o em Factura (FT/FR) antes de registar recebimentos.');
   }
-  const metodoFinal = metodo || current.metodo_recebimento || 'Transferencia_Bancaria';
-  const dataFinal = dataLiquidacao || getCurrentDateFormatted();
-  const reciboNum = current.recibo_numero || getProximoNumeroDocumento('RC', 'venda');
+
+  const totalDoc = round2(current.total_com_iva);
+  const jaPago = round2(
+    Array.isArray(current.pagamentos) && current.pagamentos.length > 0
+      ? current.pagamentos.reduce((s, p) => s + (Number(p.valor) || 0), 0)
+      : current.valor_pago !== undefined
+      ? Number(current.valor_pago)
+      : current.estado === 'Cobrado'
+      ? totalDoc
+      : 0
+  );
+  const emDivida = round2(Math.max(0, totalDoc - jaPago));
+  if (emDivida <= 0.009) {
+    throw new Error(`O documento ${current.numero_factura} já se encontra totalmente liquidado.`);
+  }
+
+  const dataDefault = dataLiquidacao || getCurrentDateFormatted();
+  const metodoDefault: MetodoPagamentoComercial = metodo || current.metodo_recebimento || 'Transferencia_Bancaria';
+
+  const rawSlices =
+    opcoes?.pagamentos && opcoes.pagamentos.length > 0
+      ? opcoes.pagamentos.filter(p => Number(p.valor) > 0)
+      : [
+          {
+            valor: opcoes?.valor_pago !== undefined ? Number(opcoes.valor_pago) : emDivida,
+            metodo: metodoDefault,
+            referencia: opcoes?.referencia,
+            data: dataDefault,
+            observacao: opcoes?.observacao
+          }
+        ];
+
+  const somaNovoPagamento = round2(rawSlices.reduce((s, p) => s + (Number(p.valor) || 0), 0));
+  if (somaNovoPagamento <= 0) {
+    throw new Error('O valor do recebimento deve ser superior a 0,00 MT.');
+  }
+  if (somaNovoPagamento > emDivida + 0.05) {
+    throw new Error(
+      `O valor informado (${somaNovoPagamento.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT) excede o saldo em dívida (${emDivida.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT).`
+    );
+  }
+
+  const reciboNum = getProximoNumeroDocumento('RC', 'venda');
+  const existingPagamentos: PagamentoDocumentoItem[] = Array.isArray(current.pagamentos) ? [...current.pagamentos] : [];
+  const novosPagamentos: PagamentoDocumentoItem[] = [];
+  let lastCaixa: LivroCaixaItem | undefined;
+
+  rawSlices.forEach((slice, idx) => {
+    const val = round2(Number(slice.valor));
+    const met: MetodoPagamentoComercial = slice.metodo || metodoDefault;
+    const dt = slice.data || dataDefault;
+    const refTxt = slice.referencia ? ` [Ref: ${slice.referencia}]` : '';
+    const caixaItem = addCaixaItem({
+      data: dt,
+      tipo: current.tipo_documento === 'NC' ? 'Saida' : 'Entrada',
+      descricao: `Recebimento ${reciboNum} - ${current.cliente} (${current.numero_factura})${refTxt}`,
+      categoria: 'Venda',
+      valor: val,
+      metodo: met,
+      referencia_origem: current.id,
+      documento_ref: reciboNum,
+      entidade: current.cliente,
+      nuit_terceiro: current.nuit_cliente,
+      periodo: current.periodo
+    });
+    lastCaixa = caixaItem;
+
+    const pagItem: PagamentoDocumentoItem = {
+      id: `pag_${Date.now()}_${idx}_${Math.floor(Math.random() * 1000)}`,
+      recibo_numero: reciboNum,
+      data: dt,
+      valor: val,
+      metodo: met,
+      referencia: slice.referencia || undefined,
+      observacao: slice.observacao || undefined,
+      caixa_id: caixaItem.id
+    };
+    existingPagamentos.push(pagItem);
+    novosPagamentos.push(pagItem);
+  });
+
+  const novoTotalPago = round2(Math.min(totalDoc, jaPago + somaNovoPagamento));
+  const novoSaldo = round2(Math.max(0, totalDoc - novoTotalPago));
+  const novoEstado: VendaItem['estado'] = novoSaldo <= 0.01 ? 'Cobrado' : 'Parcial';
 
   const updated: VendaItem = {
     ...current,
-    estado: 'Cobrado',
-    metodo_recebimento: metodoFinal,
+    estado: novoEstado,
+    metodo_recebimento: rawSlices[0].metodo || metodoDefault,
     recibo_numero: reciboNum,
-    data_liquidacao: dataFinal
+    data_liquidacao: dataDefault,
+    pagamentos: existingPagamentos,
+    valor_pago: novoTotalPago,
+    saldo_pendente: novoSaldo,
+    referencia_pagamento: rawSlices[0].referencia || current.referencia_pagamento
   };
   vendasStore[index] = updated;
 
-  let caixaItem = caixaStore.find(cx => cx.referencia_origem === id);
-  if (!caixaItem) {
-    caixaItem = addCaixaItem({
-      data: dataFinal,
-      tipo: updated.tipo_documento === 'NC' ? 'Saida' : 'Entrada',
-      descricao: `Liquidação ${reciboNum} - ${updated.cliente} (${updated.numero_factura})`,
-      categoria: 'Venda',
-      valor: updated.total_com_iva,
-      metodo: metodoFinal,
-      referencia_origem: updated.id,
-      documento_ref: reciboNum,
-      entidade: updated.cliente,
-      nuit_terceiro: updated.nuit_cliente,
-      periodo: updated.periodo
-    });
-  }
-  return { venda: updated, reciboNumero: reciboNum, caixaItem };
+  return { venda: updated, reciboNumero: reciboNum, caixaItem: lastCaixa, pagamentosRegistados: novosPagamentos };
 }
 
-export function deleteVenda(id: string): boolean {
+export function anularVenda(id: string, motivo: string): VendaItem | null {
+  const index = vendasStore.findIndex(v => v.id === id);
+  if (index === -1) return null;
+  const current = vendasStore[index];
+  if (current.estado === 'Anulado') {
+    throw new Error('Este documento já se encontra anulado.');
+  }
+  const motivoLimpo = String(motivo || '').trim();
+  if (motivoLimpo.length < 5) {
+    throw new Error('Informe um motivo de anulação válido (mínimo 5 caracteres).');
+  }
+
+  // Reverter stock de todas as linhas
+  ajustarStockPorVenda(current, true);
+
+  // Remover movimentos de caixa vinculados (estorno operacional)
+  for (let i = caixaStore.length - 1; i >= 0; i--) {
+    if (caixaStore[i].referencia_origem === id) {
+      caixaStore.splice(i, 1);
+    }
+  }
+
+  const updated: VendaItem = {
+    ...current,
+    estado: 'Anulado',
+    motivo_anulacao: motivoLimpo,
+    anulado_em: new Date().toISOString(),
+    saldo_pendente: 0,
+    imutavel: true
+  };
+  vendasStore[index] = updated;
+  if (updated.pos_sessao_id) {
+    const sessao = sessoesPosStore.find(s => s.id === updated.pos_sessao_id);
+    if (sessao) recalcularResumoSessaoPos(sessao);
+  }
+  return updated;
+}
+
+export function converterDocumentoVenda(
+  id: string,
+  tipoDestino: 'FT' | 'FR' = 'FT',
+  opcoes?: {
+    metodo_recebimento?: MetodoPagamentoComercial;
+    data?: string;
+    periodo?: string;
+  }
+): VendaItem | null {
+  const origem = vendasStore.find(v => v.id === id);
+  if (!origem) return null;
+  if (!isDocumentoNaoFiscal(origem.tipo_documento)) {
+    throw new Error('Apenas Pró-Formas (PF) ou Guias (GR/GT) podem ser convertidas em Factura (FT/FR).');
+  }
+  if (origem.estado === 'Anulado') {
+    throw new Error('Não é possível converter um documento anulado.');
+  }
+
+  const dataNova = opcoes?.data || getCurrentDateFormatted();
+  const novaVenda = addVenda({
+    cliente: origem.cliente,
+    nuit_cliente: origem.nuit_cliente,
+    terceiro_id: origem.terceiro_id,
+    tipo_documento: tipoDestino,
+    numero_factura: getProximoNumeroDocumento(tipoDestino, 'venda'),
+    data: dataNova,
+    data_vencimento: origem.data_vencimento,
+    descricao: origem.descricao,
+    categoria: origem.categoria,
+    artigo_id: origem.artigo_id,
+    quantidade: origem.quantidade,
+    linhas: origem.linhas ? origem.linhas.map(l => ({ ...l })) : undefined,
+    valor_base: origem.valor_base,
+    valor_desconto: origem.valor_desconto,
+    taxa_iva: origem.taxa_iva,
+    valor_iva: origem.valor_iva,
+    total_com_iva: origem.total_com_iva,
+    estado: tipoDestino === 'FR' ? 'Cobrado' : 'Pendente',
+    metodo_recebimento: opcoes?.metodo_recebimento || origem.metodo_recebimento || 'Transferencia_Bancaria',
+    periodo: opcoes?.periodo || origem.periodo || getCurrentPeriod(),
+    doc_origem_id: origem.id,
+    doc_origem_numero: origem.numero_factura,
+    observacoes: origem.observacoes
+      ? `${origem.observacoes} · Emitido a partir de ${origem.numero_factura}`
+      : `Emitido a partir de ${origem.numero_factura}`
+  });
+
+  // Marca o documento de origem como convertido (mantendo histórico imutável)
+  const origIdx = vendasStore.findIndex(v => v.id === id);
+  if (origIdx !== -1) {
+    vendasStore[origIdx] = {
+      ...vendasStore[origIdx],
+      observacoes: `${origem.observacoes ? `${origem.observacoes} · ` : ''}Convertido em ${novaVenda.numero_factura}`
+    };
+  }
+
+  return novaVenda;
+}
+
+export function deleteVenda(id: string, opts?: { allowFiscalDelete?: boolean }): boolean {
   const index = vendasStore.findIndex(v => v.id === id);
   if (index === -1) return false;
   const removed = vendasStore[index];
+  if (!opts?.allowFiscalDelete && removed.tipo_documento !== 'PF') {
+    throw new Error(
+      `Imutabilidade Fiscal: o documento ${removed.numero_factura} não pode ser eliminado. Utilize a acção "Anular" (com motivo) ou emita uma Nota de Crédito (NC).`
+    );
+  }
   vendasStore.splice(index, 1);
-  if (removed.artigo_id && removed.estado !== 'Anulado' && removed.tipo_documento !== 'PF') {
-    const qty = Number(removed.quantidade) || 1;
-    ajustarStockArtigo(removed.artigo_id, removed.tipo_documento === 'NC' ? -qty : qty);
+  if (removed.estado !== 'Anulado') {
+    ajustarStockPorVenda(removed, true);
   }
   for (let i = caixaStore.length - 1; i >= 0; i--) {
     if (caixaStore[i].referencia_origem === id) {
@@ -706,6 +2105,163 @@ export function deleteVenda(id: string): boolean {
     }
   }
   return true;
+}
+
+// ==========================================
+// CONTA CORRENTE DE CLIENTES & AGING
+// ==========================================
+function diasEntre(dataIso: string, refDate: Date): number {
+  const parsed = new Date(dataIso);
+  if (Number.isNaN(parsed.getTime())) return 0;
+  const diffMs = refDate.getTime() - parsed.getTime();
+  return Math.max(0, Math.floor(diffMs / (1000 * 60 * 60 * 24)));
+}
+
+export function getChaveClienteVenda(v: Pick<VendaItem, 'terceiro_id' | 'nuit_cliente' | 'cliente'>): string {
+  if (v.terceiro_id) return `ter:${v.terceiro_id}`;
+  const nuitLimpo = String(v.nuit_cliente || '').replace(/\D/g, '');
+  if (nuitLimpo.length >= 9) return `nuit:${nuitLimpo}`;
+  return `nome:${String(v.cliente || 'consumidor').toLowerCase().trim()}`;
+}
+
+export function getResumoContasCorrentes(): ContaCorrenteResumo[] {
+  const round2 = (n: number) => Number((Number(n) || 0).toFixed(2));
+  const hoje = new Date();
+  const map = new Map<string, ContaCorrenteResumo>();
+
+  vendasStore
+    .filter(v => isVendaFiscal(v))
+    .forEach(v => {
+      const chave = getChaveClienteVenda(v);
+      const existing: ContaCorrenteResumo = map.get(chave) || {
+        chave,
+        terceiro_id: v.terceiro_id,
+        cliente: v.cliente,
+        nuit: v.nuit_cliente || 'N/D',
+        total_facturado: 0,
+        total_notas_debito: 0,
+        total_notas_credito: 0,
+        total_pago: 0,
+        saldo_devedor: 0,
+        qtd_documentos_abertos: 0,
+        aging: { d0_30: 0, d31_60: 0, d61_90: 0, d90_mais: 0 },
+        ultima_movimentacao: v.data
+      };
+
+      if (v.data > existing.ultima_movimentacao) existing.ultima_movimentacao = v.data;
+
+      const total = round2(v.total_com_iva);
+      const pago = round2(
+        Array.isArray(v.pagamentos) && v.pagamentos.length > 0
+          ? v.pagamentos.reduce((s, p) => s + (Number(p.valor) || 0), 0)
+          : v.valor_pago !== undefined
+          ? Number(v.valor_pago)
+          : v.estado === 'Cobrado'
+          ? total
+          : 0
+      );
+
+      if (v.tipo_documento === 'NC') {
+        existing.total_notas_credito = round2(existing.total_notas_credito + total);
+        existing.saldo_devedor = round2(existing.saldo_devedor - Math.max(0, total - pago));
+      } else {
+        if (v.tipo_documento === 'ND') {
+          existing.total_notas_debito = round2(existing.total_notas_debito + total);
+        } else {
+          existing.total_facturado = round2(existing.total_facturado + total);
+        }
+        existing.total_pago = round2(existing.total_pago + pago);
+
+        const emAberto = round2(Math.max(0, total - pago));
+        if (emAberto > 0.01) {
+          existing.saldo_devedor = round2(existing.saldo_devedor + emAberto);
+          existing.qtd_documentos_abertos += 1;
+          const dias = diasEntre(v.data_vencimento || v.data, hoje);
+          if (dias <= 30) existing.aging.d0_30 = round2(existing.aging.d0_30 + emAberto);
+          else if (dias <= 60) existing.aging.d31_60 = round2(existing.aging.d31_60 + emAberto);
+          else if (dias <= 90) existing.aging.d61_90 = round2(existing.aging.d61_90 + emAberto);
+          else existing.aging.d90_mais = round2(existing.aging.d90_mais + emAberto);
+        }
+      }
+
+      map.set(chave, existing);
+    });
+
+  return Array.from(map.values()).sort((a, b) => b.saldo_devedor - a.saldo_devedor || b.total_facturado - a.total_facturado);
+}
+
+export function getContaCorrenteMovimentos(chaveCliente: string): {
+  resumo: ContaCorrenteResumo | null;
+  movimentos: ContaCorrenteMovimento[];
+} {
+  const round2 = (n: number) => Number((Number(n) || 0).toFixed(2));
+  const hoje = new Date();
+  const resumos = getResumoContasCorrentes();
+  const resumo = resumos.find(r => r.chave === chaveCliente) || null;
+
+  const rawMovs: Array<Omit<ContaCorrenteMovimento, 'saldo_acumulado'>> = [];
+
+  vendasStore
+    .filter(v => isVendaFiscal(v) && getChaveClienteVenda(v) === chaveCliente)
+    .forEach(v => {
+      const isNC = v.tipo_documento === 'NC';
+      const total = round2(v.total_com_iva);
+      const dias = v.estado === 'Pendente' || v.estado === 'Parcial' ? diasEntre(v.data_vencimento || v.data, hoje) : 0;
+
+      rawMovs.push({
+        id: `doc_${v.id}`,
+        data: v.data,
+        numero_documento: v.numero_factura,
+        tipo_documento: v.tipo_documento || 'FT',
+        descricao: v.descricao,
+        debito: isNC ? 0 : total,
+        credito: isNC ? total : 0,
+        estado: v.estado,
+        doc_id: v.id,
+        recibo_numero: v.recibo_numero,
+        dias_atraso: dias
+      });
+
+      if (Array.isArray(v.pagamentos) && v.pagamentos.length > 0) {
+        v.pagamentos.forEach(p => {
+          rawMovs.push({
+            id: `pag_${p.id}`,
+            data: p.data,
+            numero_documento: p.recibo_numero,
+            tipo_documento: 'RC',
+            descricao: `Pagamento (${p.metodo.replace('_', ' ')}${p.referencia ? ` · Ref: ${p.referencia}` : ''}) ref. ${v.numero_factura}`,
+            debito: isNC ? round2(p.valor) : 0,
+            credito: isNC ? 0 : round2(p.valor),
+            estado: 'Liquidado',
+            doc_id: v.id,
+            recibo_numero: p.recibo_numero
+          });
+        });
+      } else if (v.estado === 'Cobrado') {
+        rawMovs.push({
+          id: `pag_legacy_${v.id}`,
+          data: v.data_liquidacao || v.data,
+          numero_documento: v.recibo_numero || `RC-${v.numero_factura}`,
+          tipo_documento: 'RC',
+          descricao: `Liquidação (${(v.metodo_recebimento || 'Transferencia_Bancaria').replace('_', ' ')}) ref. ${v.numero_factura}`,
+          debito: isNC ? total : 0,
+          credito: isNC ? 0 : total,
+          estado: 'Liquidado',
+          doc_id: v.id,
+          recibo_numero: v.recibo_numero
+        });
+      }
+    });
+
+  rawMovs.sort((a, b) => a.data.localeCompare(b.data) || a.id.localeCompare(b.id));
+
+  let saldo = 0;
+  const movimentos: ContaCorrenteMovimento[] = rawMovs.map(m => {
+    saldo = round2(saldo + m.debito - m.credito);
+    return { ...m, saldo_acumulado: saldo };
+  });
+
+  return { resumo, movimentos };
 }
 
 // Livro de Caixa Helpers
@@ -920,7 +2476,7 @@ export function deleteContratoComercial(id: string): boolean {
 
 // Apuramento de IVA (Declaração Periódica Modelo A) & ISPC 3% (Modelo 30)
 export function getApuramentoIVA(periodo?: string): ApuramentoIVA {
-  const vendas = getVendas(periodo).filter(v => v.estado !== 'Anulado' && v.tipo_documento !== 'PF');
+  const vendas = getVendas(periodo).filter(v => isVendaFiscal(v));
   const compras = getCompras(periodo).filter(c => c.estado !== 'Cancelado');
   const multV = (v: VendaItem) => (v.tipo_documento === 'NC' ? -1 : 1);
   const multC = (c: CompraItem) => (c.tipo_documento === 'NC' ? -1 : 1);
@@ -949,7 +2505,7 @@ export function getApuramentoIVA(periodo?: string): ApuramentoIVA {
 }
 
 export function getApuramentoISPC(periodo?: string): ApuramentoISPC {
-  const vendas = getVendas(periodo).filter(v => v.estado !== 'Anulado' && v.tipo_documento !== 'PF');
+  const vendas = getVendas(periodo).filter(v => isVendaFiscal(v));
   const multV = (v: VendaItem) => (v.tipo_documento === 'NC' ? -1 : 1);
   const volumeNegociosBase = Math.max(0, Number(vendas.reduce((s, v) => s + v.valor_base * multV(v), 0).toFixed(2)));
   const volumeNegociosTotal = Math.max(0, Number(vendas.reduce((s, v) => s + v.total_com_iva * multV(v), 0).toFixed(2)));
@@ -963,7 +2519,7 @@ export function getApuramentoISPC(periodo?: string): ApuramentoISPC {
     0,
     vendasStore
       .filter(v => {
-        if (v.estado === 'Anulado' || v.tipo_documento === 'PF') return false;
+        if (!isVendaFiscal(v)) return false;
         const vp = String(v.periodo || '');
         const vd = String(v.data || '');
         if (/\b20\d{2}\b/.test(vp)) return vp.includes(targetYear);
@@ -1088,7 +2644,7 @@ export function getRelatorioCustosEDespesas(periodo?: string) {
 
 // 2. Relatório Agrupado de Vendas
 export function getRelatorioVendasAgrupadas(periodo?: string) {
-  const vendas = getVendas(periodo).filter(v => v.estado !== 'Anulado' && v.tipo_documento !== 'PF');
+  const vendas = getVendas(periodo).filter(v => isVendaFiscal(v));
   const porClienteMap: Record<string, { cliente: string; nuit: string; qtd: number; valor_base: number; valor_iva: number; total: number; cobrado: number; pendente: number }> = {};
 
   vendas.forEach(v => {
@@ -1185,7 +2741,7 @@ export function getRelatorioFornecedores(periodo?: string) {
 // 6. Balancete de Verificação (PGC-NIRF Moçambique - Partidas Dobradas 100% Exactas)
 export function getBalanceteVerificacao(periodo?: string) {
   const round2 = (n: number) => Number((Number(n) || 0).toFixed(2));
-  const vendas = getVendas(periodo).filter(v => v.estado !== 'Anulado' && (v.estado as string) !== 'Cancelado' && v.tipo_documento !== 'PF');
+  const vendas = getVendas(periodo).filter(v => (v.estado as string) !== 'Cancelado' && isVendaFiscal(v));
   const compras = getCompras(periodo).filter(c => c.estado !== 'Cancelado');
   const caixa = getCaixa(periodo);
   const folha = summarizeFolhaReal(employees);
@@ -1629,7 +3185,7 @@ export function getBalancoPatrimonial(periodo?: string) {
 
 // 10. Demonstração de Resultados por Natureza (DR - PGC Moçambique)
 export function getDemonstracaoResultados(periodo?: string) {
-  const vendas = getVendas(periodo).filter(v => v.estado !== 'Anulado' && v.tipo_documento !== 'PF');
+  const vendas = getVendas(periodo).filter(v => isVendaFiscal(v));
   const compras = getCompras(periodo).filter(c => c.estado !== 'Cancelado');
   const caixa = getCaixa(periodo);
   const folha = summarizeFolhaReal(employees);
@@ -2793,7 +4349,7 @@ export function getRazaoGeralConta(
     return target === contaCodigo;
   };
 
-  const vendas = getVendas(sourcePeriod).filter(v => v.estado !== 'Anulado' && v.tipo_documento !== 'PF');
+  const vendas = getVendas(sourcePeriod).filter(v => isVendaFiscal(v));
   const compras = getCompras(sourcePeriod).filter(c => c.estado !== 'Cancelado');
   const caixa = getCaixa(sourcePeriod);
   const vendaIds = new Set(vendasStore.map(v => v.id));
@@ -3068,7 +4624,7 @@ export function getExtratoMovimentosGeral(opcoes?: {
     });
 
   getVendas(srcPeriod)
-    .filter(v => v.estado !== 'Anulado' && v.tipo_documento !== 'PF')
+    .filter(v => isVendaFiscal(v))
     .forEach(v => {
       const isNC = v.tipo_documento === 'NC';
       const contaPgc = v.categoria === 'Produtos' ? '7.1.1' : v.categoria === 'Outros' ? '7.6' : '7.2';
@@ -3506,7 +5062,7 @@ export function deleteOrcamentoLinha(id: string): boolean {
 export function getOrcamentoComparativo(periodo: string) {
   const targetPeriodo = !periodo || periodo === 'todos' ? getCurrentPeriod() : periodo;
   const dr = getDemonstracaoResultados(periodo);
-  const vendas = getVendas(periodo).filter(v => v.estado !== 'Anulado' && v.tipo_documento !== 'PF');
+  const vendas = getVendas(periodo).filter(v => isVendaFiscal(v));
   const multV = (v: VendaItem) => (v.tipo_documento === 'NC' ? -1 : 1);
   const vendasMercadoriasReal = Number(
     vendas.filter(v => v.categoria === 'Produtos').reduce((s, v) => s + v.valor_base * multV(v), 0).toFixed(2)
@@ -3567,7 +5123,7 @@ export function getIndicadoresGestao(periodo: string): IndicadoresGestao {
   const totalAtivo = balanco.activo.totalActivo;
   const cp = balanco.capitalProprio.totalCapitalProprio;
   const vendasTotaisPeriodo = getVendas(periodo)
-    .filter(v => v.estado !== 'Anulado' && v.tipo_documento !== 'PF')
+    .filter(v => isVendaFiscal(v))
     .reduce((s, v) => s + v.total_com_iva * (v.tipo_documento === 'NC' ? -1 : 1), 0);
   const comprasTotaisPeriodo = getCompras(periodo)
     .filter(c => c.estado !== 'Cancelado')

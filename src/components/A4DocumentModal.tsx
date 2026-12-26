@@ -30,12 +30,38 @@ export interface DocumentItem {
 export interface A4DocumentModalProps {
   isOpen: boolean;
   onClose: () => void;
-  tipoDocumento: 'fatura' | 'factura_recibo' | 'recibo' | 'proforma' | 'compra' | 'caixa';
+  tipoDocumento:
+    | 'fatura'
+    | 'factura_recibo'
+    | 'recibo'
+    | 'proforma'
+    | 'compra'
+    | 'caixa'
+    | 'nota_credito'
+    | 'nota_debito'
+    | 'guia_remessa'
+    | 'guia_transporte'
+    | 'venda_dinheiro';
   numeroDocumento: string;
   dataEmissao: string;
   dataVencimento?: string;
-  estadoPagamento?: 'Cobrado' | 'Pago' | 'Pendente' | 'Cancelado';
+  estadoPagamento?: 'Cobrado' | 'Pago' | 'Pendente' | 'Parcial' | 'Cancelado' | 'Anulado';
   metodoPagamento?: string;
+  hashControloOverride?: string;
+  motivoAnulacao?: string;
+  docOrigemNumero?: string;
+  localCarga?: string;
+  localDescarga?: string;
+  matriculaViatura?: string;
+  pagamentos?: Array<{
+    recibo_numero: string;
+    data: string;
+    valor: number;
+    metodo: string;
+    referencia?: string;
+  }>;
+  valorPago?: number;
+  saldoPendente?: number;
 
   // Dados do Emitente (Empresa)
   empresa: {
@@ -87,7 +113,16 @@ export default function A4DocumentModal({
   valorBase,
   valorIvaTotal,
   valorTotalGeral,
-  observacoes
+  observacoes,
+  hashControloOverride,
+  motivoAnulacao,
+  docOrigemNumero,
+  localCarga,
+  localDescarga,
+  matriculaViatura,
+  pagamentos,
+  valorPago,
+  saldoPendente
 }: A4DocumentModalProps) {
   if (!isOpen) return null;
 
@@ -109,10 +144,20 @@ export default function A4DocumentModal({
         return 'FACTURA';
       case 'factura_recibo':
         return 'FACTURA-RECIBO';
+      case 'venda_dinheiro':
+        return 'VENDA A DINHEIRO';
       case 'recibo':
         return 'RECIBO DE LIQUIDAÇÃO';
       case 'proforma':
         return 'FACTURA PROFORMA';
+      case 'nota_credito':
+        return 'NOTA DE CRÉDITO';
+      case 'nota_debito':
+        return 'NOTA DE DÉBITO';
+      case 'guia_remessa':
+        return 'GUIA DE REMESSA';
+      case 'guia_transporte':
+        return 'GUIA DE TRANSPORTE';
       case 'compra':
         return 'FACTURA DE COMPRA / V/FACTURA';
       case 'caixa':
@@ -125,10 +170,15 @@ export default function A4DocumentModal({
   const isRecibo =
     tipoDocumento === 'recibo' ||
     tipoDocumento === 'caixa' ||
-    tipoDocumento === 'factura_recibo';
+    tipoDocumento === 'factura_recibo' ||
+    tipoDocumento === 'venda_dinheiro';
+
+  const isAnulado = estadoPagamento === 'Anulado' || estadoPagamento === 'Cancelado';
+  const isGuia = tipoDocumento === 'guia_remessa' || tipoDocumento === 'guia_transporte';
 
   const isLiquidado =
-    estadoPagamento === 'Cobrado' || estadoPagamento === 'Pago' || tipoDocumento === 'recibo' || tipoDocumento === 'caixa';
+    !isAnulado &&
+    (estadoPagamento === 'Cobrado' || estadoPagamento === 'Pago' || tipoDocumento === 'recibo' || tipoDocumento === 'caixa');
 
   const totalDescontos = itens.reduce((acc, item) => {
     const bruto = item.quantidade * item.precoUnitario;
@@ -136,8 +186,25 @@ export default function A4DocumentModal({
     return acc + desc;
   }, 0);
 
-  const hashControlo = computeDocumentHashCode(numeroDocumento, valorTotalGeral, empresa.nuit);
-  const effectiveIvaRate = valorBase > 0 && valorIvaTotal > 0 ? Math.round((valorIvaTotal / valorBase) * 100) : 0;
+  const ivaBreakdownMap = new Map<number, { incidencia: number; imposto: number }>();
+  if (itens && itens.length > 0) {
+    itens.forEach(item => {
+      const tx = Number(item.taxaIva) || 0;
+      const prev = ivaBreakdownMap.get(tx) || { incidencia: 0, imposto: 0 };
+      ivaBreakdownMap.set(tx, {
+        incidencia: Number((prev.incidencia + (Number(item.subtotal) || 0)).toFixed(2)),
+        imposto: Number((prev.imposto + (Number(item.valorIva) || 0)).toFixed(2))
+      });
+    });
+  } else {
+    const eff = valorBase > 0 && valorIvaTotal > 0 ? Math.round((valorIvaTotal / valorBase) * 100) : 0;
+    ivaBreakdownMap.set(eff, { incidencia: valorBase, imposto: valorIvaTotal });
+  }
+  const ivaBreakdown = Array.from(ivaBreakdownMap.entries())
+    .sort((a, b) => b[0] - a[0])
+    .map(([taxa, vals]) => ({ taxa, ...vals }));
+
+  const hashControlo = hashControloOverride || computeDocumentHashCode(numeroDocumento, valorTotalGeral, empresa.nuit);
 
   return (
     <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-xs flex items-start justify-center p-2 sm:p-4 md:p-6 z-50 overflow-y-auto print:p-0 print:bg-white print:static print:inset-auto">
@@ -352,8 +419,32 @@ export default function A4DocumentModal({
               </div>
             </div>
 
-            {/* 3. DECLARAÇÃO DE QUITAÇÃO (PARA RECIBOS / FACTURA-RECIBO) */}
-            {isRecibo && (
+            {/* 3. FAIXA DE ANULAÇÃO / TRANSPORTE / DECLARAÇÃO DE QUITAÇÃO */}
+            {isAnulado && (
+              <div className="p-3 bg-rose-50 border border-rose-300 text-[10.5px] text-rose-900 a4-avoid-break">
+                <span className="font-bold uppercase text-[10px] block">
+                  Documento Anulado — Sem Efeito Fiscal de Cobrança
+                </span>
+                {motivoAnulacao && <p className="mt-0.5">Motivo: {motivoAnulacao}</p>}
+              </div>
+            )}
+
+            {isGuia && (localCarga || localDescarga || matriculaViatura) && (
+              <div className="p-2.5 bg-slate-50 border border-slate-300 text-[10px] text-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-2 a4-avoid-break">
+                <div><span className="font-bold uppercase text-[9px] text-slate-500 block">Local de Carga</span>{localCarga || 'Instalações do Emitente'}</div>
+                <div><span className="font-bold uppercase text-[9px] text-slate-500 block">Local de Descarga</span>{localDescarga || 'Morada do Destinatário'}</div>
+                <div><span className="font-bold uppercase text-[9px] text-slate-500 block">Viatura / Matrícula</span><span className="font-mono">{matriculaViatura || 'N/D'}</span></div>
+              </div>
+            )}
+
+            {docOrigemNumero && (
+              <div className="px-3 py-1.5 bg-slate-50 border border-slate-200 text-[10px] text-slate-700 a4-avoid-break">
+                <span className="font-semibold text-slate-900">Documento de Origem / Referência:</span>{' '}
+                <span className="font-mono font-bold">{docOrigemNumero}</span>
+              </div>
+            )}
+
+            {isRecibo && !isAnulado && (
               <div className="p-3 bg-slate-50 border border-slate-300 text-[10.5px] text-slate-800 leading-relaxed a4-avoid-break">
                 <span className="font-bold text-slate-950 uppercase text-[10px] block mb-0.5">
                   Declaração de Recebimento &amp; Quitação
@@ -361,9 +452,31 @@ export default function A4DocumentModal({
                 Recebemos de <span className="font-bold uppercase">{entidade.nome}</span> (NUIT:{' '}
                 <span className="font-mono">{entidade.nuit || 'N/A'}</span>) a quantia total de{' '}
                 <span className="font-mono tabular-nums font-bold text-slate-950">
-                  {valorTotalGeral.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT
+                  {(valorPago !== undefined && tipoDocumento === 'recibo' ? valorPago : valorTotalGeral).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT
                 </span>{' '}
-                (<span className="italic">{numeroParaExtenso(valorTotalGeral)}</span>), referente à liquidação integral dos artigos ou serviços abaixo discriminados.
+                (<span className="italic">{numeroParaExtenso(valorPago !== undefined && tipoDocumento === 'recibo' ? valorPago : valorTotalGeral)}</span>), referente à liquidação dos artigos ou serviços abaixo discriminados.
+              </div>
+            )}
+
+            {Array.isArray(pagamentos) && pagamentos.length > 0 && (
+              <div className="border border-slate-300 p-2.5 text-[9.5px] bg-white a4-avoid-break">
+                <p className="font-bold uppercase tracking-wider text-slate-700 mb-1">
+                  Histórico de Recebimentos &amp; Recibos Emitidos
+                </p>
+                <div className="divide-y divide-slate-100 font-mono tabular-nums">
+                  {pagamentos.map((p, idx) => (
+                    <div key={idx} className="py-1 flex flex-wrap justify-between gap-2 text-slate-700">
+                      <span>{p.recibo_numero} · {p.data} · {String(p.metodo || '').replace('_', ' ')}{p.referencia ? ` (Ref: ${p.referencia})` : ''}</span>
+                      <span className="font-bold text-slate-900">{Number(p.valor).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT</span>
+                    </div>
+                  ))}
+                  {saldoPendente !== undefined && saldoPendente > 0.01 && (
+                    <div className="pt-1 flex justify-between font-bold text-amber-900">
+                      <span className="font-sans">Saldo ainda em dívida:</span>
+                      <span>{saldoPendente.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT</span>
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 
@@ -439,18 +552,26 @@ export default function A4DocumentModal({
                       <th className="py-1 px-2 text-right">Imposto (MT)</th>
                     </tr>
                   </thead>
-                  <tbody className="font-mono tabular-nums text-slate-800">
-                    <tr>
-                      <td className="py-1.5 px-2 font-sans font-medium">
-                        {effectiveIvaRate > 0 ? `IVA Normal (${effectiveIvaRate}%)` : 'Isento / Não Sujeito'}
-                      </td>
-                      <td className="py-1.5 px-2 text-right">
-                        {valorBase.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })}
-                      </td>
-                      <td className="py-1.5 px-2 text-right font-bold">
-                        {valorIvaTotal.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })}
-                      </td>
-                    </tr>
+                  <tbody className="font-mono tabular-nums text-slate-800 divide-y divide-slate-200">
+                    {ivaBreakdown.map(row => (
+                      <tr key={row.taxa}>
+                        <td className="py-1.5 px-2 font-sans font-medium">
+                          {row.taxa === 16
+                            ? 'IVA Normal (16%)'
+                            : row.taxa === 5
+                            ? 'IVA Reduzido (5%)'
+                            : row.taxa > 0
+                            ? `IVA (${row.taxa}%)`
+                            : 'Isento / Não Sujeito (0%)'}
+                        </td>
+                        <td className="py-1.5 px-2 text-right">
+                          {row.incidencia.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })}
+                        </td>
+                        <td className="py-1.5 px-2 text-right font-bold">
+                          {row.imposto.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })}
+                        </td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>

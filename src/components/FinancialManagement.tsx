@@ -30,7 +30,11 @@ import {
   Lock,
   Users,
   Package,
-  Check
+  Check,
+  Ban,
+  ArrowRightLeft,
+  Warehouse,
+  ReceiptText
 } from 'lucide-react';
 import {
   CompraItem,
@@ -40,10 +44,28 @@ import {
   ApuramentoISPC,
   TerceiroItem,
   ArtigoItem,
+  ArmazemItem,
+  MovimentoStockItem,
+  TipoMovimentoStock,
+  SessaoPosItem,
+  TabelaPrecoItem,
+  PromocaoItem,
+  EncomendaItem,
   TipoDocumentoFiscal,
+  MetodoPagamentoComercial,
   CompanyData,
   RazaoContaMovimento
 } from '../types';
+import VendaEditorModal, { VendaEditorInitialData } from './VendaEditorModal';
+import LiquidarVendaModal from './LiquidarVendaModal';
+import AnularVendaModal from './AnularVendaModal';
+import ContaCorrentePanel from './ContaCorrentePanel';
+import ThermalReceiptModal from './ThermalReceiptModal';
+import PosBalcaoPanel from './PosBalcaoPanel';
+import ArmazensPanel from './ArmazensPanel';
+import TabelasPromocoesPanel from './TabelasPromocoesPanel';
+import EncomendasPanel from './EncomendasPanel';
+import RentabilidadePanel from './RentabilidadePanel';
 import { useToast, useConfirm } from '../context/ToastContext';
 import { ComplianceAssist } from './ComplianceAssist';
 import { PLANO_CONTAS_PGC_MOZAMBIQUE, getPlanoContasComSaldos, getResumoEquilibrioPGC, PgcContaComSaldo, validarEClassificarLancamentoPGC } from '../pgc_mozambique';
@@ -70,6 +92,7 @@ import {
   deleteCaixaItem,
   syncFinancialStores,
   isEmpresaRegimeISPCOrIsento,
+  isDocumentoNaoFiscal,
   getDefaultIvaRateForCompany,
   getProximoNumeroDocumento,
   getRelatorioCustosEDespesas,
@@ -329,16 +352,58 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
   const [showAddCompraModal, setShowAddCompraModal] = useState<boolean>(false);
   const [showAddVendaModal, setShowAddVendaModal] = useState<boolean>(false);
   const [showAddCaixaModal, setShowAddCaixaModal] = useState<boolean>(false);
+  const [vendasView, setVendasView] = useState<'documentos' | 'pos' | 'encomendas' | 'precos' | 'rentabilidade' | 'conta_corrente'>('documentos');
+  const [vendaEditorInitial, setVendaEditorInitial] = useState<VendaEditorInitialData | null>(null);
+  const [vendaToLiquidar, setVendaToLiquidar] = useState<VendaItem | null>(null);
+  const [vendaToAnular, setVendaToAnular] = useState<VendaItem | null>(null);
+  const [armazens, setArmazens] = useState<ArmazemItem[]>([]);
+  const [movimentosStock, setMovimentosStock] = useState<MovimentoStockItem[]>([]);
+  const [sessaoPosAtiva, setSessaoPosAtiva] = useState<SessaoPosItem | null>(null);
+  const [tabelasPreco, setTabelasPreco] = useState<TabelaPrecoItem[]>([]);
+  const [promocoes, setPromocoes] = useState<PromocaoItem[]>([]);
+  const [encomendas, setEncomendas] = useState<EncomendaItem[]>([]);
+  const [thermalState, setThermalState] = useState<{
+    isOpen: boolean;
+    venda?: VendaItem | null;
+    sessaoZ?: SessaoPosItem | null;
+    armazemNome?: string;
+  }>({ isOpen: false });
 
   // Modal A4 Document View
   const [selectedDocA4, setSelectedDocA4] = useState<{
     isOpen: boolean;
-    tipoDocumento: 'fatura' | 'factura_recibo' | 'recibo' | 'proforma' | 'compra' | 'caixa';
+    tipoDocumento:
+      | 'fatura'
+      | 'factura_recibo'
+      | 'recibo'
+      | 'proforma'
+      | 'compra'
+      | 'caixa'
+      | 'nota_credito'
+      | 'nota_debito'
+      | 'guia_remessa'
+      | 'guia_transporte'
+      | 'venda_dinheiro';
     numeroDocumento: string;
     dataEmissao: string;
     dataVencimento?: string;
-    estadoPagamento?: 'Cobrado' | 'Pago' | 'Pendente' | 'Cancelado';
+    estadoPagamento?: 'Cobrado' | 'Pago' | 'Pendente' | 'Parcial' | 'Cancelado' | 'Anulado';
     metodoPagamento?: string;
+    hashControloOverride?: string;
+    motivoAnulacao?: string;
+    docOrigemNumero?: string;
+    localCarga?: string;
+    localDescarga?: string;
+    matriculaViatura?: string;
+    pagamentos?: Array<{
+      recibo_numero: string;
+      data: string;
+      valor: number;
+      metodo: string;
+      referencia?: string;
+    }>;
+    valorPago?: number;
+    saldoPendente?: number;
     entidade: {
       nome: string;
       nuit: string;
@@ -355,52 +420,94 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
   } | null>(null);
 
   const openVendaA4 = (v: VendaItem) => {
-    const tipoDocA4: 'fatura' | 'factura_recibo' | 'recibo' | 'proforma' =
-      v.tipo_documento === 'PF'
+    const td = v.tipo_documento || 'FT';
+    const tipoDocA4: NonNullable<typeof selectedDocA4>['tipoDocumento'] =
+      td === 'PF'
         ? 'proforma'
-        : (v.tipo_documento === 'FR' || v.tipo_documento === 'VD' || (v.estado === 'Cobrado' && !PAYMENTS_MODULE_LOCKED))
+        : td === 'NC'
+        ? 'nota_credito'
+        : td === 'ND'
+        ? 'nota_debito'
+        : td === 'GR'
+        ? 'guia_remessa'
+        : td === 'GT'
+        ? 'guia_transporte'
+        : td === 'VD'
+        ? 'venda_dinheiro'
+        : td === 'FR' || (v.estado === 'Cobrado' && !PAYMENTS_MODULE_LOCKED)
         ? 'factura_recibo'
         : 'fatura';
-    const qty = Math.max(1, Number(v.quantidade) || 1);
-    const unitPrice = Number((v.valor_base / qty).toFixed(2));
+
+    const itensDoc: DocumentItem[] =
+      Array.isArray(v.linhas) && v.linhas.length > 0
+        ? v.linhas.map((l, idx) => ({
+            codigo: l.codigo || `ART-${String(idx + 1).padStart(3, '0')}`,
+            descricao: l.descricao,
+            quantidade: Number(l.quantidade) || 1,
+            unidade: l.unidade || 'Un',
+            precoUnitario: Number(l.preco_unitario) || 0,
+            descontoPercentual: Number(l.desconto_percentual) || 0,
+            taxaIva: Number(l.taxa_iva) || 0,
+            subtotal: Number(l.subtotal_base) || 0,
+            valorIva: Number(l.valor_iva) || 0,
+            totalComIva: Number(l.total_com_iva) || 0
+          }))
+        : (() => {
+            const qty = Math.max(1, Number(v.quantidade) || 1);
+            const unitPrice = Number((v.valor_base / qty).toFixed(2));
+            return [
+              {
+                codigo: td,
+                descricao: v.descricao || 'Venda de Mercadorias / Prestação de Serviços',
+                quantidade: qty,
+                precoUnitario: unitPrice,
+                taxaIva: v.taxa_iva ?? getDefaultIvaRateForCompany(company),
+                subtotal: v.valor_base,
+                valorIva: v.valor_iva,
+                totalComIva: v.total_com_iva
+              }
+            ];
+          })();
+
     setSelectedDocA4({
       isOpen: true,
       tipoDocumento: tipoDocA4,
       numeroDocumento: v.numero_factura || `FT-${v.id.substring(0, 8)}`,
       dataEmissao: v.data,
-      dataVencimento: v.data,
+      dataVencimento: v.data_vencimento || v.data,
       estadoPagamento: (v.estado as any) || 'Pendente',
-      metodoPagamento: PAYMENTS_MODULE_LOCKED
-        ? 'Facturação (Pagamentos Bloqueados)'
-        : (v.metodo_recebimento || 'Transferência Bancária').replace('_', ' '),
+      metodoPagamento: (v.metodo_recebimento || 'Transferência Bancária').replace('_', ' '),
+      hashControloOverride: v.hash_controlo,
+      motivoAnulacao: v.motivo_anulacao,
+      docOrigemNumero: v.doc_origem_numero,
+      localCarga: v.local_carga,
+      localDescarga: v.local_descarga,
+      matriculaViatura: v.matricula_viatura,
+      pagamentos: v.pagamentos,
+      valorPago: v.valor_pago,
+      saldoPendente: v.saldo_pendente,
       entidade: {
         nome: v.cliente,
         nuit: v.nuit_cliente || 'Consumidor Final',
         tipo: 'Cliente'
       },
-      itens: [
-        {
-          codigo: v.tipo_documento || 'FT',
-          descricao: v.descricao || 'Venda de Mercadorias / Prestação de Serviços',
-          quantidade: qty,
-          precoUnitario: unitPrice,
-          taxaIva: v.taxa_iva ?? getDefaultIvaRateForCompany(company),
-          subtotal: v.valor_base,
-          valorIva: v.valor_iva,
-          totalComIva: v.total_com_iva
-        }
-      ],
+      itens: itensDoc,
       valorBase: v.valor_base,
       valorIvaTotal: v.valor_iva,
       valorTotalGeral: v.total_com_iva,
       observacoes:
-        v.tipo_documento === 'PF'
+        v.observacoes ||
+        (td === 'PF'
           ? 'Documento Pró-Forma para efeitos de orçamentação. Não serve de documento fiscal de cobrança.'
-          : v.tipo_documento === 'NC'
+          : td === 'GR' || td === 'GT'
+          ? 'Documento de circulação / entrega de mercadorias. Sem efeito de factura fiscal.'
+          : td === 'NC'
           ? 'Nota de Crédito / Regularização fiscal emitida segundo o PGC-NIRF de Moçambique.'
+          : td === 'ND'
+          ? 'Nota de Débito emitida segundo o PGC-NIRF de Moçambique.'
           : v.recibo_numero
-          ? `Venda liquidada (${v.recibo_numero}) e contabilizada segundo o PGC-NIRF de Moçambique.`
-          : 'Venda registada e integradamente contabilizada segundo o PGC-NIRF de Moçambique.'
+          ? `Documento com recebimento registado (${v.recibo_numero}) segundo o PGC-NIRF de Moçambique.`
+          : 'Documento comercial contabilizado segundo o PGC-NIRF de Moçambique.')
     });
   };
 
@@ -524,7 +631,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
   });
 
   // Form States - Cadastros MPME (Terceiros & Artigos)
-  const [cadastroView, setCadastroView] = useState<'terceiros' | 'artigos'>('terceiros');
+  const [cadastroView, setCadastroView] = useState<'terceiros' | 'artigos' | 'armazens'>('terceiros');
   const [formTerceiro, setFormTerceiro] = useState({
     tipo: 'Cliente' as TerceiroItem['tipo'],
     nome: '',
@@ -571,24 +678,8 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
     setShowAddCompraModal(true);
   };
 
-  const openNewVendaModal = () => {
-    const tipoIni: TipoDocumentoFiscal = PAYMENTS_MODULE_LOCKED ? 'FT' : 'FR';
-    setFormVenda({
-      cliente: '',
-      nuit_cliente: '',
-      tipo_documento: tipoIni,
-      numero_factura: getProximoNumeroDocumento(tipoIni, 'venda'),
-      data: new Date().toISOString().split('T')[0],
-      descricao: '',
-      categoria: 'Servicos',
-      terceiro_id: '',
-      artigo_id: '',
-      quantidade: 1,
-      valor_base: 0,
-      taxa_iva: defaultTaxRate,
-      estado: PAYMENTS_MODULE_LOCKED ? 'Pendente' : 'Cobrado',
-      metodo_recebimento: 'Transferencia_Bancaria'
-    });
+  const openNewVendaModal = (initial?: VendaEditorInitialData) => {
+    setVendaEditorInitial(initial || null);
     setShowAddVendaModal(true);
   };
 
@@ -623,14 +714,20 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
     try {
       await syncActiveFirebaseToken(isRetryAfter401);
       const headers = getAuthHeaders();
-      const [compRes, vendRes, cxRes, ivaRes, terRes, artRes, ispcRes] = await Promise.all([
+      const [compRes, vendRes, cxRes, ivaRes, terRes, artRes, ispcRes, armRes, movRes, posRes, tplRes, prmRes, encRes] = await Promise.all([
         fetch(`/api/compras?periodo=${encodeURIComponent(selectedPeriod)}`, { headers }).catch(() => null),
         fetch(`/api/vendas?periodo=${encodeURIComponent(selectedPeriod)}`, { headers }).catch(() => null),
         fetch(`/api/caixa?periodo=${encodeURIComponent(selectedPeriod)}`, { headers }).catch(() => null),
         fetch(`/api/financeiro/apuramento-iva?periodo=${encodeURIComponent(selectedPeriod)}`, { headers }).catch(() => null),
         fetch('/api/terceiros', { headers }).catch(() => null),
         fetch('/api/artigos', { headers }).catch(() => null),
-        fetch(`/api/financeiro/apuramento-ispc?periodo=${encodeURIComponent(selectedPeriod)}`, { headers }).catch(() => null)
+        fetch(`/api/financeiro/apuramento-ispc?periodo=${encodeURIComponent(selectedPeriod)}`, { headers }).catch(() => null),
+        fetch('/api/armazens', { headers }).catch(() => null),
+        fetch('/api/stock/movimentos', { headers }).catch(() => null),
+        fetch('/api/pos/sessao-ativa', { headers }).catch(() => null),
+        fetch('/api/tabelas-preco', { headers }).catch(() => null),
+        fetch('/api/promocoes', { headers }).catch(() => null),
+        fetch('/api/encomendas', { headers }).catch(() => null)
       ]);
 
       const coreResponses = [compRes, vendRes, cxRes, ivaRes, terRes, artRes];
@@ -652,13 +749,25 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
         const terList: TerceiroItem[] = await terRes.json();
         const artList: ArtigoItem[] = await artRes.json();
         const ispcObj = isJson(ispcRes) ? await ispcRes.json() : getApuramentoISPC(selectedPeriod);
+        const armList: ArmazemItem[] = isJson(armRes) ? await armRes.json() : [];
+        const movList: MovimentoStockItem[] = isJson(movRes) ? await movRes.json() : [];
+        const posObj: SessaoPosItem | null = isJson(posRes) ? await posRes.json() : null;
+        const tplList: TabelaPrecoItem[] = isJson(tplRes) ? await tplRes.json() : [];
+        const prmList: PromocaoItem[] = isJson(prmRes) ? await prmRes.json() : [];
+        const encList: EncomendaItem[] = isJson(encRes) ? await encRes.json() : [];
 
         syncFinancialStores({
           compras: compList,
           vendas: vendList,
           caixa: cxList,
           terceiros: terList,
-          artigos: artList
+          artigos: artList,
+          armazens: armList,
+          movimentosStock: movList,
+          sessoesPos: posObj ? [posObj] : undefined,
+          tabelasPreco: tplList,
+          promocoes: prmList,
+          encomendas: encList
         });
 
         setCompras(compList);
@@ -668,6 +777,12 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
         setTerceiros(terList);
         setArtigos(artList);
         setApuramentoIspc(ispcObj);
+        setArmazens(armList);
+        setMovimentosStock(movList);
+        setSessaoPosAtiva(posObj);
+        setTabelasPreco(tplList);
+        setPromocoes(prmList);
+        setEncomendas(encList);
         return {
           ok: true,
           compras: Array.isArray(compList) ? compList : [],
@@ -876,34 +991,385 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
     }
   };
 
-  // One-click Liquidação (Emitir Recibo RC / PG)
-  const handleLiquidarVenda = async (v: VendaItem) => {
-    if (PAYMENTS_MODULE_LOCKED) {
-      showError(PAYMENTS_LOCKED_MESSAGE);
-      return;
+  // Submit do novo editor multi-linhas
+  const handleSubmitVendaEditor = async (payload: any): Promise<boolean> => {
+    const res = await fetchFinancialWithRetry('/api/vendas', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const isJson = (res.headers.get('content-type') || '').includes('application/json');
+    if (!isJson) {
+      throw new Error('Resposta inválida do servidor ao emitir documento.');
     }
+    const created = await res.json().catch(() => null);
+    if (!res.ok) {
+      throw new Error(created?.erro || created?.error || 'Não foi possível emitir o documento.');
+    }
+    if (!created?.id) {
+      throw new Error('O servidor não confirmou a gravação do documento.');
+    }
+    const reloaded = await loadFinancialData();
+    if (!reloaded.ok || !reloaded.vendas.some((v) => v.id === created.id)) {
+      throw new Error('Documento emitido, mas não confirmado na recarga do servidor.');
+    }
+    showSuccess(`${created.numero_factura} emitido com sucesso e registado no sistema!`);
+    onFinancialChange?.();
+    return true;
+  };
+
+  // Abre modal de recebimento parcial / misto (emite RC sequencial)
+  const handleLiquidarVenda = (v: VendaItem) => {
+    setVendaToLiquidar(v);
+  };
+
+  const handleConfirmLiquidarVenda = async (
+    vendaId: string,
+    payload: {
+      metodo?: MetodoPagamentoComercial;
+      valor_pago?: number;
+      referencia?: string;
+      data_liquidacao?: string;
+      observacao?: string;
+      pagamentos?: Array<{
+        valor: number;
+        metodo: MetodoPagamentoComercial;
+        referencia?: string;
+        data?: string;
+      }>;
+    }
+  ) => {
+    const res = await fetchFinancialWithRetry(`/api/vendas/${encodeURIComponent(vendaId)}/liquidar`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const isJson = (res.headers.get('content-type') || '').includes('application/json');
+    if (!isJson) throw new Error('Resposta inválida do servidor ao registar recebimento.');
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.erro || data.error || 'Erro ao registar recebimento.');
+    const reloaded = await loadFinancialData();
+    if (!reloaded.ok) throw new Error('Recebimento enviado, mas não confirmado na recarga.');
+    const reciboNum = data?.reciboNumero || data?.venda?.recibo_numero || '';
+    const novoEstado = data?.venda?.estado || 'Cobrado';
+    showSuccess(`Recebimento registado (${reciboNum || 'RC'}) · Estado: ${novoEstado}.`);
+    onFinancialChange?.();
+  };
+
+  const handleConfirmAnularVenda = async (vendaId: string, motivo: string) => {
+    const res = await fetchFinancialWithRetry(`/api/vendas/${encodeURIComponent(vendaId)}/anular`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ motivo })
+    });
+    const isJson = (res.headers.get('content-type') || '').includes('application/json');
+    if (!isJson) throw new Error('Resposta inválida do servidor ao anular documento.');
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.erro || data.error || 'Erro ao anular documento.');
+    await loadFinancialData();
+    showSuccess(`Documento ${data?.venda?.numero_factura || ''} anulado com registo de motivo.`);
+    onFinancialChange?.();
+  };
+
+  const handleConverterVenda = async (v: VendaItem, tipoDestino: 'FT' | 'FR') => {
+    const confirmed = await confirmAction({
+      title: `Converter em ${tipoDestino}`,
+      message: `Converter ${v.numero_factura} (${v.cliente}) numa ${tipoDestino === 'FR' ? 'Factura-Recibo (FR)' : 'Factura (FT)'} oficial?`,
+      confirmText: `Emitir ${tipoDestino}`,
+      variant: 'info'
+    });
+    if (!confirmed) return;
     try {
-      const res = await fetchFinancialWithRetry(`/api/vendas/${encodeURIComponent(v.id)}/liquidar`, {
+      const res = await fetchFinancialWithRetry(`/api/vendas/${encodeURIComponent(v.id)}/converter`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ metodo: v.metodo_recebimento || 'Transferencia_Bancaria' })
+        body: JSON.stringify({ tipo_destino: tipoDestino, periodo: selectedPeriod })
       });
-      const isJson = (res.headers.get('content-type') || '').includes('application/json');
-      if (!isJson) {
-        throw new Error('Resposta inválida do servidor ao liquidar fatura.');
-      }
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.erro || data.error || 'Erro ao liquidar fatura.');
-      const reloaded = await loadFinancialData();
-      if (!reloaded.ok) {
-        throw new Error('Liquidação enviada, mas não confirmada na recarga do servidor.');
-      }
-      const reciboNum = data?.venda?.recibo_numero || '';
-      showSuccess(`Factura ${v.numero_factura} liquidada com sucesso (${reciboNum || 'RC'}) e lançada em Caixa!`);
+      if (!res.ok) throw new Error(data.erro || data.error || 'Erro ao converter documento.');
+      await loadFinancialData();
+      showSuccess(`${v.numero_factura} convertido em ${data?.venda?.numero_factura || tipoDestino}!`);
       onFinancialChange?.();
     } catch (err: any) {
-      showError(err.message || 'Erro ao liquidar venda.');
+      showError(err?.message || 'Erro ao converter documento.');
     }
+  };
+
+  const handleEmitirNotaRect = (v: VendaItem, tipo: 'NC' | 'ND') => {
+    openNewVendaModal({
+      tipo_documento: tipo,
+      cliente: v.cliente,
+      nuit_cliente: v.nuit_cliente,
+      terceiro_id: v.terceiro_id,
+      doc_origem_id: v.id,
+      doc_origem_numero: v.numero_factura,
+      categoria: v.categoria,
+      linhas:
+        Array.isArray(v.linhas) && v.linhas.length > 0
+          ? v.linhas.map(l => ({ ...l }))
+          : [
+              {
+                descricao: v.descricao,
+                quantidade: Number(v.quantidade) || 1,
+                preco_unitario: Number((v.valor_base / Math.max(1, Number(v.quantidade) || 1)).toFixed(2)),
+                taxa_iva: v.taxa_iva
+              }
+            ],
+      observacoes: `${tipo === 'NC' ? 'Regularização por Nota de Crédito' : 'Acréscimo por Nota de Débito'} ref. ${v.numero_factura}`
+    });
+  };
+
+  // Fase 2 Handlers: POS Rápido & Multi-Armazém
+  const handleEmitPosSale = async (payload: any): Promise<VendaItem | null> => {
+    const res = await fetchFinancialWithRetry('/api/vendas', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.erro || data.error || 'Erro ao emitir venda no POS.');
+    await loadFinancialData();
+    onFinancialChange?.();
+    return data as VendaItem;
+  };
+
+  const handleAbrirSessaoPos = async (payload: {
+    armazem_id: string;
+    operador: string;
+    fundo_maneio: number;
+  }) => {
+    const res = await fetchFinancialWithRetry('/api/pos/sessoes/abrir', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showError(data.erro || data.error || 'Erro ao abrir sessão POS.');
+      return;
+    }
+    setSessaoPosAtiva(data);
+    showSuccess(`Sessão ${data.numero_sessao} aberta com sucesso!`);
+  };
+
+  const handleFecharSessaoPos = async (
+    sessaoId: string,
+    payload: { valor_contado: number; observacoes?: string }
+  ): Promise<SessaoPosItem | null> => {
+    const res = await fetchFinancialWithRetry(`/api/pos/sessoes/${encodeURIComponent(sessaoId)}/fechar`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showError(data.erro || data.error || 'Erro ao fechar sessão POS.');
+      return null;
+    }
+    setSessaoPosAtiva(null);
+    showSuccess(`Sessão ${data.numero_sessao} fechada (Fecho Z pronto)!`);
+    return data as SessaoPosItem;
+  };
+
+  const handleCreateArmazem = async (payload: {
+    codigo?: string;
+    nome: string;
+    localizacao?: string;
+    responsavel?: string;
+    padrao?: boolean;
+  }) => {
+    const res = await fetchFinancialWithRetry('/api/armazens', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.erro || data.error || 'Erro ao criar armazém.');
+    await loadFinancialData();
+    showSuccess(`Armazém "${data.nome}" criado!`);
+  };
+
+  const handleDeleteArmazem = async (id: string) => {
+    try {
+      const res = await fetchFinancialWithRetry(`/api/armazens/${encodeURIComponent(id)}`, {
+        method: 'DELETE'
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.erro || data.error || 'Erro ao eliminar armazém.');
+      await loadFinancialData();
+      showSuccess('Armazém eliminado.');
+    } catch (err: any) {
+      showError(err?.message || 'Não foi possível eliminar o armazém.');
+    }
+  };
+
+  const handleRegistarMovimentoStock = async (payload: {
+    tipo: TipoMovimentoStock;
+    artigo_id: string;
+    quantidade: number;
+    armazem_origem_id?: string;
+    armazem_destino_id?: string;
+    motivo: string;
+  }) => {
+    const res = await fetchFinancialWithRetry('/api/stock/movimento', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.erro || data.error || 'Erro ao registar movimento.');
+    await loadFinancialData();
+    showSuccess(`Movimento (${data.tipo}) registado com sucesso!`);
+  };
+
+  // Fase 3 Handlers: Tabelas de Preços, Promoções & Encomendas
+  const handleCreateTabelaPreco = async (payload: Omit<TabelaPrecoItem, 'id' | 'created_at' | 'codigo'> & { codigo?: string }) => {
+    const res = await fetchFinancialWithRetry('/api/tabelas-preco', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showError(data.erro || data.error || 'Erro ao criar tabela de preços.');
+      throw new Error(data.erro || data.error || 'Erro ao criar tabela de preços.');
+    }
+    await loadFinancialData();
+    showSuccess(`Tabela "${data.nome}" criada!`);
+  };
+
+  const handleUpdateTabelaPreco = async (id: string, payload: Partial<TabelaPrecoItem>) => {
+    const res = await fetchFinancialWithRetry(`/api/tabelas-preco/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showError(data.erro || data.error || 'Erro ao atualizar tabela.');
+      throw new Error(data.erro || data.error || 'Erro ao atualizar tabela.');
+    }
+    await loadFinancialData();
+    showSuccess('Tabela de preços atualizada.');
+  };
+
+  const handleDeleteTabelaPreco = async (id: string) => {
+    try {
+      const res = await fetchFinancialWithRetry(`/api/tabelas-preco/${encodeURIComponent(id)}`, {
+        method: 'DELETE'
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.erro || data.error || 'Erro ao eliminar tabela.');
+      await loadFinancialData();
+      showSuccess('Tabela de preços eliminada.');
+    } catch (err: any) {
+      showError(err?.message || 'Não foi possível eliminar a tabela.');
+    }
+  };
+
+  const handleCreatePromocao = async (payload: Omit<PromocaoItem, 'id' | 'created_at'>) => {
+    const res = await fetchFinancialWithRetry('/api/promocoes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showError(data.erro || data.error || 'Erro ao criar promoção.');
+      throw new Error(data.erro || data.error || 'Erro ao criar promoção.');
+    }
+    await loadFinancialData();
+    showSuccess(`Promoção "${data.nome}" criada!`);
+  };
+
+  const handleUpdatePromocao = async (id: string, payload: Partial<PromocaoItem>) => {
+    const res = await fetchFinancialWithRetry(`/api/promocoes/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showError(data.erro || data.error || 'Erro ao atualizar promoção.');
+      throw new Error(data.erro || data.error || 'Erro ao atualizar promoção.');
+    }
+    await loadFinancialData();
+    showSuccess('Promoção atualizada.');
+  };
+
+  const handleDeletePromocao = async (id: string) => {
+    try {
+      const res = await fetchFinancialWithRetry(`/api/promocoes/${encodeURIComponent(id)}`, {
+        method: 'DELETE'
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.erro || data.error || 'Erro ao eliminar promoção.');
+      await loadFinancialData();
+      showSuccess('Promoção eliminada.');
+    } catch (err: any) {
+      showError(err?.message || 'Não foi possível eliminar a promoção.');
+    }
+  };
+
+  const handleCreateEncomenda = async (payload: any) => {
+    const res = await fetchFinancialWithRetry('/api/encomendas', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showError(data.erro || data.error || 'Erro ao registar orçamento/encomenda.');
+      throw new Error(data.erro || data.error || 'Erro ao registar orçamento/encomenda.');
+    }
+    await loadFinancialData();
+    showSuccess(`Documento ${data.numero_encomenda} registado!`);
+  };
+
+  const handleUpdateEncomenda = async (id: string, payload: Partial<EncomendaItem>) => {
+    try {
+      const res = await fetchFinancialWithRetry(`/api/encomendas/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.erro || data.error || 'Erro ao atualizar documento.');
+      await loadFinancialData();
+      showSuccess('Estado atualizado.');
+    } catch (err: any) {
+      showError(err?.message || 'Erro ao atualizar documento.');
+    }
+  };
+
+  const handleDeleteEncomenda = async (id: string) => {
+    try {
+      const res = await fetchFinancialWithRetry(`/api/encomendas/${encodeURIComponent(id)}`, {
+        method: 'DELETE'
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.erro || data.error || 'Erro ao eliminar documento.');
+      await loadFinancialData();
+      showSuccess('Documento eliminado.');
+    } catch (err: any) {
+      showError(err?.message || 'Erro ao eliminar documento.');
+    }
+  };
+
+  const handleConverterEncomenda = async (id: string, tipoDestino: 'FT' | 'FR' | 'PF' | 'GR') => {
+    const res = await fetchFinancialWithRetry(`/api/encomendas/${encodeURIComponent(id)}/converter`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tipo_destino: tipoDestino })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showError(data.erro || data.error || 'Erro ao converter encomenda.');
+      throw new Error(data.erro || data.error || 'Erro ao converter encomenda.');
+    }
+    await loadFinancialData();
+    showSuccess(`Convertido em ${data?.venda?.numero_factura || tipoDestino}!`);
+    onFinancialChange?.();
   };
 
   const handleLiquidarCompra = async (c: CompraItem) => {
@@ -1191,7 +1657,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
   const totalGeralCompras = comprasValidas.reduce((acc, curr) => acc + curr.total_com_iva * multC(curr), 0);
 
   const multV = (v: VendaItem) => (v.tipo_documento === 'NC' ? -1 : 1);
-  const vendasFiscaisValidas = vendas.filter(v => v.estado !== 'Anulado' && v.tipo_documento !== 'PF');
+  const vendasFiscaisValidas = vendas.filter(v => v.estado !== 'Anulado' && !isDocumentoNaoFiscal(v.tipo_documento));
   const totalVendasBase = vendasFiscaisValidas.reduce((acc, curr) => acc + curr.valor_base * multV(curr), 0);
   const totalIvaVendas = vendasFiscaisValidas.reduce((acc, curr) => acc + curr.valor_iva * multV(curr), 0);
   const totalGeralVendas = vendasFiscaisValidas.reduce((acc, curr) => acc + curr.total_com_iva * multV(curr), 0);
@@ -1296,7 +1762,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
             </button>
           ) : activeSubTab === 'vendas' ? (
             <button
-              onClick={openNewVendaModal}
+              onClick={() => openNewVendaModal()}
               className="px-4 py-2.5 bg-emerald-800 hover:bg-emerald-900 text-white font-bold rounded-xl text-xs flex items-center gap-2 transition-all shadow-md cursor-pointer"
             >
               <Plus size={16} />
@@ -1313,7 +1779,7 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
           ) : (
             <>
               <button
-                onClick={openNewVendaModal}
+                onClick={() => openNewVendaModal()}
                 className="px-4 py-2.5 bg-emerald-800 hover:bg-emerald-900 text-white font-bold rounded-xl text-xs flex items-center gap-2 transition-all shadow-md cursor-pointer"
               >
                 <Plus size={16} />
@@ -1733,198 +2199,405 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
             </div>
           )}
 
-          {/* TAB 2: VENDAS & IVA LIQUIDADO */}
+          {/* TAB 2: VENDAS & FACTURAÇÃO PROFISSIONAL */}
           {activeSubTab === 'vendas' && (
-            <div className="space-y-6">
-              {/* KPIs Vendas */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div className="bg-white rounded-2xl p-5 border border-slate-100 shadow-xs space-y-2">
-                  <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">Total Facturação Base</span>
-                  <p className="text-2xl font-black text-slate-900 font-mono">
-                    {totalVendasBase.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT
-                  </p>
-                  <p className="text-[10px] text-slate-500">Valor das vendas sem IVA</p>
-                </div>
-
-                <div className="bg-white rounded-2xl p-5 border border-amber-200/60 bg-amber-50/20 shadow-xs space-y-2">
-                  <span className="text-[11px] font-bold text-amber-900 uppercase tracking-wider block">IVA Liquidado / Cobrado (16%)</span>
-                  <p className="text-2xl font-black text-amber-900 font-mono">
-                    {totalIvaVendas.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT
-                  </p>
-                  <p className="text-[10px] text-amber-800 font-semibold">Imposto cobrado aos clientes (A entregar à AT)</p>
-                </div>
-
-                <div className="bg-white rounded-2xl p-5 border border-slate-100 shadow-xs space-y-2">
-                  <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">Total Geral com IVA</span>
-                  <p className="text-2xl font-black text-emerald-800 font-mono">
-                    {totalGeralVendas.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT
-                  </p>
-                  <p className="text-[10px] text-slate-500">Total bruto facturado no período</p>
-                </div>
-              </div>
-
-              {/* Table Vendas */}
-              <div className="bg-white rounded-2xl p-5 shadow-sm border border-slate-100 space-y-4">
-                <div className="flex justify-between items-center">
-                  <h3 className="font-extrabold text-slate-900 text-sm flex items-center gap-2">
-                    <Tag className="text-emerald-800" size={18} />
-                    Registo de Vendas & Facturação a Clientes
-                  </h3>
+            <div className="space-y-5">
+              {/* Segmented switcher: Documentos vs Conta Corrente */}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto flex-nowrap max-w-full">
                   <button
-                    onClick={openNewVendaModal}
-                    className="px-3.5 py-1.5 bg-emerald-800 hover:bg-emerald-900 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+                    type="button"
+                    onClick={() => setVendasView('documentos')}
+                    className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                      vendasView === 'documentos'
+                        ? 'bg-white text-slate-950 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
                   >
-                    <Plus size={14} />
-                    Registar Venda
+                    Documentos ({vendas.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVendasView('pos')}
+                    className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                      vendasView === 'pos'
+                        ? 'bg-white text-emerald-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Balcão POS
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVendasView('encomendas')}
+                    className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                      vendasView === 'encomendas'
+                        ? 'bg-white text-slate-950 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Encomendas ({encomendas.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVendasView('precos')}
+                    className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                      vendasView === 'precos'
+                        ? 'bg-white text-slate-950 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Preços &amp; Promoções
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVendasView('rentabilidade')}
+                    className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                      vendasView === 'rentabilidade'
+                        ? 'bg-white text-slate-950 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Rentabilidade
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVendasView('conta_corrente')}
+                    className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                      vendasView === 'conta_corrente'
+                        ? 'bg-white text-slate-950 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Conta Corrente
                   </button>
                 </div>
 
-                <div className="flex flex-col sm:flex-row gap-2.5 items-center justify-between pb-2 border-b border-slate-100">
-                  <div className="relative w-full sm:w-64">
-                    <Search className="absolute left-3 top-2.5 text-slate-400" size={14} />
-                    <input
-                      type="text"
-                      value={vendasSearch}
-                      onChange={(e) => setVendasSearch(e.target.value)}
-                      placeholder="Filtrar por cliente, NUIT ou factura..."
-                      className="w-full pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:bg-white focus:outline-none focus:border-emerald-600 font-medium"
-                    />
-                  </div>
-                  <div className="flex items-center gap-1.5 w-full sm:w-auto">
-                    {['todos', 'Cobrado', 'Pendente', 'Anulado'].map(st => (
-                      <button
-                        key={st}
-                        onClick={() => setVendasStatusFilter(st)}
-                        className={`px-2.5 py-1 rounded-lg text-[10px] font-bold cursor-pointer transition-colors ${
-                          vendasStatusFilter === st 
-                            ? 'bg-emerald-800 text-white shadow-xs' 
-                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                        }`}
-                      >
-                        {st === 'todos' ? 'Todos os Estados' : st}
-                      </button>
-                    ))}
-                    {(vendasSearch || vendasStatusFilter !== 'todos') && (
-                      <button
-                        onClick={() => { setVendasSearch(''); setVendasStatusFilter('todos'); }}
-                        className="text-[10px] text-slate-400 hover:text-slate-700 underline px-1 cursor-pointer"
-                      >
-                        Limpar
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                <div className="overflow-x-auto border border-slate-100 rounded-xl">
-                  <table className="w-full text-left text-xs">
-                    <thead>
-                      <tr className="bg-slate-50 text-slate-600 font-bold border-b border-slate-100">
-                        <th className="p-3">Doc. / Série</th>
-                        <th className="p-3">Cliente / NUIT</th>
-                        <th className="p-3">Data</th>
-                        <th className="p-3">Descrição da Venda</th>
-                        <th className="p-3 text-right">Valor Base (MT)</th>
-                        <th className="p-3 text-right">IVA (MT)</th>
-                        <th className="p-3 text-right">Total c/ IVA (MT)</th>
-                        <th className="p-3 text-center">Estado / Recibo</th>
-                        <th className="p-3 text-center">Acções</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {vendas
-                        .filter(v => {
-                          if (vendasStatusFilter !== 'todos' && v.estado !== vendasStatusFilter) return false;
-                          if (vendasSearch) {
-                            const q = vendasSearch.toLowerCase();
-                            return (
-                              v.cliente.toLowerCase().includes(q) ||
-                              v.numero_factura.toLowerCase().includes(q) ||
-                              (v.nuit_cliente && v.nuit_cliente.toLowerCase().includes(q)) ||
-                              v.descricao.toLowerCase().includes(q)
-                            );
-                          }
-                          return true;
-                        })
-                        .map(v => (
-                        <tr key={v.id} className="hover:bg-slate-50/80 transition-colors">
-                          <td className="p-3">
-                            <div className="flex items-center gap-1.5">
-                              <span className="px-1.5 py-0.5 rounded bg-slate-900 text-white font-mono text-[9px] font-black">
-                                {v.tipo_documento || 'FT'}
-                              </span>
-                              <span className="font-mono font-bold text-slate-800">{v.numero_factura}</span>
-                            </div>
-                          </td>
-                          <td className="p-3">
-                            <p className="font-bold text-slate-800">{v.cliente}</p>
-                            <p className="text-[10px] text-slate-400 font-mono">NUIT: {v.nuit_cliente || 'N/D'}</p>
-                          </td>
-                          <td className="p-3 font-mono text-slate-600">{v.data}</td>
-                          <td className="p-3 text-slate-700">{v.descricao}</td>
-                          <td className="p-3 text-right font-mono text-slate-700">{v.valor_base.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })}</td>
-                          <td className="p-3 text-right font-mono font-bold text-amber-900">{v.valor_iva.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })}</td>
-                          <td className="p-3 text-right font-mono font-extrabold text-slate-900">{v.total_com_iva.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })}</td>
-                          <td className="p-3 text-center">
-                            <div className="flex flex-col items-center gap-0.5">
-                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                v.tipo_documento === 'PF'
-                                  ? 'bg-indigo-50 text-indigo-800 border border-indigo-200'
-                                  : v.estado === 'Cobrado'
-                                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                                  : v.estado === 'Pendente'
-                                  ? 'bg-amber-50 text-amber-800 border border-amber-200'
-                                  : 'bg-rose-50 text-rose-700 border border-rose-200'
-                              }`}>
-                                {v.tipo_documento === 'PF' ? 'Pró-Forma' : v.estado}
-                              </span>
-                              {v.recibo_numero && (
-                                <span className="text-[9px] font-mono text-emerald-700 font-bold">{v.recibo_numero}</span>
-                              )}
-                            </div>
-                          </td>
-                          <td className="p-3 text-center">
-                            <div className="flex items-center justify-center gap-1.5">
-                              {v.estado === 'Pendente' && v.tipo_documento !== 'PF' && !PAYMENTS_MODULE_LOCKED && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleLiquidarVenda(v)}
-                                  className="px-2 py-1 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
-                                  title="Liquidar Factura & Emitir Recibo (RC)"
-                                >
-                                  <Check size={12} />
-                                  <span>Liquidar RC</span>
-                                </button>
-                              )}
-                              <button
-                                onClick={() => openVendaA4(v)}
-                                className="px-2 py-1 bg-blue-900 hover:bg-blue-950 text-white rounded-lg text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
-                                title="Visualizar / Imprimir Documento A4"
-                              >
-                                <Printer size={12} />
-                                <span>A4</span>
-                              </button>
-                              <button
-                                onClick={() => handleDeleteVenda(v.id)}
-                                className="p-1 text-slate-400 hover:text-rose-600 transition-colors cursor-pointer"
-                                title="Eliminar Venda"
-                              >
-                                <Trash2 size={14} />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
-                      {vendas.length === 0 && (
-                        <tr>
-                          <td colSpan={9} className="p-8 text-center text-slate-400 text-xs italic">
-                            Nenhuma venda emitida no período seleccionado.
-                          </td>
-                        </tr>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => openNewVendaModal()}
+                  className="px-4 py-2 bg-blue-900 hover:bg-blue-950 text-white font-semibold rounded-lg text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Plus size={14} />
+                  <span>Emitir Documento</span>
+                </button>
               </div>
+
+              {vendasView === 'pos' ? (
+                <PosBalcaoPanel
+                  artigos={artigos}
+                  terceiros={terceiros}
+                  armazens={armazens}
+                  tabelasPreco={tabelasPreco}
+                  promocoes={promocoes}
+                  sessaoAtiva={sessaoPosAtiva}
+                  isRegimeIspc={isRegimeIspc}
+                  defaultTaxRate={defaultTaxRate}
+                  selectedPeriod={selectedPeriod}
+                  onEmitPosSale={handleEmitPosSale}
+                  onAbrirSessao={handleAbrirSessaoPos}
+                  onFecharSessao={handleFecharSessaoPos}
+                  onPrintThermal={(v, armNome) =>
+                    setThermalState({ isOpen: true, venda: v, sessaoZ: null, armazemNome: armNome })
+                  }
+                  onPrintFechoZ={(s) =>
+                    setThermalState({ isOpen: true, venda: null, sessaoZ: s, armazemNome: s.armazem_nome })
+                  }
+                />
+              ) : vendasView === 'encomendas' ? (
+                <EncomendasPanel
+                  encomendas={encomendas}
+                  terceiros={terceiros}
+                  artigos={artigos}
+                  armazens={armazens}
+                  tabelasPreco={tabelasPreco}
+                  promocoes={promocoes}
+                  defaultTaxRate={defaultTaxRate}
+                  selectedPeriod={selectedPeriod}
+                  onCreateEncomenda={handleCreateEncomenda}
+                  onUpdateEncomenda={handleUpdateEncomenda}
+                  onDeleteEncomenda={handleDeleteEncomenda}
+                  onConverterEncomenda={handleConverterEncomenda}
+                />
+              ) : vendasView === 'precos' ? (
+                <TabelasPromocoesPanel
+                  tabelas={tabelasPreco}
+                  promocoes={promocoes}
+                  artigos={artigos}
+                  onCreateTabela={handleCreateTabelaPreco}
+                  onUpdateTabela={handleUpdateTabelaPreco}
+                  onDeleteTabela={handleDeleteTabelaPreco}
+                  onCreatePromocao={handleCreatePromocao}
+                  onUpdatePromocao={handleUpdatePromocao}
+                  onDeletePromocao={handleDeletePromocao}
+                />
+              ) : vendasView === 'rentabilidade' ? (
+                <RentabilidadePanel
+                  vendas={vendas}
+                  artigos={artigos}
+                  selectedPeriod={selectedPeriod}
+                />
+              ) : vendasView === 'conta_corrente' ? (
+                <ContaCorrentePanel
+                  vendas={vendas}
+                  onLiquidarVenda={handleLiquidarVenda}
+                  onOpenVendaA4={openVendaA4}
+                />
+              ) : (
+                <>
+                  {/* KPIs Vendas */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div className="bg-white rounded-xl p-5 border border-slate-200 space-y-1.5">
+                      <span className="text-[11px] font-medium text-slate-500 block">Facturação Base (s/ IVA)</span>
+                      <p className="text-2xl font-bold text-slate-950 font-mono tabular-nums">
+                        {totalVendasBase.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT
+                      </p>
+                      <p className="text-[11px] text-slate-500">Exclui PF, GR, GT e anulados</p>
+                    </div>
+
+                    <div className="bg-white rounded-xl p-5 border border-slate-200 space-y-1.5">
+                      <span className="text-[11px] font-medium text-slate-500 block">IVA Liquidado</span>
+                      <p className="text-2xl font-bold text-amber-900 font-mono tabular-nums">
+                        {totalIvaVendas.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT
+                      </p>
+                      <p className="text-[11px] text-slate-500">Inclui taxas 16%, 5% e estornos NC</p>
+                    </div>
+
+                    <div className="bg-white rounded-xl p-5 border border-slate-200 space-y-1.5">
+                      <span className="text-[11px] font-medium text-slate-500 block">Total Facturado c/ IVA</span>
+                      <p className="text-2xl font-bold text-emerald-800 font-mono tabular-nums">
+                        {totalGeralVendas.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT
+                      </p>
+                      <p className="text-[11px] text-slate-500">Volume fiscal líquido no período</p>
+                    </div>
+                  </div>
+
+                  {/* Table Vendas */}
+                  <div className="bg-white rounded-xl p-5 border border-slate-200 space-y-4">
+                    <div className="flex flex-col sm:flex-row gap-2.5 items-center justify-between pb-3 border-b border-slate-100">
+                      <div className="relative w-full sm:w-72">
+                        <Search className="absolute left-3 top-2.5 text-slate-400" size={14} />
+                        <input
+                          type="text"
+                          value={vendasSearch}
+                          onChange={(e) => setVendasSearch(e.target.value)}
+                          placeholder="Filtrar por cliente, NUIT ou documento..."
+                          className="w-full pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs focus:bg-white focus:outline-none focus:border-blue-900"
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg w-full sm:w-auto">
+                        {['todos', 'Cobrado', 'Parcial', 'Pendente', 'Anulado'].map(st => (
+                          <button
+                            key={st}
+                            type="button"
+                            onClick={() => setVendasStatusFilter(st)}
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                              vendasStatusFilter === st
+                                ? 'bg-white text-slate-950 shadow-xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            {st === 'todos' ? 'Todos' : st}
+                          </button>
+                        ))}
+                        {(vendasSearch || vendasStatusFilter !== 'todos') && (
+                          <button
+                            type="button"
+                            onClick={() => { setVendasSearch(''); setVendasStatusFilter('todos'); }}
+                            className="text-[11px] text-slate-500 hover:text-slate-900 underline px-1.5 cursor-pointer"
+                          >
+                            Limpar
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                      <table className="w-full text-left text-xs border-collapse">
+                        <thead>
+                          <tr className="bg-slate-50 text-slate-600 font-semibold border-b border-slate-200">
+                            <th className="py-2.5 px-3">Documento</th>
+                            <th className="py-2.5 px-3">Cliente / NUIT</th>
+                            <th className="py-2.5 px-3">Data</th>
+                            <th className="py-2.5 px-3">Descrição</th>
+                            <th className="py-2.5 px-3 text-right">Base (MT)</th>
+                            <th className="py-2.5 px-3 text-right">IVA (MT)</th>
+                            <th className="py-2.5 px-3 text-right">Total (MT)</th>
+                            <th className="py-2.5 px-3 text-center">Situação</th>
+                            <th className="py-2.5 px-3 text-center">Acções</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {vendas
+                            .filter(v => {
+                              if (vendasStatusFilter !== 'todos' && v.estado !== vendasStatusFilter) return false;
+                              if (vendasSearch) {
+                                const q = vendasSearch.toLowerCase();
+                                return (
+                                  v.cliente.toLowerCase().includes(q) ||
+                                  v.numero_factura.toLowerCase().includes(q) ||
+                                  (v.nuit_cliente && v.nuit_cliente.toLowerCase().includes(q)) ||
+                                  v.descricao.toLowerCase().includes(q)
+                                );
+                              }
+                              return true;
+                            })
+                            .map(v => {
+                              const td = v.tipo_documento || 'FT';
+                              const naoFiscal = isDocumentoNaoFiscal(td);
+                              const canPay = !naoFiscal && (v.estado === 'Pendente' || v.estado === 'Parcial');
+                              const canCancel = v.estado !== 'Anulado' && td !== 'PF';
+                              const canConvert = naoFiscal && td !== 'RC' && v.estado !== 'Anulado';
+                              const canRectify = !naoFiscal && td !== 'NC' && td !== 'ND' && v.estado !== 'Anulado';
+                              return (
+                                <tr key={v.id} className={`hover:bg-slate-50/80 transition-colors ${v.estado === 'Anulado' ? 'opacity-60' : ''}`}>
+                                  <td className="py-2.5 px-3 whitespace-nowrap">
+                                    <span className="font-mono font-bold text-slate-900">{v.numero_factura}</span>
+                                    {v.doc_origem_numero && (
+                                      <span className="block text-[10px] font-mono text-slate-500">ref. {v.doc_origem_numero}</span>
+                                    )}
+                                  </td>
+                                  <td className="py-2.5 px-3">
+                                    <p className="font-semibold text-slate-900">{v.cliente}</p>
+                                    <p className="text-[11px] text-slate-500 font-mono tabular-nums">NUIT {v.nuit_cliente || 'N/D'}</p>
+                                  </td>
+                                  <td className="py-2.5 px-3 font-mono tabular-nums text-slate-600 whitespace-nowrap">{v.data}</td>
+                                  <td className="py-2.5 px-3 text-slate-700 max-w-[220px] truncate" title={v.descricao}>
+                                    {v.descricao}
+                                    {Array.isArray(v.linhas) && v.linhas.length > 1 && (
+                                      <span className="block text-[10px] text-slate-500">{v.linhas.length} linhas</span>
+                                    )}
+                                  </td>
+                                  <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
+                                    {v.valor_base.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })}
+                                  </td>
+                                  <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
+                                    {v.valor_iva.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })}
+                                  </td>
+                                  <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-slate-950">
+                                    {v.total_com_iva.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })}
+                                    {v.estado === 'Parcial' && v.saldo_pendente !== undefined && (
+                                      <span className="block text-[10px] font-normal text-amber-800">
+                                        Resta {v.saldo_pendente.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })}
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                                    <span
+                                      className={`text-[11px] font-semibold ${
+                                        v.estado === 'Anulado'
+                                          ? 'text-rose-700'
+                                          : naoFiscal
+                                          ? 'text-slate-600'
+                                          : v.estado === 'Cobrado'
+                                          ? 'text-emerald-800'
+                                          : v.estado === 'Parcial'
+                                          ? 'text-blue-900'
+                                          : 'text-amber-800'
+                                      }`}
+                                    >
+                                      {td === 'PF' ? 'Pró-Forma' : td === 'GR' ? 'Guia Rem.' : td === 'GT' ? 'Guia Transp.' : v.estado}
+                                    </span>
+                                    {v.recibo_numero && (
+                                      <span className="block text-[10px] font-mono text-slate-500">{v.recibo_numero}</span>
+                                    )}
+                                  </td>
+                                  <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                                    <div className="inline-flex items-center gap-1">
+                                      {canPay && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleLiquidarVenda(v)}
+                                          className="px-2 py-1 bg-emerald-800 hover:bg-emerald-900 text-white rounded text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors"
+                                          title="Registar recebimento (total ou parcial) e emitir Recibo RC"
+                                        >
+                                          <Check size={12} />
+                                          <span>RC</span>
+                                        </button>
+                                      )}
+                                      {canConvert && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleConverterVenda(v, 'FT')}
+                                          className="px-2 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors"
+                                          title="Converter em Factura (FT)"
+                                        >
+                                          <ArrowRightLeft size={11} />
+                                          <span>FT</span>
+                                        </button>
+                                      )}
+                                      {canRectify && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleEmitirNotaRect(v, 'NC')}
+                                          className="px-1.5 py-1 border border-slate-300 hover:bg-slate-50 text-slate-700 rounded text-[11px] font-semibold cursor-pointer"
+                                          title="Emitir Nota de Crédito (NC) referente a esta factura"
+                                        >
+                                          NC
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setThermalState({
+                                            isOpen: true,
+                                            venda: v,
+                                            sessaoZ: null,
+                                            armazemNome: armazens.find((a) => a.id === v.armazem_id)?.nome
+                                          })
+                                        }
+                                        className="px-2 py-1 border border-slate-300 hover:bg-slate-50 text-slate-800 rounded text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors"
+                                        title="Imprimir Talão Térmico (58mm / 80mm)"
+                                      >
+                                        <ReceiptText size={12} />
+                                        <span>Talão</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => openVendaA4(v)}
+                                        className="px-2 py-1 border border-slate-300 hover:bg-slate-50 text-slate-800 rounded text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors"
+                                        title="Visualizar / Imprimir Documento A4"
+                                      >
+                                        <Printer size={12} />
+                                        <span>A4</span>
+                                      </button>
+                                      {td === 'PF' ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleDeleteVenda(v.id)}
+                                          className="p-1 text-slate-400 hover:text-rose-600 transition-colors cursor-pointer"
+                                          title="Eliminar rascunho Pró-Forma"
+                                        >
+                                          <Trash2 size={14} />
+                                        </button>
+                                      ) : canCancel ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => setVendaToAnular(v)}
+                                          className="p-1 text-slate-400 hover:text-rose-700 transition-colors cursor-pointer"
+                                          title="Anular documento fiscal (com motivo obrigatório)"
+                                        >
+                                          <Ban size={14} />
+                                        </button>
+                                      ) : null}
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          {vendas.length === 0 && (
+                            <tr>
+                              <td colSpan={9} className="p-8 text-center text-slate-400 text-xs">
+                                Nenhum documento emitido no período seleccionado.
+                              </td>
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
           )}
 
@@ -2163,9 +2836,30 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
                   <Package size={15} />
                   Artigos, Serviços & Stock ({artigos.length})
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setCadastroView('armazens')}
+                  className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer transition-all ${
+                    cadastroView === 'armazens'
+                      ? 'bg-slate-900 text-white shadow-sm'
+                      : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <Warehouse size={15} />
+                  Armazéns &amp; Movimentos ({armazens.length})
+                </button>
               </div>
 
-              {cadastroView === 'terceiros' ? (
+              {cadastroView === 'armazens' ? (
+                <ArmazensPanel
+                  armazens={armazens}
+                  artigos={artigos}
+                  movimentos={movimentosStock}
+                  onCreateArmazem={handleCreateArmazem}
+                  onDeleteArmazem={handleDeleteArmazem}
+                  onRegistarMovimento={handleRegistarMovimentoStock}
+                />
+              ) : cadastroView === 'terceiros' ? (
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
                   <form onSubmit={handleSaveTerceiro} className="bg-white rounded-2xl p-5 border border-slate-100 shadow-xs space-y-3 text-xs">
                     <h4 className="font-black text-slate-900 text-sm flex items-center gap-2 border-b border-slate-100 pb-2">
@@ -4068,422 +4762,35 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
         )}
       </AnimatePresence>
 
-      {/* MODAL 2: NOVA VENDA */}
-      <AnimatePresence>
-        {showAddVendaModal && (
-          <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-50 flex items-center justify-center p-4">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-white rounded-3xl p-6 sm:p-8 max-w-xl w-full shadow-2xl space-y-5 max-h-[92vh] overflow-y-auto"
-            >
-              <div className="flex justify-between items-center border-b border-slate-100 pb-3">
-                <h3 className="font-black text-slate-900 text-base flex items-center gap-2">
-                  <Tag className="text-emerald-800" size={20} />
-                  Emitir Documento Comercial ({isRegimeIspc ? 'Regime ISPC / Isento' : 'IVA 16%'})
-                </h3>
-                <button
-                  onClick={() => setShowAddVendaModal(false)}
-                  className="text-slate-400 hover:text-slate-600 text-sm font-bold"
-                >
-                  ✕
-                </button>
-              </div>
+      {/* MODAL 2: EMISSOR MULTI-LINHA DE DOCUMENTOS COMERCIAIS */}
+      <VendaEditorModal
+        isOpen={showAddVendaModal}
+        onClose={() => {
+          setShowAddVendaModal(false);
+          setVendaEditorInitial(null);
+        }}
+        terceiros={terceiros}
+        artigos={artigos}
+        isRegimeIspc={isRegimeIspc}
+        defaultTaxRate={defaultTaxRate}
+        selectedPeriod={selectedPeriod}
+        initialData={vendaEditorInitial}
+        onSubmit={handleSubmitVendaEditor}
+      />
 
-              <form onSubmit={handleSaveVenda} className="space-y-4 text-xs">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Série / Tipo de Documento</label>
-                    <select
-                      value={formVenda.tipo_documento}
-                      onChange={(e) => {
-                        const td = e.target.value as TipoDocumentoFiscal;
-                        setFormVenda({
-                          ...formVenda,
-                          tipo_documento: td,
-                          numero_factura: getProximoNumeroDocumento(td, 'venda'),
-                          estado: td === 'PF' || td === 'FT' ? 'Pendente' : (PAYMENTS_MODULE_LOCKED ? 'Pendente' : 'Cobrado')
-                        });
-                      }}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-xl font-semibold"
-                    >
-                      <option value="FR">FR — Factura-Recibo</option>
-                      <option value="FT">FT — Factura (A Prazo / Conta Corrente)</option>
-                      <option value="VD">VD — Venda a Dinheiro</option>
-                      <option value="PF">PF — Factura Pró-Forma (Orçamento)</option>
-                      <option value="NC">NC — Nota de Crédito</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Filtrar &amp; Selecionar Cliente</label>
-                    <input
-                      type="text"
-                      placeholder="Filtrar cliente por nome/NUIT..."
-                      value={clienteSearch}
-                      onChange={(e) => setClienteSearch(e.target.value)}
-                      className="w-full px-3 py-1.5 mb-1.5 border border-slate-200 rounded-lg text-[11px] bg-slate-50 focus:bg-white focus:outline-none focus:ring-1 focus:ring-emerald-800"
-                    />
-                    <select
-                      value={formVenda.terceiro_id}
-                      onChange={(e) => {
-                        const t = terceiros.find(item => item.id === e.target.value);
-                        if (t) {
-                          setFormVenda({
-                            ...formVenda,
-                            terceiro_id: t.id,
-                            cliente: t.nome,
-                            nuit_cliente: t.nuit || ''
-                          });
-                        } else {
-                          setFormVenda({ ...formVenda, terceiro_id: '' });
-                        }
-                      }}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-xl font-semibold"
-                    >
-                      <option value="">-- Introduzir manualmente --</option>
-                      {terceiros
-                        .filter(t => {
-                          if (t.tipo !== 'Cliente' && t.tipo !== 'Ambos') return false;
-                          if (!clienteSearch.trim()) return true;
-                          const q = normalizeSearchText(clienteSearch);
-                          return (
-                            normalizeSearchText(t.nome).includes(q) ||
-                            normalizeSearchText(t.nuit || '').includes(q)
-                          );
-                        })
-                        .map(t => (
-                          <option key={t.id} value={t.id}>{t.nome} ({t.nuit || 'Sem NUIT'})</option>
-                        ))}
-                    </select>
-                  </div>
-                </div>
+      {/* MODAL 2B: RECEBIMENTO PARCIAL / MISTO (EMISSÃO DE RECIBO RC) */}
+      <LiquidarVendaModal
+        venda={vendaToLiquidar}
+        onClose={() => setVendaToLiquidar(null)}
+        onConfirm={handleConfirmLiquidarVenda}
+      />
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Nome do Cliente *</label>
-                    <input
-                      type="text"
-                      required
-                      list="lista-clientes-erp"
-                      placeholder="Escreva primeiras letras do cliente..."
-                      value={formVenda.cliente}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        const match = terceiros.find(
-                          t => (t.tipo === 'Cliente' || t.tipo === 'Ambos') && normalizeSearchText(t.nome) === normalizeSearchText(val)
-                        );
-                        setFormVenda({
-                          ...formVenda,
-                          cliente: val,
-                          terceiro_id: match ? match.id : formVenda.terceiro_id,
-                          nuit_cliente: match?.nuit ? match.nuit : formVenda.nuit_cliente
-                        });
-                      }}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-800"
-                    />
-                    <datalist id="lista-clientes-erp">
-                      {terceiros
-                        .filter(t => t.tipo === 'Cliente' || t.tipo === 'Ambos')
-                        .map(t => (
-                          <option key={t.id} value={t.nome}>{t.nuit || ''}</option>
-                        ))}
-                    </datalist>
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">NUIT do Cliente</label>
-                    <input
-                      type="text"
-                      placeholder="Ex: 400555666"
-                      value={formVenda.nuit_cliente}
-                      onChange={(e) => setFormVenda({ ...formVenda, nuit_cliente: e.target.value })}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-800 font-mono"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Nº Documento *</label>
-                    <input
-                      type="text"
-                      required
-                      placeholder="Ex: FT 2026/015"
-                      value={formVenda.numero_factura}
-                      onChange={(e) => setFormVenda({ ...formVenda, numero_factura: e.target.value })}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-800 font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Data *</label>
-                    <input
-                      type="date"
-                      required
-                      value={formVenda.data}
-                      onChange={(e) => setFormVenda({ ...formVenda, data: e.target.value })}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-800 font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Artigo / Serviço (Filtrar)</label>
-                    <input
-                      type="text"
-                      placeholder="Filtrar artigo/serviço..."
-                      value={artigoVendaSearch}
-                      onChange={(e) => setArtigoVendaSearch(e.target.value)}
-                      className="w-full px-3 py-1.5 mb-1.5 border border-slate-200 rounded-lg text-[11px] bg-slate-50 focus:bg-white focus:outline-none focus:ring-1 focus:ring-emerald-800"
-                    />
-                    <select
-                      value={formVenda.artigo_id}
-                      onChange={(e) => {
-                        const art = artigos.find(a => a.id === e.target.value);
-                        if (art) {
-                          const qty = Math.max(1, Number(formVenda.quantidade) || 1);
-                          setFormVenda({
-                            ...formVenda,
-                            artigo_id: art.id,
-                            descricao: art.nome,
-                            categoria: art.tipo === 'Produto' ? 'Produtos' : 'Servicos',
-                            taxa_iva: isRegimeIspc ? 0 : art.taxa_iva,
-                            valor_base: Number((art.preco_venda * qty).toFixed(2))
-                          });
-                        } else {
-                          setFormVenda({ ...formVenda, artigo_id: '' });
-                        }
-                      }}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-xl font-semibold"
-                    >
-                      <option value="">-- Descrição livre --</option>
-                      {artigos
-                        .filter(a => {
-                          if (!artigoVendaSearch.trim()) return true;
-                          const q = normalizeSearchText(artigoVendaSearch);
-                          return normalizeSearchText(a.nome).includes(q) || normalizeSearchText(a.codigo).includes(q);
-                        })
-                        .map(a => (
-                          <option key={a.id} value={a.id}>{a.codigo} — {a.nome} ({a.preco_venda.toLocaleString('pt-MZ')} MT)</option>
-                        ))}
-                    </select>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                  <div className="sm:col-span-3">
-                    <label className="block font-bold text-slate-700 mb-1">Descrição do Serviço / Produto (Filtro por Sector) *</label>
-                    <SectorKeywordAutocomplete
-                      value={formVenda.descricao}
-                      onChangeText={(txt) => setFormVenda({ ...formVenda, descricao: txt })}
-                      sector={selectedSector}
-                      onChangeSector={setSelectedSector}
-                      context="venda"
-                      artigos={artigos}
-                      accentColor="emerald"
-                      required
-                      placeholder="Escreva primeiras palavras (ex: licenciamento, empreitada, refeicoes)..."
-                      onSelectSuggestion={(sel) => {
-                        if (sel.source === 'artigo' && sel.artigo) {
-                          const art = sel.artigo;
-                          const qty = Math.max(1, Number(formVenda.quantidade) || 1);
-                          setFormVenda(prev => ({
-                            ...prev,
-                            artigo_id: art.id,
-                            descricao: art.nome,
-                            categoria: art.tipo === 'Produto' ? 'Produtos' : 'Servicos',
-                            taxa_iva: isRegimeIspc ? 0 : art.taxa_iva,
-                            valor_base: art.preco_venda > 0 ? Number((art.preco_venda * qty).toFixed(2)) : prev.valor_base
-                          }));
-                        } else if (sel.keyword) {
-                          const kw = sel.keyword;
-                          setFormVenda(prev => ({
-                            ...prev,
-                            descricao: sel.text,
-                            categoria: kw.categoriaVenda || prev.categoria,
-                            taxa_iva: isRegimeIspc ? 0 : (typeof kw.taxaIva === 'number' ? kw.taxaIva : prev.taxa_iva)
-                          }));
-                        }
-                      }}
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Qtd.</label>
-                    <input
-                      type="number"
-                      min="1"
-                      step="1"
-                      value={formVenda.quantidade}
-                      onChange={(e) => {
-                        const qty = Math.max(1, parseFloat(e.target.value) || 1);
-                        const art = artigos.find(a => a.id === formVenda.artigo_id);
-                        setFormVenda({
-                          ...formVenda,
-                          quantidade: qty,
-                          valor_base: art ? Number((art.preco_venda * qty).toFixed(2)) : formVenda.valor_base
-                        });
-                      }}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-xl font-mono font-bold"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Categoria Contabilística (PGC) *</label>
-                    <select
-                      value={formVenda.categoria}
-                      onChange={(e) => setFormVenda({ ...formVenda, categoria: e.target.value as VendaItem['categoria'] })}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-800 font-semibold"
-                    >
-                      <option value="Servicos">Prestação de Serviços (Conta 7.2)</option>
-                      <option value="Produtos">Venda de Produtos / Mercadorias (Conta 7.1)</option>
-                      <option value="Outros">Outros Rendimentos Operacionais (Conta 7.6)</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Método de Recebimento</label>
-                    <select
-                      value={formVenda.metodo_recebimento}
-                      onChange={(e) => setFormVenda({ ...formVenda, metodo_recebimento: e.target.value as VendaItem['metodo_recebimento'] })}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-800 font-semibold"
-                    >
-                      <option value="Transferencia_Bancaria">Transferência Bancária (Conta 1.2.1)</option>
-                      <option value="Caixa">Caixa Numerário (Conta 1.1)</option>
-                      <option value="M-Pesa">Carteira M-Pesa (Conta 1.2.1)</option>
-                      <option value="E-Mola">Carteira E-Mola (Conta 1.2.1)</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Valor Base (MT) *</label>
-                    <input
-                      type="number"
-                      required
-                      min="0"
-                      step="0.01"
-                      placeholder="Ex: 100000"
-                      value={formVenda.valor_base || ''}
-                      onChange={(e) => setFormVenda({ ...formVenda, valor_base: parseFloat(e.target.value) || 0 })}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-800 font-mono font-bold"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Taxa de IVA (%)</label>
-                    <select
-                      value={formVenda.taxa_iva}
-                      onChange={(e) => setFormVenda({ ...formVenda, taxa_iva: parseFloat(e.target.value) })}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-800 font-semibold"
-                    >
-                      <option value={16}>16% (Geral Moçambique)</option>
-                      <option value={5}>5% (Reduzida Art. 17º-A — Saúde/Ensino)</option>
-                      <option value={0}>0% (Isento / Regime ISPC)</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Estado do Documento</label>
-                    <select
-                      value={formVenda.tipo_documento === 'PF' ? 'Pendente' : formVenda.estado}
-                      disabled={formVenda.tipo_documento === 'PF'}
-                      onChange={(e) => setFormVenda({ ...formVenda, estado: e.target.value as VendaItem['estado'] })}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-800 font-semibold"
-                    >
-                      <option value="Pendente">Facturado (A Prazo / Pendente)</option>
-                      <option value="Cobrado" disabled={PAYMENTS_MODULE_LOCKED}>
-                        {PAYMENTS_MODULE_LOCKED ? 'Cobrado (Pagamentos Bloqueados)' : 'Cobrado (Gera Recibo RC & Caixa)'}
-                      </option>
-                    </select>
-                  </div>
-                </div>
-
-                {/* BLOCO DE VALIDAÇÃO CONTABILÍSTICA PGC-NIRF EM TEMPO REAL */}
-                {(() => {
-                  const classif = validarEClassificarLancamentoPGC('venda', formVenda);
-                  return (
-                    <div className={`p-3 rounded-2xl border text-xs space-y-2 transition-all ${classif.valido ? 'bg-emerald-50/70 border-emerald-200' : 'bg-rose-50/70 border-rose-200'}`}>
-                      <div className="flex items-center justify-between">
-                        <span className="font-black text-[10px] uppercase tracking-wider text-slate-900 flex items-center gap-1.5">
-                          <BookOpen size={13} className={classif.valido ? 'text-emerald-800' : 'text-rose-600'} />
-                          Classificação Contabilística PGC-NIRF (Débito & Crédito)
-                        </span>
-                        <span className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase ${classif.valido ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
-                          {classif.valido ? '✓ Lançamento Válido' : '✕ Erro de Conformidade'}
-                        </span>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[10px]">
-                        {/* Débitos */}
-                        <div className="bg-white p-2 rounded-xl border border-slate-200 space-y-1 shadow-2xs">
-                          <p className="font-extrabold text-emerald-950 uppercase text-[9px] border-b border-slate-100 pb-1 flex justify-between">
-                            <span>DÉBITO (Aplicação)</span>
-                            <span className="font-mono">{classif.totalDebito.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT</span>
-                          </p>
-                          {classif.linhas.filter(l => l.tipo === 'DEBITO').map((l, i) => (
-                            <div key={i} className="flex justify-between items-start text-slate-700 text-[9.5px] pt-0.5">
-                              <span className="font-semibold leading-tight">{l.contaNome}</span>
-                              <span className="font-mono font-bold text-slate-900 ml-1">{l.valor.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT</span>
-                            </div>
-                          ))}
-                        </div>
-
-                        {/* Créditos */}
-                        <div className="bg-white p-2 rounded-xl border border-slate-200 space-y-1 shadow-2xs">
-                          <p className="font-extrabold text-teal-950 uppercase text-[9px] border-b border-slate-100 pb-1 flex justify-between">
-                            <span>CRÉDITO (Origem)</span>
-                            <span className="font-mono">{classif.totalCredito.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT</span>
-                          </p>
-                          {classif.linhas.filter(l => l.tipo === 'CREDITO').map((l, i) => (
-                            <div key={i} className="flex justify-between items-start text-slate-700 text-[9.5px] pt-0.5">
-                              <span className="font-semibold leading-tight">{l.contaNome}</span>
-                              <span className="font-mono font-bold text-slate-900 ml-1">{l.valor.toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT</span>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-
-                      {/* Mensagens de erro de validação PGC */}
-                      {classif.erros.length > 0 && (
-                        <div className="p-2 bg-rose-100/90 text-rose-900 rounded-lg text-[9.5px] font-medium space-y-0.5 border border-rose-300">
-                          {classif.erros.map((err, idx) => (
-                            <p key={idx} className="flex items-center gap-1">
-                              <span>•</span>
-                              <span>{err}</span>
-                            </p>
-                          ))}
-                        </div>
-                      )}
-
-                      {/* Alertas tributários de apoio */}
-                      {classif.alertas.length > 0 && classif.erros.length === 0 && (
-                        <div className="p-1.5 bg-amber-50 text-amber-800 rounded-lg text-[9px] font-medium space-y-0.5 border border-amber-200">
-                          {classif.alertas.map((alt, idx) => (
-                            <p key={idx}>⚠️ {alt}</p>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })()}
-
-                <div className="flex justify-end gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowAddVendaModal(false)}
-                    className="px-4 py-2 bg-slate-100 text-slate-700 font-bold rounded-xl hover:bg-slate-200"
-                  >
-                    Cancelar
-                  </button>
-                  <button
-                    type="submit"
-                    className="px-5 py-2 bg-emerald-800 hover:bg-emerald-900 text-white font-bold rounded-xl shadow-md"
-                  >
-                    Emitir Venda
-                  </button>
-                </div>
-              </form>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+      {/* MODAL 2C: ANULAÇÃO FISCAL COM MOTIVO OBRIGATÓRIO */}
+      <AnularVendaModal
+        venda={vendaToAnular}
+        onClose={() => setVendaToAnular(null)}
+        onConfirm={handleConfirmAnularVenda}
+      />
 
       {/* MODAL 3: NOVO LANÇAMENTO CAIXA */}
       <AnimatePresence>
@@ -4838,8 +5145,28 @@ export default function FinancialManagement({ company, selectedPeriod, initialSu
           valorIvaTotal={selectedDocA4.valorIvaTotal}
           valorTotalGeral={selectedDocA4.valorTotalGeral}
           observacoes={selectedDocA4.observacoes}
+          hashControloOverride={selectedDocA4.hashControloOverride}
+          motivoAnulacao={selectedDocA4.motivoAnulacao}
+          docOrigemNumero={selectedDocA4.docOrigemNumero}
+          localCarga={selectedDocA4.localCarga}
+          localDescarga={selectedDocA4.localDescarga}
+          matriculaViatura={selectedDocA4.matriculaViatura}
+          pagamentos={selectedDocA4.pagamentos}
+          valorPago={selectedDocA4.valorPago}
+          saldoPendente={selectedDocA4.saldoPendente}
         />
       )}
+
+      {/* MODAL DE IMPRESSÃO TÉRMICA (58mm / 80mm) */}
+      <ThermalReceiptModal
+        isOpen={thermalState.isOpen}
+        onClose={() => setThermalState({ isOpen: false })}
+        company={company}
+        venda={thermalState.venda}
+        sessaoZ={thermalState.sessaoZ}
+        armazemNome={thermalState.armazemNome}
+        onOpenA4={thermalState.venda ? () => openVendaA4(thermalState.venda!) : undefined}
+      />
     </div>
   );
 }

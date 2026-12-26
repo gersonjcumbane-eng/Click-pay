@@ -87,7 +87,7 @@ export function validarEClassificarLancamentoPGC(
 
   const tipoDoc = String(dados.tipo_documento || 'FT').toUpperCase().trim();
   const isNotaCredito = tipoDoc === 'NC';
-  const isProForma = tipoDoc === 'PF';
+  const isProForma = tipoDoc === 'PF' || tipoDoc === 'GR' || tipoDoc === 'GT';
 
   const entidade = (tipo === 'compra' ? dados.fornecedor : dados.cliente) || 'Consumidor / Terceiro';
   const nuit = (tipo === 'compra' ? dados.nuit_fornecedor : dados.nuit_cliente) || dados.nuit || 'Consumidor Final';
@@ -118,8 +118,12 @@ export function validarEClassificarLancamentoPGC(
     alertas.push(`NUIT "${nuit}" não possui o formato padrão de 9 dígitos da Autoridade Tributária de Moçambique.`);
   }
 
-  if (isProForma) {
+  if (tipoDoc === 'PF') {
     alertas.push('Factura Pró-Forma (PF) serve apenas para orçamentação: não gera lançamento contabilístico nem IVA fiscal no PGC até ser facturada.');
+  } else if (tipoDoc === 'GR' || tipoDoc === 'GT') {
+    alertas.push(`${tipoDoc === 'GR' ? 'Guia de Remessa (GR)' : 'Guia de Transporte (GT)'}: documento de circulação/entrega de bens — não gera IVA nem proveito até ser convertido em Factura (FT/FR).`);
+  } else if (tipoDoc === 'ND') {
+    alertas.push('Nota de Débito (ND): acrescenta valor/encargo à dívida do cliente (Conta 4.1.1) e liquida IVA correspondente.');
   }
 
   const pushLinha = (
@@ -214,7 +218,7 @@ export function validarEClassificarLancamentoPGC(
   } else {
     const categoria = dados.categoria || 'Servicos';
 
-    if (estado === 'Pendente') {
+    if (estado === 'Pendente' || estado === 'Parcial') {
       pushLinha(
         '4.1.1',
         `4.1.1 — Clientes C/C (${entidade})`,
@@ -1263,7 +1267,15 @@ export function getPlanoContasComSaldos(
   opcoes?: { isRegimeIspc?: boolean; lancamentos?: LancamentoContabilItem[] }
 ): PgcContaComSaldo[] {
   const round2 = (n: number) => Number((Number(n) || 0).toFixed(2));
-  const activeVendas = vendas.filter(v => v.estado !== 'Anulado' && (v.estado as string) !== 'Cancelado' && v.tipo_documento !== 'PF');
+  const activeVendas = vendas.filter(
+    v =>
+      v.estado !== 'Anulado' &&
+      (v.estado as string) !== 'Cancelado' &&
+      v.tipo_documento !== 'PF' &&
+      v.tipo_documento !== 'GR' &&
+      v.tipo_documento !== 'GT' &&
+      v.tipo_documento !== 'RC'
+  );
   const activeCompras = compras.filter(c => c.estado !== 'Cancelado');
   const vendaIds = new Set(activeVendas.map(v => v.id));
   const compraIds = new Set(activeCompras.map(c => c.id));
